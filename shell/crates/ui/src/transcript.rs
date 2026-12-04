@@ -466,7 +466,9 @@ fn layout_tool(
             theme::color(t.palette.success)
         };
         let mark = if call.is_error { "\u{2717}" } else { "\u{2713}" };
-        let body = if expanded { result.clone() } else { truncate(result, 72) };
+        // 短结果（≤2 行、≤120 字符）折叠时也整段显示：截断反而要多点一下
+        let short = result.lines().count() <= 2 && result.chars().count() <= 120;
+        let body = if expanded || short { result.clone() } else { truncate(result, 72) };
         let text_value = format!("{mark} {}", body.replace('\n', " "));
         let galley = painter.layout(
             text_value,

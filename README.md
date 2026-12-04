@@ -89,6 +89,7 @@ cargo run -p rpiforge-ui -- --journal --session-dir .pi/native-session  # 这次
 | `docs/decisions/0001-zero-patch-core.md` | 内核零改动的决定、拦截项、发现缺陷怎么办 |
 | `docs/decisions/0002-tauri-shell.md` | 为什么 Tauri + Rust、为什么不 link 内核 crate、命令面、风险 |
 | `docs/decisions/0003-no-compromise-gates.md` | 不可妥协的五条约束与对应门禁 |
+| `docs/decisions/0004-ui-scope.md` | 界面范围：哪些明确不做、哪些做了一半边界在哪、新增缺口的三个判据 |
 | `docs/contract/kernel-contract.md` | 壳的能力契约 × 内核命令/事件逐项对照与缺口 |
 | `docs/contract/upstream-pin.md` | 当前 tag、协议基线、升级流程、本机加密坑 |
 | `docs/dev/run.md` | 本地构建与运行 |

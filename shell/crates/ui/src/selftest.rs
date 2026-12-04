@@ -45,6 +45,7 @@ pub fn run() -> Result<(), String> {
         title: "自检会话".to_string(),
         // 3 轮 → 归到项目组，不被折叠
         turns: 3,
+        calls: 2,
         modified: SystemTime::now(),
     }];
     let mut filter = String::new();

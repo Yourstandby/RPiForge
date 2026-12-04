@@ -129,6 +129,22 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // ---- 发送：Enter 发送、Shift+Enter 换行 ----
     let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
     let mut send = None;
+    // @ 补全开着时 Enter 先选第一条：否则会把「看看 @sr」这种半截引用发出去
+    if enter && !shift && focused && at_completion_visible(ui, draft) {
+        if let Some(query) = at_query(draft) {
+            let cwd: Option<std::path::PathBuf> =
+                ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-cwd")));
+            if let Some(cwd) = cwd {
+                if let Some(first) = crate::git::list_files(&cwd)
+                    .into_iter()
+                    .find(|file| query.is_empty() || file.to_lowercase().contains(&query))
+                {
+                    replace_at(draft, &first);
+                    return ComposerOutcome { send: None, focused, abort: false };
+                }
+            }
+        }
+    }
     if should_send(enter, shift, draft, ready, focused) {
         let body = draft.trim_end().to_string();
         draft.clear();
@@ -242,6 +258,17 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     }
 
     ComposerOutcome { send, focused, abort }
+}
+
+/// 补全浮层是不是正开着（开着的时候 Enter 归补全，不归发送）
+pub fn at_completion_visible(ui: &egui::Ui, draft: &str) -> bool {
+    let Some(query) = at_query(draft) else { return false };
+    let Some(cwd) = ui.ctx().data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd"))) else {
+        return false;
+    };
+    crate::git::list_files(&cwd)
+        .iter()
+        .any(|file| query.is_empty() || file.to_lowercase().contains(&query))
 }
 
 /// 草稿最后一个以 @ 开头的片段（不含 @，转小写用于匹配）。没有就 None。

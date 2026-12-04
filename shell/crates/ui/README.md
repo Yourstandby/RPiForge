@@ -222,6 +222,8 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 | F1 | 快捷键帮助 | 居中卡片列出 Enter/Esc/@/拖拽/Home/End/双击改名/F1，Esc 或点空白关闭 |
 | 工具调用行 | 看调了什么、结果如何 | 结构化存 `ToolCall{id,name,args,result,is_error}`；结果**按 toolCallId 配对**挂回调用（并行调用也不会串），默认 ✓/✗ + 摘要，点一行展开完整参数与结果 |
 | 工具条 Git 按钮 | 看 git diff | 右栏在「文件」与「Git」面板之间切换（面板选择独立于图标栏选中项） |
+| 右栏搜索面板 | 找文件 | rail 第 2 项：仓库文件过滤（显示「N 个命中 / 共 M 个」与路径列表） |
+| @ 补全 + Enter | 选文件而不是发出去 | 补全浮层开着时 Enter 采纳第一条，不发送 |
 | 状态行 | 看上下文占用 | `上下文 12.3k/200k（6%）`，tokens 来自 get_state.context |
 
 每个交互的判定逻辑都抽成了纯函数并单测（`should_send` / `sessions::matches` /

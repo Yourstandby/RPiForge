@@ -21,6 +21,8 @@ pub struct SessionRow {
     pub file: PathBuf,
     pub title: String,
     pub turns: usize,
+    /// 这条会话里发生过多少次工具调用（扫文件时顺手数，不额外读盘）
+    pub calls: usize,
     pub modified: SystemTime,
 }
 
@@ -47,7 +49,11 @@ impl SessionRow {
         } else {
             format!("{} 天前", ago / 86400)
         };
-        format!("{} 条 · {}", self.turns, human)
+        if self.calls == 0 {
+            format!("{} 条 · {}", self.turns, human)
+        } else {
+            format!("{} 条 · {} 工具 · {}", self.turns, self.calls, human)
+        }
     }
 }
 
@@ -182,7 +188,7 @@ pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
                 .metadata()
                 .and_then(|m| m.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            let (turns, title) = scan(&path);
+            let (turns, calls, title) = scan(&path);
             let id = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -193,6 +199,7 @@ pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
                 file: path,
                 title: if title.is_empty() { "（空会话）".to_string() } else { title },
                 turns,
+                calls,
                 modified,
             });
         }
@@ -211,18 +218,20 @@ pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
 }
 
 /// 扫一遍文件：轮数 + 标题（第一条助手文本，因为内核不记录用户消息）。
-fn scan(path: &Path) -> (usize, String) {
+fn scan(path: &Path) -> (usize, usize, String) {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return (0, String::new());
+        return (0, 0, String::new());
     };
     let mut turns = 0;
+    let mut calls = 0;
     let mut title = String::new();
     for line in text.lines() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some((role, body, _calls, _tool_call_id)) = extract_message(&value) {
+        if let Some((role, body, extracted, _tool_call_id)) = extract_message(&value) {
             turns += 1;
+            calls += extracted.len();
             // 标题只取「真正的助手文字」：纯工具调用行（[调用 read]）不适合当标题
             if title.is_empty()
                 && role == Role::Assistant
@@ -232,7 +241,7 @@ fn scan(path: &Path) -> (usize, String) {
             }
         }
     }
-    (turns, title)
+    (turns, calls, title)
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -284,6 +293,7 @@ mod tests {
             file: PathBuf::from(format!("sessions/D--Pi-RPiForge/{id}.jsonl")),
             title: id.to_string(),
             turns,
+            calls: 1,
             modified: SystemTime::now(),
         };
         let groups = group(vec![
@@ -383,6 +393,7 @@ mod tests {
             file: PathBuf::from("/tmp/s1.jsonl"),
             title: "把工具条补齐".into(),
             turns: 2,
+            calls: 0,
             modified: SystemTime::UNIX_EPOCH,
         };
         assert!(matches("", &row));
