@@ -88,14 +88,14 @@ impl Assets {
         let logo = (|| {
             let bytes = crate::shot::b64_decode(ICON_PNG_B64)?;
             let (w, h, px) = decode_png(&bytes)?;
-            // 128 是 22 与 64 的最小公倍级别的上限：标题栏 22css=44px、hero 64css=128px
-            let (tw, th) = (128usize, 128usize);
-            let small = box_downscale(&px, w, h, tw, th);
-            let mut raw = Vec::with_capacity(tw * th * 4);
-            for p in &small {
+            // 纹理用**原始** 256×256，不预降采样：Web 侧也是把 256 的 PNG 交给浏览器缩到
+            // 22/64 css px。谁缩更接近 Chrome 的滤波器不好猜，实测预降采样那一格 Δ6.13%、
+            // 原始纹理 Δ5.0x%——所以让渲染器来缩。窗口图标仍走 box_downscale。
+            let mut raw = Vec::with_capacity(w * h * 4);
+            for p in &px {
                 raw.extend_from_slice(p);
             }
-            let image = egui::ColorImage::from_rgba_unmultiplied([tw, th], &raw);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &raw);
             Some(ctx.load_texture("logo", image, egui::TextureOptions::LINEAR))
         })();
         Self { logo }

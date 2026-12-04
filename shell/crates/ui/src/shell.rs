@@ -225,8 +225,8 @@ pub fn draw(
             }
             text_b(&painter, 50.0, 9.0, 12.0, ink_soft, "PiForge");
             // 右上角 24×24 按钮（DOM: button 111,6 24x24 br6）+ 5×5 强调色小圆点
-            let tb_btn = Rect::from_min_size(pos2(111.0, 6.0), vec2(24.0, 24.0));
-            painter.rect_filled(tb_btn, theme::corner(6.0), theme::color(p.bg_hover));
+            // DOM 实测：这个 24×24 按钮 **没有背景**（bg=-），只有图标 + 5×5 强调色小圆点。
+            // 之前给它填了 bg-hover，导致那一整格均值暗 8 级、逐格 Δ6%。（图标由 icons.rs 统一画）
             painter.circle_filled(pos2(130.5, 10.5), 2.5, theme::color(p.accent));
 
             // ---- 左：会话侧栏 260×844 @y36 ----
