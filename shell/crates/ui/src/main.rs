@@ -555,7 +555,13 @@ fn main() -> eframe::Result {
             let calls: String = message
                 .calls
                 .iter()
-                .map(|call| format!(" [调用 {} {}]", call.name, call.args))
+                .map(|call| match &call.result {
+                    Some(result) => {
+                        let head: String = result.chars().take(40).collect();
+                        format!(" [调用 {} {} → {}]", call.name, call.args, head)
+                    }
+                    None => format!(" [调用 {} {}]", call.name, call.args),
+                })
                 .collect();
             println!("  [{}] {head}{calls}", message.role.label());
         }

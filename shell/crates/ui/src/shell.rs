@@ -354,7 +354,7 @@ pub fn draw(
                     .data(|d| d.get_temp(egui::Id::new("rpiforge-collapsed")))
                     .unwrap_or_default();
                 let groups = crate::sessions::group(sessions.to_vec());
-                let mut headers: Vec<(f32, String, bool)> = Vec::new();
+                let mut headers: Vec<(f32, String, bool, bool)> = Vec::new();
                 let mut laid_out: Vec<(f32, crate::sessions::SessionRow)> = Vec::new();
                 let mut cursor = 166.0;
                 for group in &groups {
@@ -365,7 +365,11 @@ pub fn draw(
                     } else {
                         group.collapsed_by_default
                     };
-                    headers.push((cursor, group.title.clone(), is_collapsed));
+                    // 当前会话在哪个项目组里，这个组就要看得出来
+                    let holds_active = active
+                        .map(|id| group.rows.iter().any(|row| row.id == id))
+                        .unwrap_or(false);
+                    headers.push((cursor, group.title.clone(), is_collapsed, holds_active));
                     cursor += 24.0;
                     if !is_collapsed {
                         for row in &group.rows {
@@ -376,7 +380,7 @@ pub fn draw(
                 }
                 let clipped = painter.with_clip_rect(list_rect);
                 // 画分组头（可点折叠）
-                for (top, title, is_collapsed) in &headers {
+                for (top, title, is_collapsed, holds_active) in &headers {
                     let y = top - list_scroll;
                     if y + 24.0 < list_rect.top() || y > list_rect.bottom() {
                         continue;
@@ -386,7 +390,13 @@ pub fn draw(
                     if resp.hovered() {
                         clipped.rect_filled(head, theme::corner(4.0), theme::color(p.bg_hover));
                     }
-                    text_b(&clipped, 14.0, y + 3.0, 10.5, faint, title);
+                    let title_color = if *holds_active { theme::color(p.accent_strong) } else { faint };
+                    if *holds_active {
+                        clipped.circle_filled(pos2(14.0, y + 10.0), 2.0, theme::color(p.accent));
+                        text_b(&clipped, 22.0, y + 3.0, 10.5, title_color, title);
+                    } else {
+                        text_b(&clipped, 14.0, y + 3.0, 10.5, title_color, title);
+                    }
                     let arrow_x = 224.0;
                     let arrow = if *is_collapsed { "›" } else { "⌄" };
                     text(&clipped, arrow_x, y + 1.0, 11.0, faint, arrow);

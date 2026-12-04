@@ -61,8 +61,16 @@ struct Item {
 enum Piece {
     Rich { y: f32, h: f32, items: Vec<Item> },
     Code { y: f32, h: f32, lang: String, body: String, lines: Vec<Item> },
-    /// 一次工具调用：默认一行摘要，点开看完整参数
-    Tool { y: f32, h: f32, name: String, expanded: bool, hit: Rect, items: Vec<Item> },
+    /// 一次工具调用：默认一行摘要，点开看完整参数与结果
+    Tool {
+        y: f32,
+        h: f32,
+        name: String,
+        expanded: bool,
+        is_error: bool,
+        hit: Rect,
+        items: Vec<Item>,
+    },
 }
 
 struct Block {
@@ -232,11 +240,12 @@ pub fn draw(
                 continue;
             }
         }
+        // 角色标签用真粗体：正文 / 工具行 / 标签三层才分得开
         clipped.text(
             pos2(TEXT_X, by0),
             Align2::LEFT_TOP,
             &block.label,
-            FontId::new(LABEL_SIZE, FontFamily::Proportional),
+            FontId::new(LABEL_SIZE, bold_family()),
             faint,
         );
         for piece in &block.pieces {
@@ -253,8 +262,14 @@ pub fn draw(
                 Piece::Code { y, lang, lines, .. } => {
                     paint_code(&clipped, t, TEXT_X, by0 + y, TEXT_WRAP, lang, lines);
                 }
-                Piece::Tool { y, name, expanded, hit, items, .. } => {
-                    let marker = if *expanded { "\u{25BE}" } else { "\u{25B8}" };
+                Piece::Tool { y, name, expanded, is_error, hit, items, .. } => {
+                    let marker = if *expanded {
+                        "\u{25BE}"
+                    } else if *is_error {
+                        "\u{25B8}"
+                    } else {
+                        "\u{25B8}"
+                    };
                     clipped.text(
                         pos2(TEXT_X + hit.left(), by0 + y + hit.top()),
                         Align2::LEFT_TOP,
@@ -399,6 +414,7 @@ fn layout_block(
             h,
             name: call.name.clone(),
             expanded: is_expanded,
+            is_error: call.is_error,
             hit,
             items,
         });
@@ -441,6 +457,26 @@ fn layout_tool(
         let height = galley.size().y;
         items.push(Item { x: 28.0, y: h + 2.0, galley, color: faint });
         h += height + 6.0;
+    }
+    // 结果：折叠时一行摘要（✓/✗），展开时全文
+    if let Some(result) = &call.result {
+        let color = if call.is_error {
+            theme::color(t.palette.danger)
+        } else {
+            theme::color(t.palette.success)
+        };
+        let mark = if call.is_error { "\u{2717}" } else { "\u{2713}" };
+        let body = if expanded { result.clone() } else { truncate(result, 72) };
+        let text_value = format!("{mark} {}", body.replace('\n', " "));
+        let galley = painter.layout(
+            text_value,
+            FontId::new(11.5, FontFamily::Monospace),
+            color,
+            TEXT_WRAP - 42.0,
+        );
+        let height = galley.size().y;
+        items.push(Item { x: 28.0, y: h + 1.0, galley, color });
+        h += height + 4.0;
     }
     (items, h)
 }

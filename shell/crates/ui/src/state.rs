@@ -44,12 +44,43 @@ pub struct Message {
     pub calls: Vec<ToolCall>,
 }
 
-/// 一次工具调用：名字 + 原始参数（JSON 文本）。结果不在这里——内核把它作为
-/// 下一条 role=tool 的消息送回来，硬配对会把并行调用搞乱。
+/// 一次工具调用：名字 + 原始参数（JSON 文本）+ 结果。
+///
+/// 结果是**按 toolCallId 配回来的**（内核的结果消息带这个字段），不是按顺序猜的——
+/// 并行调用时按顺序配对会把 A 的结果贴到 B 上。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolCall {
+    pub id: String,
     pub name: String,
     pub args: String,
+    pub result: Option<String>,
+    pub is_error: bool,
+}
+
+impl ToolCall {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, args: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            args: args.into(),
+            result: None,
+            is_error: false,
+        }
+    }
+}
+
+/// 把一条结果挂到对应的调用上。找不到就不动，返回 false（调用方决定要不要当成独立消息）。
+pub fn attach_tool_result(messages: &mut [Message], tool_call_id: &str, text: &str) -> bool {
+    for message in messages.iter_mut().rev() {
+        for call in message.calls.iter_mut().rev() {
+            if call.id == tool_call_id {
+                call.is_error = text.starts_with("tool error") || text.starts_with("error:");
+                call.result = Some(text.to_string());
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 内核回报的模型（provider + modelId + 展示名）。get_state 是唯一来源，界面不猜。
@@ -249,11 +280,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 工具结果按_id_配回对应调用() {
+        let mut messages = vec![
+            Message {
+                role: Role::Assistant,
+                text: String::new(),
+                calls: vec![
+                    ToolCall::new("call_a", "read", "{\"p\":1}"),
+                    ToolCall::new("call_b", "bash", "{\"c\":2}"),
+                ],
+            },
+            Message { role: Role::User, text: "继续".into(), calls: Vec::new() },
+        ];
+        // 结果顺序故意与调用顺序相反：按 id 配对才不会串
+        assert!(attach_tool_result(&mut messages, "call_b", "tool error: boom"));
+        assert!(attach_tool_result(&mut messages, "call_a", "文件内容"));
+        assert_eq!(messages[0].calls[0].result.as_deref(), Some("文件内容"));
+        assert!(!messages[0].calls[0].is_error);
+        assert_eq!(messages[0].calls[1].result.as_deref(), Some("tool error: boom"));
+        assert!(messages[0].calls[1].is_error, "tool error 要标成失败");
+        // 找不到的 id 不能乱挂
+        assert!(!attach_tool_result(&mut messages, "call_zzz", "x"));
+    }
+
+    #[test]
     fn 新建会话会清空转录与流式状态() {
         let shared = UiState::shared(std::path::PathBuf::from("/tmp"));
         {
             let mut guard = shared.lock().unwrap();
             guard.messages = Arc::new(vec![Message { role: Role::User, text: "旧".into(), calls: Vec::new() }]);
+
             guard.streaming = Arc::from("写一半");
             guard.events = 9;
             guard.last_event = "message_update".into();

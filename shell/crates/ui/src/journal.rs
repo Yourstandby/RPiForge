@@ -53,7 +53,12 @@ pub fn replay_messages(events_path: &Path) -> Vec<Message> {
             continue;
         };
         if value.get("type").and_then(|v| v.as_str()) == Some("message_end") {
-            if let Some((role, body, calls)) = extract_message(&value) {
+            if let Some((role, body, calls, tool_call_id)) = extract_message(&value) {
+                if let Some(id) = tool_call_id {
+                    if crate::state::attach_tool_result(&mut out, &id, &body) {
+                        continue;
+                    }
+                }
                 out.push(Message { role, text: body, calls });
             }
         }

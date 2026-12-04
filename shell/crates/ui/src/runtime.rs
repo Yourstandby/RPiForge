@@ -464,8 +464,16 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     // message_end 带完整消息（权威）：content 是内容块数组，文本块拼起来，
     // 工具调用块单独成行——这样转录里能看出「模型调了哪个工具」。
     if kind == "message_end" {
-        if let Some((role, text, calls)) = extract_message(value) {
+        if let Some((role, text, calls, tool_call_id)) = extract_message(value) {
             guard.streaming = Arc::from("");
+            // 结果消息：按 toolCallId 挂到对应调用上，不再单独成条（否则同一件事出现两次）
+            if let Some(id) = tool_call_id {
+                let messages = Arc::make_mut(&mut guard.messages);
+                if crate::state::attach_tool_result(messages, &id, &text) {
+                    guard.revision += 1;
+                    return;
+                }
+            }
             Arc::make_mut(&mut guard.messages).push(Message { role, text, calls });
             guard.revision += 1;
             return;
@@ -510,7 +518,8 @@ mod tests {
                 ]
             }
         });
-        let (role, text, calls) = extract_message(&frame).expect("要解析出来");
+        let (role, text, calls, tool_id) = extract_message(&frame).expect("要解析出来");
+        assert!(tool_id.is_none(), "助手消息不该带 toolCallId");
         assert_eq!(role, Role::Assistant);
         assert_eq!(text, "我先看下文件", "正文只放文本块，不再拼 [调用 x]");
         assert_eq!(calls.len(), 1);
@@ -524,14 +533,21 @@ mod tests {
             "type": "message_end",
             "message": {"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "arguments": {"cmd": "ls"}}]}
         });
-        let (_, text, calls) = extract_message(&frame).expect("要解析出来");
+        let (_, text, calls, _) = extract_message(&frame).expect("要解析出来");
         assert!(text.trim().is_empty());
         assert_eq!(calls.len(), 1);
     }
 }
 
-pub(crate) fn extract_message(value: &Value) -> Option<(Role, String, Vec<crate::state::ToolCall>)> {
+pub(crate) fn extract_message(
+    value: &Value,
+) -> Option<(Role, String, Vec<crate::state::ToolCall>, Option<String>)> {
     let message = value.get("message")?;
+    // 结果消息带 toolCallId，用它配对（并行调用也不会串）
+    let tool_call_id = message
+        .get("toolCallId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     let role = match message.get("role").and_then(|r| r.as_str()).unwrap_or_default() {
         "user" => Role::User,
         "assistant" => Role::Assistant,
@@ -558,7 +574,8 @@ pub(crate) fn extract_message(value: &Value) -> Option<(Role, String, Vec<crate:
                         .get("arguments")
                         .map(|value| value.to_string())
                         .unwrap_or_default();
-                    calls.push(crate::state::ToolCall { name: name.to_string(), args });
+                    let id = block.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+                    calls.push(crate::state::ToolCall::new(id, name, args));
                 }
             }
         }
@@ -567,6 +584,6 @@ pub(crate) fn extract_message(value: &Value) -> Option<(Role, String, Vec<crate:
     if out.trim().is_empty() && calls.is_empty() {
         None
     } else {
-        Some((role, out, calls))
+        Some((role, out, calls, tool_call_id))
     }
 }
