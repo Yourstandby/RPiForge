@@ -635,10 +635,16 @@ pub fn draw(
                 .data(|d| d.get_temp(egui::Id::new("rpiforge-right-panel")))
                 .unwrap_or(0);
             // 文件（1）与 Git（4）都用 git 数据；工具栏 Git 按钮也把它调出来
-            let git_data = if rail_active == 1 || rail_active == 4 || panel_flag == 1 { git_data } else { None };
-            // rail 第 2 项 = 搜索面板：在仓库文件里过滤（输入框状态放 egui 临时数据）
-            let searching = rail_active == 2;
-            if searching {
+            // 面板 = PiForge FilePanel 的标签：1 files / 2 git / 3 browser / 4 processes / 5 terminal /
+            // 6 monitor / 7 fleet / 8 fabric / 9 orchestrator / 10 plugins / 11 agents。
+            // 工具栏 Git 按钮会把 panel_flag 设成 2，直接跳 Git 标签。
+            let effective: usize = if panel_flag == 0 { rail_active } else { panel_flag as usize };
+            let files_panel = effective == 1;
+            let git_panel = effective == 2;
+            let git_data = if git_panel { git_data } else { None };
+            // 文件面板只在引擎就绪时展开（金字基线那一帧 Web 是「暂无项目」，
+            // 提前画搜索框与文件列表会让基线多一大块）
+            if files_panel && snap.is_ready() {
                 let panel = Rect::from_min_size(
                     pos2(right.left() + RAIL_W, body_top),
                     vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
@@ -695,12 +701,11 @@ pub fn draw(
                     cwd,
                     summary,
                 ),
-                None if searching => {}
-                None if (rail_active == 1 || rail_active == 4) && panel_flag == 0 => {
+                None if files_panel => {
                     // Web 的空文件面板就是这一句，别自己加标题（金图会立刻指着它）
                     text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目")
                 }
-                None if panel_flag == 1 => {
+                None if git_panel => {
                     text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "Git");
                     text(&painter, right.left() + RAIL_W + 12.0, 66.0, 11.0, faint, "当前目录不是 git 仓库，没有可显示的改动");
                 }
@@ -714,7 +719,7 @@ pub fn draw(
                             pos2(right.left() + RAIL_W, body_top),
                             vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
                         ),
-                        rail_active,
+                        effective,
                         snap,
                     );
                 }

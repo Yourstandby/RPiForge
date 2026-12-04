@@ -334,7 +334,6 @@ impl eframe::App for App {
                     .unwrap_or_else(|| "（shot 模式未连内核）".to_string()),
                 blocks,
                 total_h,
-                recent_events: Vec::new(),
             };
             ctx.data_mut(|d| d.insert_temp(panel::info_id(), info));
         }
