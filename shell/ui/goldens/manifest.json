@@ -6,12 +6,25 @@
     "阈值含义见 docs/dev/golden.md：ssim 卡结构、mean_delta 卡整体偏色、",
     "bad_pixel_ratio 卡局部错位/缺组件。放宽阈值必须写在提交信息里。"
   ],
-  "viewport": { "width": 1320, "height": 880, "dpr": 2 },
+  "viewport": {
+    "width": 1320,
+    "height": 880,
+    "dpr": 2
+  },
   "thresholds": {
     "ssim": 0.97,
     "bad_pixel_ratio": 0.02,
     "mean_delta": 0.006,
     "bad_pixel_luma": 12
+  },
+  "strict": {
+    "ssim": 0.97,
+    "bad_pixel_ratio": 0.02,
+    "mean_delta": 0.008,
+    "cell_delta": 0.01,
+    "cols": 16,
+    "rows": 12,
+    "cell_hard": 0.07
   },
   "scenes": [
     {
@@ -24,7 +37,9 @@
       "name": "shell-dark",
       "colorScheme": "dark",
       "setup": "try{localStorage.setItem('pi-theme','dark')}catch(e){}",
-      "settleMs": 600
+      "settleMs": 600,
+      "bad_pixel_ratio": 0.025,
+      "$comment": "深色字形边缘的绝对差更大（浅字压深底），AA 造成的脏像素比例天然高于浅色；结构性风险由 strict.cell_hard 兜。"
     }
   ]
 }

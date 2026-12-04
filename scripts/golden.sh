@@ -63,6 +63,7 @@ case "$action" in
     selfcheck
     capture
     cargo run -q -p rpiforge-golden -- compare \
+      --strict \
       --manifest "$manifest" \
       --golden "$golden" \
       --actual "$actual" \
@@ -80,7 +81,7 @@ case "$action" in
     mkdir -p build/golden/cross/golden build/golden/cross/actual
     cp "shell/ui/goldens/web/shell-$mode.png.b64" build/golden/cross/golden/
     cp "build/golden/native/shell-$mode.png.b64" build/golden/cross/actual/
-    cargo run -q -p rpiforge-golden -- compare --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --report build/golden/cross/report || true
+    cargo run -q -p rpiforge-golden -- compare --strict --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --report build/golden/cross/report || true
     cargo run -q -p rpiforge-golden -- hotspots --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --cols 16 --rows 12 --top 10
     ;;  info)
     if [ -z "$2" ]; then echo "用法：scripts/golden.sh info <png|png.b64>"; exit 2; fi

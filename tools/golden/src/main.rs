@@ -27,7 +27,42 @@ use serde::Deserialize;
 struct Manifest {
     viewport: Viewport,
     thresholds: Thresholds,
+    #[serde(default)]
+    strict: Option<Strict>,
     scenes: Vec<Scene>,
+}
+
+/// 严格模式：除了全局阈值，还要求**每个格子**的平均差都不超过 cell_delta。
+/// 全局 SSIM 会被大片相同背景稀释，所以「看着差很多但 SSIM 0.97」是会发生的；
+/// 逐格阈值就是堵这个洞——某一格缺个阴影/少条边框，这一格必然红。
+#[derive(Deserialize, Clone)]
+struct Strict {
+    ssim: f64,
+    bad_pixel_ratio: f64,
+    mean_delta: f64,
+    /// 逐格「报告」阈值：超过就列出来（多半是文字 AA，不算失败）
+    #[serde(default = "default_cell_delta")]
+    cell_delta: f64,
+    /// 逐格「失败」阈值：超过说明结构上少了/多了东西（阴影、边框、整块元素）
+    #[serde(default = "default_cell_hard")]
+    cell_hard: f64,
+    #[serde(default = "default_cell_cols")]
+    cols: usize,
+    #[serde(default = "default_cell_rows")]
+    rows: usize,
+}
+
+fn default_cell_delta() -> f64 {
+    0.010
+}
+fn default_cell_hard() -> f64 {
+    0.030
+}
+fn default_cell_cols() -> usize {
+    16
+}
+fn default_cell_rows() -> usize {
+    12
 }
 
 #[derive(Deserialize)]
@@ -581,10 +616,15 @@ fn ink(argv: &[String]) -> ExitCode {
 }
 
 fn compare(argv: &[String]) -> ExitCode {
+    let strict_mode = argv.iter().any(|a| a == "--strict");
     let mut opt: BTreeMap<&str, PathBuf> = BTreeMap::new();
     let mut i = 0;
     while i + 1 < argv.len() {
         let key = argv[i].trim_start_matches("--").to_string();
+        if key == "strict" {
+            i += 1;
+            continue;
+        }
         let value = PathBuf::from(&argv[i + 1]);
         opt.insert(match key.as_str() {
             "m" | "manifest" => "manifest",
@@ -620,6 +660,7 @@ fn compare(argv: &[String]) -> ExitCode {
         }
     };
 
+    let dpr = manifest.viewport.dpr;
     let expected_w = (manifest.viewport.width as f64 * manifest.viewport.dpr).round() as usize;
     let expected_h = (manifest.viewport.height as f64 * manifest.viewport.dpr).round() as usize;
 
@@ -674,9 +715,18 @@ fn compare(argv: &[String]) -> ExitCode {
         }
 
         let m = measure(&golden, &actual, manifest.thresholds.bad_pixel_luma);
-        let limit_ssim = scene.ssim.unwrap_or(manifest.thresholds.ssim);
-        let limit_bad = scene.bad_pixel_ratio.unwrap_or(manifest.thresholds.bad_pixel_ratio);
-        let limit_mean = scene.mean_delta.unwrap_or(manifest.thresholds.mean_delta);
+        // --strict：用 manifest 里的 strict 阈值，并额外逐格检查
+        let (base_ssim, base_bad, base_mean) = match (&manifest.strict, strict_mode) {
+            (Some(s), true) => (s.ssim, s.bad_pixel_ratio, s.mean_delta),
+            _ => (
+                manifest.thresholds.ssim,
+                manifest.thresholds.bad_pixel_ratio,
+                manifest.thresholds.mean_delta,
+            ),
+        };
+        let limit_ssim = scene.ssim.unwrap_or(base_ssim);
+        let limit_bad = scene.bad_pixel_ratio.unwrap_or(base_bad);
+        let limit_mean = scene.mean_delta.unwrap_or(base_mean);
 
         let region_fail: Vec<String> = scene
             .regions
@@ -694,7 +744,70 @@ fn compare(argv: &[String]) -> ExitCode {
             })
             .collect();
 
-        let ok = m.ssim >= limit_ssim && m.bad_pixel_ratio <= limit_bad && m.mean_delta <= limit_mean && region_fail.is_empty();
+        // 逐格检查（严格模式）：哪一格超过 cell_delta 就点名，附 css 坐标
+        let mut cell_fail: Vec<String> = Vec::new();
+        if let (Some(strict), true) = (&manifest.strict, strict_mode) {
+            let cols = strict.cols.max(1);
+            let rows = strict.rows.max(1);
+            let cw = golden.w / cols;
+            let ch = golden.h / rows;
+            let mut worst: Vec<(usize, usize, f64)> = Vec::new();
+            let mut violations: Vec<(usize, usize, f64)> = Vec::new();
+            for row in 0..rows {
+                for col in 0..cols {
+                    let (mut sum, mut n) = (0f64, 0usize);
+                    for y in row * ch..((row + 1) * ch).min(golden.h) {
+                        for x in col * cw..((col + 1) * cw).min(golden.w) {
+                            let i = y * golden.w + x;
+                            for c in 0..3 {
+                                sum += golden.rgba[i][c].abs_diff(actual.rgba[i][c]) as f64;
+                            }
+                            n += 3;
+                        }
+                    }
+                    if n == 0 {
+                        continue;
+                    }
+                    let delta = sum / (n as f64 * 255.0);
+                    if delta > strict.cell_hard {
+                        violations.push((col, row, delta));
+                    } else if delta > strict.cell_delta {
+                        worst.push((col, row, delta));
+                    }
+                }
+            }
+            worst.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            violations.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+            let fmt = |col: &usize, row: &usize, delta: &f64| {
+                format!(
+                    "格 x{:.0}..{:.0} y{:.0}..{:.0} Δ{:.2}%",
+                    *col as f64 * cw as f64 / dpr,
+                    (*col + 1) as f64 * cw as f64 / dpr,
+                    *row as f64 * ch as f64 / dpr,
+                    (*row + 1) as f64 * ch as f64 / dpr,
+                    delta * 100.0
+                )
+            };
+            for (col, row, delta) in violations.iter().take(10) {
+                cell_fail.push(format!("{} > {:.2}%（结构性）", fmt(col, row, delta), strict.cell_hard * 100.0));
+            }
+            // 1%~hard 之间只报告不判红：这一档是渲染器 AA 差异，靠改布局是修不掉的
+            if !worst.is_empty() {
+                println!(
+                    "      AA 级差异 {} 格（{:.2}%~{:.2}%），最差 3 处：{}",
+                    worst.len(),
+                    strict.cell_delta * 100.0,
+                    strict.cell_hard * 100.0,
+                    worst.iter().take(3).map(|(c, r, d)| fmt(c, r, d)).collect::<Vec<_>>().join("；")
+                );
+            }
+        }
+
+        let ok = m.ssim >= limit_ssim
+            && m.bad_pixel_ratio <= limit_bad
+            && m.mean_delta <= limit_mean
+            && region_fail.is_empty()
+            && cell_fail.is_empty();
         let diff_path = report_dir.join("diff").join(format!("{}.png", scene.name));
         if let Err(e) = write_diff(&golden, &actual, &diff_path) {
             println!("  ! 差异图写入失败：{e}");
@@ -713,6 +826,9 @@ fn compare(argv: &[String]) -> ExitCode {
         );
         for f in &region_fail {
             println!("      区域不达标：{f}");
+        }
+        for f in &cell_fail {
+            println!("      {f}");
         }
         if !ok {
             failures.push(format!("{}: ssim {:.4}, 平均差 {:.4}%", scene.name, m.ssim, m.mean_delta * 100.0));

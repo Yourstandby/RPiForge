@@ -93,6 +93,25 @@ fn text_center_b(painter: &egui::Painter, cx: f32, y: f32, size: f32, color: Col
     painter.text(pos2(cx, y), Align2::CENTER_TOP, s, FontId::new(size, bold_family()), color);
 }
 
+/// 柔光阴影的近似：用几层逐渐变淡、逐渐外扩的圆角矩形代替高斯模糊。
+///
+/// egui 没有 box-shadow：Shape::Rect 只有模糊宽度字段，且会连填充一起糊掉。
+/// Web 侧的阴影都很淡（rgba 0.03~0.10，模糊 2~12px），三四层线性衰减已经看不出台阶，
+/// 而且比真实模糊便宜得多。
+pub(crate) fn soft_shadow(painter: &egui::Painter, rect: Rect, radius: f32, offset_y: f32, blur: f32, per_layer: u8) {
+    const LAYERS: usize = 4;
+    // alpha 是**每层**的：Web 的阴影都很淡（rgba 0.03~0.05），四层叠加约 4×per_layer/255。
+    // 实测口径：卡片下方 web 只比背景暗 3~7 级，所以每层 2 就够；给大了会立刻过冲（踩过）。
+    for i in (1..=LAYERS).rev() {
+        let grow = blur * i as f32 / LAYERS as f32;
+        painter.rect_filled(
+            rect.expand(grow).translate(vec2(0.0, offset_y)),
+            theme::corner(radius + grow),
+            Color32::from_black_alpha(per_layer.max(1)),
+        );
+    }
+}
+
 fn fill(painter: &egui::Painter, r: Rect, c: Color32) {
     painter.rect_filled(r, 0.0, c);
 }
@@ -191,7 +210,8 @@ pub fn draw(
             fill(&painter, titlebar, surface(t, Surface::Titlebar));
             painter.line_segment(
                 [pos2(0.0, TITLEBAR_H - 0.5), pos2(VIEWPORT[0], TITLEBAR_H - 0.5)],
-                egui::Stroke::new(1.0, soft_line),
+                // DOM: border-b oklab(0 0 0 / 0.06) —— 中性 6% 黑，不是 border-subtle
+                egui::Stroke::new(1.0, Color32::from_black_alpha(15)),
             );
             // 图标 22×22 @(20,7)：与 Web 同一个位图（上游 logo.svg 内嵌的 PNG，见 assets.rs）
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -219,6 +239,8 @@ pub fn draw(
             );
             // 新建会话按钮 (10,46) 199×36 r8：白底 + 1px 边 + 1px 阴影
             let nb = Rect::from_min_size(pos2(10.0, 46.0), vec2(199.0, 36.0));
+            painter.rect_filled(nb, theme::corner(8.0), theme::color(p.bg_elevated));
+            soft_shadow(&painter, nb, 8.0, 1.0, 2.0, 2);
             painter.rect_filled(nb, theme::corner(8.0), theme::color(p.bg_elevated));
             painter.rect_stroke(nb, theme::corner(8.0), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
             // 加号图标 (72,57) 14×14
@@ -284,7 +306,15 @@ pub fn draw(
             fill(&painter, tabs, surface(t, Surface::Tabs));
             painter.line_segment(
                 [pos2(center_x, body_top + TABS_H - 0.5), pos2(center_x + center_w, body_top + TABS_H - 0.5)],
-                egui::Stroke::new(1.0, soft_line),
+                // DOM: 浅色标签栏下边框 rgb(231,233,238)，深色 rgb(43,48,56)=border 令牌
+                egui::Stroke::new(
+                    1.0,
+                    if matches!(t.mode, rpiforge_theme::Mode::Dark) {
+                        theme::color(p.border)
+                    } else {
+                        Color32::from_rgb(0xe7, 0xe9, 0xee)
+                    },
+                ),
             );
             // 标签页 chip：DOM 量到 div @(266,40) 114×32 r4，含标题 span @(274,47) 78×19
             // 与关闭按钮 @(358,47) 18×18；激活态由底部 2px 强调色下划线表达（墨迹探针量到
@@ -293,14 +323,37 @@ pub fn draw(
             let x_icon = Rect::from_min_size(pos2(362.0, 51.0), vec2(11.0, 11.0));
             painter.line_segment([x_icon.left_top(), x_icon.right_bottom()], egui::Stroke::new(1.0, faint));
             painter.line_segment([x_icon.right_top(), x_icon.left_bottom()], egui::Stroke::new(1.0, faint));
+            // 激活态是 chip 的 inset 阴影：rgb(37,99,235) 0 -2px 0 0 inset → chip 底部内侧 2px
             painter.rect_filled(
                 Rect::from_min_size(pos2(266.0, 70.0), vec2(114.0, 2.0)),
                 0.0,
-                theme::color(p.accent),
+                theme::color(p.accent_strong),
             );
             // 单 Agent / 协作 分段控件
+            // 分段控件（DOM 实测，两种主题各一套值）：
+            //   浅色 外槽 rgb(242,243,246) / 选中块白底 / 1px 黑 6% 环
+            //   深色 外槽 rgb(34,38,45)=bg-subtle / 选中块 rgb(31,35,42)=bg-elevated / 1px 白 7% 环
+            // 直接写死浅色值会让深色整块偏亮（实测那一格 Δ14.6%）。
+            let dark = matches!(t.mode, rpiforge_theme::Mode::Dark);
+            let seg_track = Rect::from_min_size(pos2(703.0, 43.0), vec2(104.0, 24.0));
+            let track_color = if dark {
+                theme::color(p.bg_subtle)
+            } else {
+                Color32::from_rgb(0xf2, 0xf3, 0xf6)
+            };
+            painter.rect_filled(seg_track, theme::corner(8.0), track_color);
             let seg = Rect::from_min_size(pos2(705.0, 45.0), vec2(62.0, 20.0));
-            painter.rect_filled(seg, theme::corner(6.0), theme::color(p.bg_hover));
+            painter.rect_filled(seg, theme::corner(7.0), theme::color(p.bg_elevated));
+            let ring = if dark {
+                Color32::from_white_alpha(18)
+            } else {
+                Color32::from_black_alpha(15)
+            };
+            painter.rect_stroke(seg, theme::corner(7.0), egui::Stroke::new(1.0, ring), egui::StrokeKind::Inside);
+            painter.line_segment(
+                [pos2(seg.left() + 1.0, seg.bottom() + 0.5), pos2(seg.right() - 1.0, seg.bottom() + 0.5)],
+                egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31)),
+            );
             text_center(&painter, seg.center().x, 48.0, 11.0, ink, "单 Agent");
             text(&painter, 771.0, 48.0, 11.0, RAW_COLLAB_FG, "协作");
 

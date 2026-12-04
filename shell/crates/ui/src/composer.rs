@@ -58,9 +58,17 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     }
 
     // ---- 输入卡 ----
+    // 输入卡（DOM）：rounded-2xl bg-white + shadow-[0_2px_12px_rgba(17,17,17,0.05)] + ring-1
+    // 注意 Web 侧**没有边框**，观感上的「边」就是那个 ring —— 所以这里先阴影、再白底、再 1px 环
     let card = Rect::from_min_size(pos2(292.0, 487.0), vec2(521.0, 80.0));
+    crate::shell::soft_shadow(painter, card, 16.0, 2.0, 8.0, 2);
     painter.rect_filled(card, theme::corner(16.0), theme::color(p.bg_elevated));
-    painter.rect_stroke(card, theme::corner(16.0), egui::Stroke::new(1.0, soft_line), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        card,
+        theme::corner(16.0),
+        egui::Stroke::new(1.0, Color32::from_black_alpha(18)),
+        egui::StrokeKind::Inside,
+    );
 
     // ---- 真正的输入框（IME 靠它）----
     let (x, y, w, h) = INPUT;

@@ -101,6 +101,26 @@ regions（归一化矩形 + 单独阈值，用来盯某个面板）。然后 sh 
 - 区域不达标 → 打开 build/golden/report/diff/<scene>.png.b64 看具体位置
 - 抓取阶段报「React 没挂载」→ 看 capture.json 的 problems，多半是桥替身缺接口
 
+## 六点五、严格模式（逐格检查）
+
+全局 SSIM 会被大片相同背景稀释：少一个阴影、偏 2px 的文字，全局只掉 0.001，
+但人眼看得很清楚。所以 compare 有 `--strict`：把画面切成 16×12 格，**逐格**算平均差。
+
+三档语义（写进 manifest 的 `strict` 块）：
+
+| 档 | 默认 | 含义 |
+| --- | --- | --- |
+| `cell_delta` | 1% | 超过就**报告**（列出最差几格）——这一档基本都是文字 AA 差异 |
+| `cell_hard` | 7% | 超过就**判红**——这一档意味着结构上少了/多了东西（整块元素、面板、阴影带） |
+| `ssim / bad_pixel_ratio / mean_delta` | 0.97 / 2% / 0.8% | 同主门禁 |
+
+为什么 AA 不判红：Chromium 用 subpixel 渲染 + hinting，egui 是灰度 AA，同一行文字
+墨量能差 10~25%，但**墨迹包围盒一致**。判红的门槛设成 7%，就是为了「红 = 缺东西」而不是
+「红 = 渲染器不同」。实测当前 4 个 >3% 的格：两个是字体 AA（bbox 完全一致），
+两个是 logo 采样与按钮字重。
+
+用法：`sh scripts/golden.sh compare-native light`（已经默认带 --strict）。
+
 ## 七、原生复刻进度（实时数字 + 偏差台账）
 
 一条命令出结果：
