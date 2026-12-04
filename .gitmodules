@@ -1,0 +1,3 @@
+[submodule "core/pi-rust"]
+	path = core/pi-rust
+	url = https://github.com/bigfish1913/pi-rust.git
