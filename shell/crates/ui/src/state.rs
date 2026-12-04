@@ -42,6 +42,73 @@ pub struct Message {
     pub text: String,
 }
 
+/// 内核回报的模型（provider + modelId + 展示名）。get_state 是唯一来源，界面不猜。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub provider: Option<String>,
+    pub model: String,
+    pub name: String,
+}
+
+/// get_available_models 的一项（切模型菜单的条目）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelOption {
+    pub provider: String,
+    pub model_id: String,
+    pub name: String,
+}
+
+/// 控制面状态：模型、思考强度、分段控件。
+///
+/// 两条铁律：
+/// - 值以内核 get_state 回读为准（pending 只表示「命令发出去了、等回读」）；
+/// - 集合用 Arc 装，Snapshot 每帧 clone 只拷指针，不把菜单数据搬一遍。
+#[derive(Clone, Debug)]
+pub struct Control {
+    pub model: Option<ModelInfo>,
+    /// 内核回报的当前思考档位（off/minimal/low/medium/high/xhigh/max；空 = 还没回读）
+    pub thinking: String,
+    /// 内核声明的可用档位（空 = 拿不到，菜单按完整四档显示）
+    pub levels: Arc<Vec<String>>,
+    /// 内核返回的可切模型
+    pub models: Arc<Vec<ModelOption>>,
+    /// 分段控件：单 Agent / 协作。标签级状态（Web 的 useAgentCollaboration 同语义）
+    pub collab: bool,
+    /// ready 帧的 supportedCommands 里有没有协作命令（v0.36.0 = false）
+    pub collab_supported: bool,
+    /// 正在下发的控制命令名，等 get_state 回读后清掉
+    pub pending: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            model: None,
+            thinking: String::new(),
+            levels: Arc::new(Vec::new()),
+            models: Arc::new(Vec::new()),
+            collab: false,
+            collab_supported: false,
+            pending: None,
+            error: None,
+        }
+    }
+}
+
+impl Control {
+    /// 状态行右侧的附注：出错 > 正在切换。都空就不画，基线画面不变。
+    pub fn note(&self) -> Option<&str> {
+        if let Some(error) = &self.error {
+            return Some(error.as_str());
+        }
+        if self.pending.is_some() {
+            return Some("正在切换…");
+        }
+        None
+    }
+}
+
 pub struct UiState {
     pub engine: Engine,
     /// Arc 而不是 Vec：每帧快照只拷指针（O(1)），否则消息一多，光是 clone 就吃掉帧预算
@@ -55,6 +122,8 @@ pub struct UiState {
     pub prompt_error: Option<String>,
     pub session_dir: PathBuf,
     pub started: Instant,
+    /// 控制面（模型 / 思考档位 / 协作标签），值全部来自内核回读
+    pub control: Control,
 }
 
 impl UiState {
@@ -69,6 +138,7 @@ impl UiState {
             prompt_error: None,
             session_dir,
             started: Instant::now(),
+            control: Control::default(),
         }
     }
 
@@ -85,6 +155,7 @@ impl UiState {
             events: self.events,
             last_event: self.last_event.clone(),
             prompt_error: self.prompt_error.clone(),
+            control: self.control.clone(),
         }
     }
 }
@@ -101,6 +172,11 @@ pub fn reset_for_new_session(shared: &Shared) {
         guard.prompt_error = None;
         guard.events = 0;
         guard.last_event.clear();
+        // 控制面：协作是标签级状态（Web 同语义，关标签即清）；
+        // 模型/档位不在这里清——新内核起来会回读覆盖，清成空反而会闪一帧假值
+        guard.control.collab = false;
+        guard.control.pending = None;
+        guard.control.error = None;
     }
 }
 
@@ -128,12 +204,15 @@ mod tests {
         assert!(snap.last_event.is_empty());
         assert!(snap.prompt_error.is_none());
         assert_eq!(snap.revision, before + 1, "revision 要 +1 让排版缓存失效");
+        assert!(!snap.control.collab, "协作是标签级状态，新会话要回到单 Agent");
+        assert!(snap.control.error.is_none());
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub engine: Engine,
+    pub control: Control,
     pub messages: Arc<Vec<Message>>,
     pub streaming: Arc<str>,
     pub revision: u64,
@@ -160,6 +239,11 @@ impl Snapshot {
         !self.streaming.trim().is_empty()
     }
 
+    /// 状态行右侧的附注（控制面正在切 / 出错 / 协作缺能力）
+    pub fn status_note(&self) -> Option<&str> {
+        self.control.note()
+    }
+
     /// 消息数量：转录的虚拟化按它判断缓存是否过期（配合 revision）
     pub fn message_count(&self) -> usize {
         self.messages.len()
@@ -170,7 +254,12 @@ impl Snapshot {
         match &self.engine {
             Engine::Connecting => "后台引擎启动中（界面已就绪，可先看会话）".to_string(),
             Engine::Ready { model } if model.is_empty() => "引擎已就绪".to_string(),
-            Engine::Ready { model } => format!("引擎已就绪 · {model}"),
+            // 思考档位来自内核回读：有就一起显示，没有就不编（不写死 medium）
+            Engine::Ready { model } if self.control.thinking.is_empty() => format!("引擎已就绪 · {model}"),
+            Engine::Ready { model } => format!(
+                "引擎已就绪 · {model} · 思考{}",
+                crate::controls::level_label(&self.control.thinking)
+            ),
             Engine::Failed { reason } => format!("引擎不可用：{reason}"),
         }
     }

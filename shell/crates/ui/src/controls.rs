@@ -1,0 +1,530 @@
+//! 内核控制面：模型切换（set_model）+ 思考强度（get_available_thinking_levels / set_thinking_level）
+//! + 标签栏「单 Agent / 协作」分段控件的真实交互。
+//!
+//! 三条硬规矩，就是「界面与后端逻辑一致」的落地方式：
+//!
+//! 1. **界面值只来自内核回读**。点完菜单先记 pending，内核 get_state 回读后填真值；
+//!    命令失败写 error，界面照实显示——不做「点了就当成功」的本地乐观值。
+//! 2. **命令能否下发以 ready 帧为准**（RpcSession::supports_command），缺能力报错，
+//!    不静默降级（docs/contract/kernel-contract.md §5-3）。
+//! 3. **分段控件是标签级状态**（与 Web 的 useAgentCollaboration 同语义：默认单 Agent、
+//!    不落盘、关标签即清）。内核 v0.36.0 的 52 条命令里没有协作模式命令，所以切到
+//!    「协作」只改标签状态，并把缺口写在状态行——既不偷偷改回单 Agent，也不假装生效。
+//!
+//! 性能：菜单关闭时这里每帧只做几次命中测试、零分配；打开时才按项数走一遍。
+//! 弹层用 ui.interact + 主 painter，和壳其余部分同一套绘制路径，不进 egui 的 Area/Window
+//! （那会引入额外 layer 与 tessellation，坐标也难对上金图）。
+
+use eframe::egui::{self, pos2, vec2, Rect};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+use crate::runtime::RuntimeHandle;
+use crate::shell::text;
+use crate::state::{ModelInfo, ModelOption, Shared, Snapshot};
+use crate::theme::{self, Theme};
+
+/// 内核没给档位表时的兜底三档。
+///
+/// 为什么不像 Web 那样固定成 auto/high/medium/low：内核的 ThinkingLevel 枚举里**没有 auto**
+/// （实机 get_available_thinking_levels 返回的是 off..max 七档，见 core-rpc 的 controls 探针）。
+/// Web 的 auto 是「不下发、沿用默认」的客户端概念，在原生侧它的后果只有一个：
+/// 点完菜单没有任何可回读的变化。所以这里改成以内核档位表为准，只列点得动、回读得到的东西。
+pub const FALLBACK_THINKING: [&str; 3] = ["low", "medium", "high"];
+
+/// 全档位（内核 ThinkingLevel 的 serde 形态是 camelCase 小写）。单测用它保证每个档位都有标签。
+#[cfg(test)]
+pub const ALL_THINKING: [&str; 8] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"];
+
+// ---- 几何：全部来自 Web 侧 DOM（见 shell.rs 顶部注释与 README 的交互表）----
+/// 分段控件外槽 703,43 104×24；两个选项块：单 Agent 705,45 62×20 / 协作 767,45 38×20
+pub const SEG_TRACK: Rect = Rect { min: pos2(703.0, 43.0), max: pos2(807.0, 67.0) };
+pub const SEG_SINGLE: Rect = Rect { min: pos2(705.0, 45.0), max: pos2(767.0, 65.0) };
+pub const SEG_COLLAB: Rect = Rect { min: pos2(767.0, 45.0), max: pos2(805.0, 65.0) };
+/// 思考强度按钮：图标 369,586.3 13×13 + 右侧 chevron（h28，px-1.5 ⇒ 363..403）
+pub const THINKING_BTN: Rect = Rect { min: pos2(363.0, 578.0), max: pos2(403.0, 606.0) };
+/// 状态行的模型文本（点击开模型菜单）。文本落笔点在 315,458.5，这里给它一条可点的带。
+pub const MODEL_ANCHOR: Rect = Rect { min: pos2(313.0, 452.0), max: pos2(560.0, 474.0) };
+
+/// 当前打开的菜单（放在 egui 的临时数据里，不占 App 字段）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    None,
+    Thinking,
+    Model,
+}
+
+fn open_id() -> egui::Id {
+    egui::Id::new("rpiforge-controls-open")
+}
+
+// ---------------------------------------------------------------- 纯函数（单测覆盖）
+
+/// 思考档位的中文标签（Web 侧 statusBar / THINKING_LABELS 的同一套文案）。
+pub fn level_label(level: &str) -> &'static str {
+    match level {
+        "off" => "关闭",
+        "minimal" => "极简",
+        "low" => "低",
+        "medium" => "均衡",
+        "high" => "高",
+        "xhigh" => "很高",
+        "max" => "最大",
+        _ => "自动",
+    }
+}
+
+/// get_state → (模型, 思考档位)。键名见 docs/contract/kernel-contract.md §6；
+/// 兼容「call() 直接给 data」与「外面再套一层 data」两种返回。
+pub fn parse_get_state(value: &Value) -> (Option<ModelInfo>, String) {
+    let data = value.get("data").unwrap_or(value);
+    let provider = data.get("provider").and_then(|v| v.as_str()).map(str::to_string);
+    let id = data.get("modelId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let display = data.get("model").and_then(|v| v.as_str()).map(str::to_string);
+    let model = if !id.is_empty() {
+        Some(ModelInfo { provider, model: id, name: display.clone().unwrap_or_default() })
+    } else {
+        display.map(|name| ModelInfo { provider, model: name.clone(), name })
+    };
+    let thinking = data.get("thinkingLevel").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    (model, thinking)
+}
+
+/// get_available_thinking_levels → 档位名列表。三种已知形态都吃：
+/// 数组 / {"levels":[...]} / {"levels":[{"level":"low"}]}。
+pub fn parse_available_levels(value: &Value) -> Vec<String> {
+    let data = value.get("data").unwrap_or(value);
+    let list = data
+        .as_array()
+        .or_else(|| data.get("levels").and_then(|v| v.as_array()))
+        .or_else(|| data.get("available").and_then(|v| v.as_array()));
+    let mut out: Vec<String> = Vec::new();
+    if let Some(list) = list {
+        for item in list {
+            let name = item
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| item.get("level").and_then(|v| v.as_str()).map(str::to_string));
+            if let Some(name) = name {
+                if !out.iter().any(|seen| seen == &name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// get_available_models → 可切模型。内核形态未在契约里钉死，这里按三种常见形态吃：
+/// 数组 / {"models":[...]} / {"modelList":[...]}。缺 modelId 的条目直接丢（切不了的东西不该出现）。
+pub fn parse_available_models(value: &Value) -> Vec<ModelOption> {
+    let data = value.get("data").unwrap_or(value);
+    let list = data
+        .as_array()
+        .or_else(|| data.get("models").and_then(|v| v.as_array()))
+        .or_else(|| data.get("modelList").and_then(|v| v.as_array()));
+    let mut out: Vec<ModelOption> = Vec::new();
+    if let Some(list) = list {
+        for item in list {
+            let id = item
+                .get("modelId")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let provider = item.get("provider").and_then(|v| v.as_str()).unwrap_or("auto").to_string();
+            let name = item.get("name").and_then(|v| v.as_str()).unwrap_or(id).to_string();
+            let option = ModelOption { provider, model_id: id.to_string(), name };
+            if !out.iter().any(|seen| seen.provider == option.provider && seen.model_id == option.model_id) {
+                out.push(option);
+            }
+        }
+    }
+    out
+}
+
+/// 菜单要显示的档位：**内核声明的档位表**（顺序也照内核）+ 当前档位（回读值缺失时也要能回显）。
+/// 拿不到档位表时才退到兜底三档——宁可少给，也不给点不动的项。
+pub fn curated_levels(available: &[String], current: &str) -> Vec<String> {
+    let mut out: Vec<String> = if available.is_empty() {
+        FALLBACK_THINKING.iter().map(|level| level.to_string()).collect()
+    } else {
+        available.to_vec()
+    };
+    if !current.is_empty() && !out.iter().any(|level| level == current) {
+        out.insert(0, current.to_string());
+    }
+    if out.is_empty() {
+        out.push("medium".to_string());
+    }
+    out
+}
+
+/// 模型菜单的勾选键：provider:modelId（同名模型跨 provider 不会误命中）。
+pub fn model_key(provider: &str, model_id: &str) -> String {
+    format!("{provider}:{model_id}")
+}
+
+/// set_model 帧。provider 可选（内核归一化后回传）。
+pub fn set_model_frame(provider: Option<&str>, model_id: &str) -> Value {
+    let mut frame = json!({ "type": "set_model", "modelId": model_id });
+    if let Some(provider) = provider {
+        frame["provider"] = json!(provider);
+    }
+    frame
+}
+
+/// set_thinking_level 帧。
+pub fn set_thinking_frame(level: &str) -> Value {
+    json!({ "type": "set_thinking_level", "level": level })
+}
+
+/// 协作模式的内核缺口（v0.36.0：SUPPORTED_COMMANDS 里没有协作命令）。
+/// 抽成纯函数是为了单测：触发条件一旦写反，用户会以为协作真的生效了。
+pub fn collab_note(collab: bool, supported: bool) -> Option<&'static str> {
+    if collab && !supported {
+        Some("协作：内核未声明协作命令")
+    } else {
+        None
+    }
+}
+
+/// 内核没声明某条命令时的统一错误文案（runtime 用它写状态行）。
+pub fn capability_error(command: &str) -> String {
+    format!("内核未声明 {command}")
+}
+
+// ---------------------------------------------------------------- 菜单项
+
+struct Item {
+    key: Option<String>,
+    label: String,
+    active: bool,
+    header: bool,
+}
+
+impl Item {
+    fn row(label: impl Into<String>, key: impl Into<String>, active: bool) -> Self {
+        Self { key: Some(key.into()), label: label.into(), active, header: false }
+    }
+
+    fn header(label: impl Into<String>) -> Self {
+        Self { key: None, label: label.into(), active: false, header: true }
+    }
+}
+
+const ROW_H: f32 = 26.0;
+const HEADER_H: f32 = 20.0;
+const PAD: f32 = 4.0;
+
+fn text_px(label: &str) -> f32 {
+    label.chars().map(|c| if (c as u32) < 0x2e80 { 6.9 } else { 13.0 }).sum()
+}
+
+fn layout(items: &[Item]) -> (f32, f32, Vec<f32>) {
+    let mut dy = PAD;
+    let mut offsets = Vec::with_capacity(items.len());
+    let mut widest: f32 = 124.0;
+    for item in items {
+        offsets.push(dy);
+        widest = widest.max(text_px(&item.label) + 16.0 + 18.0 + 24.0);
+        dy += if item.header { HEADER_H } else { ROW_H };
+    }
+    (widest.min(300.0), dy + PAD, offsets)
+}
+
+fn thinking_items(snap: &Snapshot) -> Vec<Item> {
+    let current = snap.control.thinking.clone();
+    let levels = curated_levels(&snap.control.levels, &current);
+    let mut items: Vec<Item> = levels
+        .iter()
+        .map(|level| Item::row(level_label(level), level.clone(), *level == current))
+        .collect();
+    if current.is_empty() {
+        items.push(Item::header("内核未回读档位"));
+    }
+    items
+}
+
+fn model_items(snap: &Snapshot) -> Vec<Item> {
+    let active_key = snap
+        .control
+        .model
+        .as_ref()
+        .map(|info| model_key(info.provider.as_deref().unwrap_or("auto"), &info.model));
+    let mut items: Vec<Item> = Vec::new();
+    if snap.control.models.is_empty() {
+        items.push(Item::header("内核未返回可用模型"));
+        return items;
+    }
+    let mut seen_provider: Vec<&str> = Vec::new();
+    for option in snap.control.models.iter() {
+        if !seen_provider.iter().any(|p| *p == option.provider.as_str()) {
+            seen_provider.push(option.provider.as_str());
+            items.push(Item::header(option.provider.to_uppercase()));
+        }
+        let key = model_key(&option.provider, &option.model_id);
+        let active = active_key.as_deref() == Some(key.as_str());
+        items.push(Item::row(option.name.clone(), key, active));
+    }
+    items
+}
+
+// ---------------------------------------------------------------- 交互 + 绘制
+
+/// 每帧调用（在 shell::draw 之后，所以弹层画在图标之上）。
+pub fn apply(
+    ui: &mut egui::Ui,
+    t: &Theme,
+    snap: &Snapshot,
+    shared: Option<&Shared>,
+    handle: Option<&RuntimeHandle>,
+) {
+    let painter = ui.painter().clone();
+    let p = t.palette;
+    let ctx = ui.ctx().clone();
+    let mut open = ctx.data(|d| d.get_temp::<Open>(open_id())).unwrap_or(Open::None);
+
+    // ---- 分段控件：单 Agent / 协作（标签级状态）----
+    for (index, want_collab, rect) in [(0usize, false, SEG_SINGLE), (1usize, true, SEG_COLLAB)] {
+        if ui
+            .interact(rect, egui::Id::new(("rpiforge-seg", index)), egui::Sense::click())
+            .clicked()
+            && snap.control.collab != want_collab
+        {
+            set_collab(shared, want_collab, snap.control.collab_supported);
+        }
+    }
+
+    // ---- 工具条按钮：思考强度（h28 命中区，含图标与 chevron）----
+    if ui
+        .interact(THINKING_BTN, egui::Id::new("rpiforge-thinking-btn"), egui::Sense::click())
+        .clicked()
+    {
+        open = if open == Open::Thinking { Open::None } else { Open::Thinking };
+    }
+    // ---- 状态行模型文本：点击切模型（内核已就绪才给点）----
+    if snap.is_ready()
+        && ui
+            .interact(MODEL_ANCHOR, egui::Id::new("rpiforge-model-btn"), egui::Sense::click())
+            .clicked()
+    {
+        open = if open == Open::Model { Open::None } else { Open::Model };
+    }
+
+    if open == Open::None {
+        ctx.data_mut(|d| d.insert_temp(open_id(), open));
+        return;
+    }
+
+    // ---- 弹层 ----
+    let (items, anchor) = match open {
+        Open::Thinking => (thinking_items(snap), THINKING_BTN),
+        Open::Model => (model_items(snap), MODEL_ANCHOR),
+        Open::None => (Vec::new(), THINKING_BTN),
+    };
+    if !items.iter().any(|item| !item.header) {
+        ctx.data_mut(|d| d.insert_temp(open_id(), Open::None));
+        return;
+    }
+
+    let (width, height, offsets) = layout(&items);
+    let rect = Rect::from_min_size(pos2(anchor.left(), anchor.top() - 6.0 - height), vec2(width, height));
+
+    // 阴影 + 底 + 1px 边（与 Web 的 material-popover 同层次：底—边—内容）
+    crate::shell::soft_shadow(&painter, rect, 12.0, 4.0, 12.0, 2);
+    painter.rect_filled(rect, theme::corner(12.0), theme::color(p.bg_elevated));
+    painter.rect_stroke(
+        rect,
+        theme::corner(12.0),
+        egui::Stroke::new(1.0, theme::color(p.border)),
+        egui::StrokeKind::Inside,
+    );
+
+    let hover = ctx.input(|i| i.pointer.hover_pos());
+    let mut picked: Option<String> = None;
+    for (index, offset) in offsets.iter().enumerate() {
+        let item = &items[index];
+        if item.header {
+            text(&painter, rect.left() + 10.0, rect.top() + offset + 4.0, 10.0, theme::color(p.ink_faint), &item.label);
+            continue;
+        }
+        let row = Rect::from_min_size(
+            pos2(rect.left() + PAD, rect.top() + offset),
+            vec2(rect.width() - PAD * 2.0, ROW_H),
+        );
+        if let Some(pos) = hover {
+            if row.contains(pos) {
+                painter.rect_filled(row, theme::corner(8.0), theme::color(p.bg_selected));
+            }
+        }
+        if item.active {
+            // 勾选：两笔折线（不引字体图元，和发送键箭头同一个画法）
+            let accent = theme::color(p.accent);
+            let cy = row.center().y;
+            painter.line_segment([pos2(row.left() + 8.0, cy), pos2(row.left() + 11.0, cy + 3.0)], egui::Stroke::new(1.6, accent));
+            painter.line_segment([pos2(row.left() + 11.0, cy + 3.0), pos2(row.left() + 16.0, cy - 3.0)], egui::Stroke::new(1.6, accent));
+        }
+        let color = if item.active { theme::color(p.ink) } else { theme::color(p.ink_muted) };
+        text(&painter, row.left() + 22.0, row.top() + 5.5, 12.0, color, &item.label);
+        if ui
+            .interact(row, egui::Id::new(("rpiforge-ctrl-row", index)), egui::Sense::click())
+            .clicked()
+        {
+            picked = item.key.clone();
+        }
+    }
+
+    // 点空白处关闭：先判行点击，避免「点行」和「点外面」同时成立
+    let outside = ctx.input(|i| {
+        i.pointer.any_click()
+            && i.pointer.interact_pos().map(|pos| !rect.contains(pos)).unwrap_or(false)
+    });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        open = Open::None;
+    }
+
+    if let Some(key) = picked {
+        dispatch(open, &key, snap, shared, handle);
+        open = Open::None;
+    } else if outside {
+        open = Open::None;
+    }
+    ctx.data_mut(|d| d.insert_temp(open_id(), open));
+}
+
+fn set_collab(shared: Option<&Shared>, collab: bool, supported: bool) {
+    if let Some(shared) = shared {
+        if let Ok(mut guard) = shared.lock() {
+            guard.control.collab = collab;
+            guard.control.error = collab_note(collab, supported).map(str::to_string);
+            // 不 bump revision：控制面变化与转录排版无关，动 revision 会让整屏 galley 重排
+        }
+    }
+}
+
+fn dispatch(open: Open, key: &str, snap: &Snapshot, shared: Option<&Shared>, handle: Option<&RuntimeHandle>) {
+    match open {
+        Open::Thinking => {
+            if let Some(handle) = handle {
+                handle.set_thinking(key.to_string());
+            }
+            mark_pending(shared, "set_thinking_level");
+        }
+        Open::Model => {
+            let Some(option) = snap
+                .control
+                .models
+                .iter()
+                .find(|option| model_key(&option.provider, &option.model_id) == key)
+            else {
+                return;
+            };
+            if let Some(handle) = handle {
+                handle.set_model(Some(option.provider.clone()), option.model_id.clone());
+            }
+            mark_pending(shared, "set_model");
+        }
+        Open::None => {}
+    }
+}
+
+fn mark_pending(shared: Option<&Shared>, command: &str) {
+    if let Some(shared) = shared {
+        if let Ok(mut guard) = shared.lock() {
+            guard.control.pending = Some(command.to_string());
+            guard.control.error = None;
+        }
+    }
+}
+
+/// 让 runtime 侧构造可用档位也用同一条路径（避免两处各写一份 Arc 转换）。
+pub fn arc_levels(levels: Vec<String>) -> Arc<Vec<String>> {
+    Arc::new(levels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_state_解析出模型与思考档位() {
+        let value = json!({"modelId":"claude-opus-4-8","model":"Claude Opus 4.8","provider":"anthropic","thinkingLevel":"medium"});
+        let (model, thinking) = parse_get_state(&value);
+        let model = model.expect("要拿到模型");
+        assert_eq!(model.model, "claude-opus-4-8");
+        assert_eq!(model.provider.as_deref(), Some("anthropic"));
+        assert_eq!(thinking, "medium");
+        let wrapped = json!({"data":{"modelId":"gpt-6","provider":"openai","thinkingLevel":"low"}});
+        assert_eq!(parse_get_state(&wrapped).1, "low");
+        let empty = parse_get_state(&json!({}));
+        assert!(empty.0.is_none());
+        assert!(empty.1.is_empty());
+    }
+
+    #[test]
+    fn 可用档位三种形态都吃得下() {
+        assert_eq!(parse_available_levels(&json!(["low", "high"])), vec!["low", "high"]);
+        assert_eq!(parse_available_levels(&json!({"levels": ["off", "max"]})), vec!["off", "max"]);
+        assert_eq!(
+            parse_available_levels(&json!({"levels": [{"level": "medium"}, {"level": "medium"}]})),
+            vec!["medium"]
+        );
+        assert!(parse_available_levels(&json!({"weird": 1})).is_empty());
+    }
+
+    #[test]
+    fn 可用模型会丢掉没有_modelId_的条目() {
+        let models = parse_available_models(&json!([
+            {"provider": "anthropic", "modelId": "claude-opus-4-8", "name": "Opus"},
+            {"provider": "openai", "name": "没有 id"},
+            {"provider": "anthropic", "modelId": "claude-opus-4-8", "name": "Opus"}
+        ]));
+        assert_eq!(models.len(), 1, "缺 id 与重复项都要去掉");
+        assert_eq!(models[0].name, "Opus");
+        assert_eq!(model_key(&models[0].provider, &models[0].model_id), "anthropic:claude-opus-4-8");
+    }
+
+    #[test]
+    fn 菜单档位以内核声明为准并补回当前值() {
+        // 内核声明了哪些就列哪些，顺序也照内核（实机就是 off..max 七档）
+        let kernel = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let declared: Vec<String> = kernel.iter().map(|l| l.to_string()).collect();
+        assert_eq!(curated_levels(&declared, "medium"), declared);
+        // 拿不到档位表：兜底三档
+        assert_eq!(curated_levels(&[], ""), vec!["low", "medium", "high"]);
+        // 回读的当前值不在表里（比如内核换了一套命名）：也要出现在首位，否则菜单看不到现状
+        assert_eq!(curated_levels(&["low".into()], "xhigh")[0], "xhigh");
+        // 极端：表被过滤空、又没有当前值，至少留一个能点的
+        assert_eq!(curated_levels(&[], ""), vec!["low", "medium", "high"]);
+    }
+
+    #[test]
+    fn 每个档位都有中文标签() {
+        for level in ALL_THINKING {
+            assert!(!level_label(level).is_empty(), "{level} 没标签");
+        }
+        assert_eq!(level_label("medium"), "均衡");
+        assert_eq!(level_label("不认识的档位"), "自动");
+    }
+
+    #[test]
+    fn 命令帧的形状受单测保护() {
+        assert_eq!(
+            set_model_frame(Some("anthropic"), "claude-opus-4-8"),
+            json!({"type": "set_model", "provider": "anthropic", "modelId": "claude-opus-4-8"})
+        );
+        assert_eq!(set_model_frame(None, "x"), json!({"type": "set_model", "modelId": "x"}));
+        assert_eq!(set_thinking_frame("high"), json!({"type": "set_thinking_level", "level": "high"}));
+    }
+
+    #[test]
+    fn 协作缺口只在选中且内核没声明时才提示() {
+        assert!(collab_note(false, false).is_none(), "单 Agent 不该有提示");
+        assert!(collab_note(false, true).is_none());
+        assert!(collab_note(true, true).is_none(), "内核以后声明了命令就不该再提示");
+        assert!(collab_note(true, false).is_some());
+    }
+}

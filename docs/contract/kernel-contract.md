@@ -38,6 +38,10 @@
 - 包命令：`list_package_commands` `invoke_package_command` `execute_command`
 - 资源：`get_resource_state` `get_stats`
 
+控制面（2026-12 起原生壳已用上）：`set_model` · `get_available_thinking_levels` ·
+`set_thinking_level` · `get_available_models`，形状由 `core-rpc` 的控制面探针固化
+（`cargo run -p rpiforge-core-rpc --example controls`，实机回读模型与档位）。
+
 事件侧（`SUPPORTED_EVENTS`）：`extension_ui_request` · `session_entry_committed` ·
 `external_tool_request`(+closed) · `file_io_request`(+closed) · `tool_program_child_*`。
 

@@ -34,6 +34,10 @@ pub struct RuntimeConfig {
 pub enum KernelCommand {
     Prompt(String),
     Abort,
+    /// 切模型（内核 set_model；provider 可选，内核归一化后回传）
+    SetModel { provider: Option<String>, model_id: String },
+    /// 切思考强度（内核 set_thinking_level）
+    SetThinking(String),
 }
 
 #[derive(Clone)]
@@ -48,6 +52,14 @@ impl RuntimeHandle {
 
     pub fn abort(&self) {
         let _ = self.tx.send(KernelCommand::Abort);
+    }
+
+    pub fn set_model(&self, provider: Option<String>, model_id: String) {
+        let _ = self.tx.send(KernelCommand::SetModel { provider, model_id });
+    }
+
+    pub fn set_thinking(&self, level: String) {
+        let _ = self.tx.send(KernelCommand::SetThinking(level));
     }
 }
 
@@ -96,16 +108,14 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
     if let Some(model) = &config.model {
         let _ = session.call(json!({ "type": "set_model", "modelId": model })).await;
     }
-    // get_state 能拿到当前模型名：状态行显示它，比显示 "已就绪" 有用
-    let model = session
-        .call(json!({ "type": "get_state" }))
-        .await
-        .ok()
-        .and_then(|value| value.get("model").and_then(|m| m.as_str()).map(str::to_string))
-        .unwrap_or_default();
+    // 协作模式：内核 v0.36.0 的 52 条命令里没有协作命令。这里按 ready 帧如实记下能力，
+    // 界面照它决定「切到协作时是提示缺口还是真的下发命令」——不写死，也不静默降级。
+    let collab_supported = session.supports_command("set_collaboration_mode");
     if let Ok(mut guard) = state.lock() {
-        guard.engine = Engine::Ready { model };
+        guard.control.collab_supported = collab_supported;
     }
+    // 模型 / 思考档位 / 可用集合全部走内核回读：界面只显示后端真值
+    read_back(&session, &state).await;
 
     let events_path = config.session_dir.join("events.jsonl");
     let mut events_log = std::fs::File::create(&events_path).ok();
@@ -142,9 +152,78 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         guard.last_event = "abort".to_string();
                     }
                 }
+                // 控制面命令：能不能发以 ready 帧（supportedCommands）为准，
+                // 发成功后再 get_state 回读——界面不做「点了就当成功」的乐观值
+                Some(KernelCommand::SetThinking(level)) => {
+                    if !session.supports_command("set_thinking_level") {
+                        set_control_error(&state, crate::controls::capability_error("set_thinking_level"));
+                    } else {
+                        let frame = crate::controls::set_thinking_frame(&level);
+                        match session.call(frame).await {
+                            Ok(_) => read_back(&session, &state).await,
+                            Err(error) => set_control_error(&state, error.to_string()),
+                        }
+                    }
+                }
+                Some(KernelCommand::SetModel { provider, model_id }) => {
+                    if !session.supports_command("set_model") {
+                        set_control_error(&state, crate::controls::capability_error("set_model"));
+                    } else {
+                        let frame = crate::controls::set_model_frame(provider.as_deref(), &model_id);
+                        match session.call(frame).await {
+                            Ok(_) => read_back(&session, &state).await,
+                            Err(error) => set_control_error(&state, error.to_string()),
+                        }
+                    }
+                }
                 None => return,
             },
         }
+    }
+}
+
+/// 用内核的真实状态覆盖界面：模型、思考档位、可用档位、可用模型。
+/// 拿不到的项保持原值（不造假值）；pending 清掉——它只表示「命令发出去了、等这次回读」。
+async fn read_back(session: &RpcSession, state: &Shared) {
+    let mut model = None;
+    let mut thinking = String::new();
+    if let Ok(value) = session.call(json!({ "type": "get_state" })).await {
+        let (info, level) = crate::controls::parse_get_state(&value);
+        model = info;
+        thinking = level;
+    }
+    let levels = match session.call(json!({ "type": "get_available_thinking_levels" })).await {
+        Ok(value) => crate::controls::parse_available_levels(&value),
+        Err(_) => Vec::new(),
+    };
+    let models = match session.call(json!({ "type": "get_available_models" })).await {
+        Ok(value) => crate::controls::parse_available_models(&value),
+        Err(_) => Vec::new(),
+    };
+    if let Ok(mut guard) = state.lock() {
+        let display = model
+            .as_ref()
+            .map(|info| if info.name.is_empty() { info.model.clone() } else { info.name.clone() })
+            .unwrap_or_default();
+        guard.engine = Engine::Ready { model: display };
+        guard.control.model = model;
+        guard.control.thinking = thinking;
+        if !levels.is_empty() {
+            guard.control.levels = crate::controls::arc_levels(levels);
+        }
+        if !models.is_empty() {
+            guard.control.models = Arc::new(models);
+        }
+        guard.control.pending = None;
+    }
+}
+
+/// 控制面命令失败（含能力缺口）：写错误、清 pending，界面照实显示。
+/// 不 bump revision——控制面不参与转录排版缓存。
+fn set_control_error(state: &Shared, reason: String) {
+    if let Ok(mut guard) = state.lock() {
+        guard.control.pending = None;
+        guard.control.error = Some(reason);
     }
 }
 

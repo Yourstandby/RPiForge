@@ -28,6 +28,7 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 | `shell.rs` | 壳骨架：标题栏 / 侧栏 / 标签栏 / 画布 / 分隔线 |
 | `transcript.rs` | 转录区：空态（hero+提示）与消息流（角色标签 + 正文，换行交给 galley） |
 | `composer.rs` | 状态行 + 输入卡 + 卡内工具行 + 底部工具条；连接态决定禁用/可用样式 |
+| `controls.rs` | 控制面：模型菜单（set_model）+ 思考强度菜单（set_thinking_level）+ 分段控件；值以内核回读为准 |
 | `rail.rs` | 右侧图标栏的选中态（bg-selected 底 + 2×24 强调色指示条） |
 | `icons.rs` | **生成文件**：Web 侧 39 个 svg 的位置/描边/颜色/path（scripts/export-icons.mjs） |
 | `svg.rs` | SVG path 折线化渲染（M/L/H/V/C/S/Q/T/A/Z + CIRCLE/RECT/LINE 哨兵） |
@@ -131,6 +132,43 @@ stem `"consola"`——只要渲染代码块（唯一的等宽文本）就 panic�
 
 **注意**：shot 模式（金图基线）**不扫会话**——列表一有内容，侧栏就不是基线那一帧了。
 
+## 控制面（模型 / 思考强度 / 分段控件）
+
+三个控件、两条内核命令、一条能力缺口：
+
+| 控件 | 点下去发生什么 | 内核命令 |
+| --- | --- | --- |
+| 状态行的模型文本（315,458.5 一带） | 弹模型菜单（provider 分组 + 当前项打勾），选中就切 | set_model |
+| 工具栏思考强度（369,586.3 图标 + chevron，命中区 363..403） | 弹档位菜单（内核档位表 + 当前项打勾） | get_available_thinking_levels / set_thinking_level |
+| 标签栏「单 Agent / 协作」（外槽 703,43 104×24） | 选中块跟手移动（DOM 两块 705..767 / 767..805），文字粗细跟着换 | 无——v0.36.0 没有这条命令 |
+
+三条实现规矩：
+
+1. **界面值只来自回读**。点菜单只写 pending（状态行右侧显示「正在切换…」），内核
+   get_state 回来才填模型与档位；命令失败写 error，状态行照实显示。没有「点了就当成功」
+   的本地乐观值——那样面板显示均衡、实际按别的档位跑就是必然结局。
+2. **能不能发以 ready 帧为准**（RpcSession::supports_command）。缺能力就写
+   「内核未声明 <命令>」，不静默降级（契约 §5-3）。
+3. **可选集合来自内核**。档位菜单直接吃 get_available_thinking_levels 的表，不抄 Web 的
+   四档裁剪：内核的 ThinkingLevel 里**没有 auto**，摆一个点完没有任何回读变化的项等于骗人。
+
+实机核对（core-rpc 的控制面探针，`cargo run -p rpiforge-core-rpc --example controls`）：
+
+    get_state 键      activeOperation activeTools context leafId model modelId provider queue sessionId stats thinkingLevel
+    可用思考档位      off minimal low medium high xhigh max
+    set_thinking_level(high) 回读          high
+    可用模型          9 个（anthropic ×7 + ICDeepSeek + qwopus）
+    set_model(anthropic:claude-opus-4-8) 回读   claude-opus-4-8
+
+协作模式为什么只到「写缺口」为止：Web 侧这个开关是纯客户端标签（hooks/useAgentCollaboration.ts，
+连 localStorage 都不写），真正的多 agent 派发在上层。原生侧的内核 v0.36.0 的 52 条命令里
+没有协作命令，所以切到「协作」= 改标签 + 状态行写「协作：内核未声明协作命令」。
+等内核加了命令，runtime 在 ready 帧就能看到（supports_command），提示会自动消失，
+这一段代码不用改。
+
+性能与视觉：菜单关着时每帧只有 4 次命中测试、零分配；打开时才按项数走一遍。
+金图基线（shot 模式不连内核）**逐字节未变**（浅色/深色都比过），控制面没有污染基线那一帧。
+
 ## 还没做
 - markdown 只做了围栏代码块；标题/列表/加粗/行内代码仍按纯文本画
 - 会话列表没有滚动（最多显示 18 行），也没有新建/删除/重命名
@@ -153,8 +191,10 @@ stem `"consola"`——只要渲染代码块（唯一的等宽文本）就 panic�
 
 ### 还没对上的交互（缺后端能力，不是缺界面）
 
-- 分段控件「单 Agent / 协作」：切换只改本地状态，内核没有协作模式
-- 工具栏 6 个按钮（Agent 模式 / 计划模式 / 思考强度 / 压缩上下文 / Git Diff / 提示音）：
-  前三个需要 set_model / 思考参数下的 UI，后三个需要 git 面板与音频，都还没接
+- 分段控件「单 Agent / 协作」：交互与状态已接（标签级，见上节），但内核没有协作命令，
+  切到「协作」只在状态行写缺口，不会真的多开 agent
+- 工具栏其余 5 个按钮（权限/Agent 模式 / 计划模式 / 压缩上下文 / Git Diff / 提示音）：
+  内核侧要么没有命令（权限裁决走 external_tool_request / file_io_response 帧），
+  要么需要 git 面板与音频，都还没接
 - 右栏选中的面板内容：原生侧只有「暂无项目」，文件/Git 面板未实现
 - 附件、图片生成、派发到别处（@ 引用、拖拽）：需要文件对话框与多机协作

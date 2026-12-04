@@ -57,6 +57,10 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     text(painter, 315.0, 458.5, 12.0, color, &snap.status_line());
     if !ready {
         text(painter, 559.0, 459.5, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
+    } else if let Some(note) = snap.status_note() {
+        // 控制面的实话：正在切换 / 命令失败 / 协作缺内核能力。不写这句，
+        // 用户点了菜单看到画面没变就会以为卡死。
+        text(painter, 559.0, 459.5, 12.0, theme::color(p.ink_faint), note);
     }
 
     // ---- 输入卡 ----

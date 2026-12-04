@@ -355,14 +355,21 @@ pub fn draw(
             //   浅色 外槽 rgb(242,243,246) / 选中块白底 / 1px 黑 6% 环
             //   深色 外槽 rgb(34,38,45)=bg-subtle / 选中块 rgb(31,35,42)=bg-elevated / 1px 白 7% 环
             // 直接写死浅色值会让深色整块偏亮（实测那一格 Δ14.6%）。
-            let seg_track = Rect::from_min_size(pos2(703.0, 43.0), vec2(104.0, 24.0));
+            // 外槽与命中区同一个常量（controls::SEG_TRACK），避免画的和点的不在一处
+            let seg_track = crate::controls::SEG_TRACK;
             let track_color = if dark {
                 theme::color(p.bg_subtle)
             } else {
                 Color32::from_rgb(0xf2, 0xf3, 0xf6)
             };
             painter.rect_filled(seg_track, theme::corner(8.0), track_color);
-            let seg = Rect::from_min_size(pos2(705.0, 45.0), vec2(62.0, 20.0));
+            // 选中块跟着状态走（DOM 两个选项块：单 Agent 705..767 / 协作 767..805）
+            let collab = snap.control.collab;
+            let seg = if collab {
+                Rect::from_min_size(pos2(767.0, 45.0), vec2(38.0, 20.0))
+            } else {
+                Rect::from_min_size(pos2(705.0, 45.0), vec2(62.0, 20.0))
+            };
             painter.rect_filled(seg, theme::corner(7.0), theme::color(p.bg_elevated));
             let ring = if dark {
                 Color32::from_white_alpha(18)
@@ -374,8 +381,14 @@ pub fn draw(
                 [pos2(seg.left() + 1.0, seg.bottom() + 0.5), pos2(seg.right() - 1.0, seg.bottom() + 0.5)],
                 egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(15, 23, 42, 31)),
             );
-            text_center(&painter, seg.center().x, 48.0, 11.0, ink, "单 Agent");
-            text(&painter, 771.0, 48.0, 11.0, RAW_COLLAB_FG, "协作");
+            // 选中项 = 粗体 ink，未选中 = 灰字（Web：选中 font-medium，未选中 text-[#8B93A1]）
+            if collab {
+                text_center(&painter, 736.0, 48.0, 11.0, RAW_COLLAB_FG, "单 Agent");
+                text_b(&painter, 774.0, 48.0, 11.0, ink, "协作");
+            } else {
+                text_center(&painter, seg.center().x, 48.0, 11.0, ink, "单 Agent");
+                text(&painter, 771.0, 48.0, 11.0, RAW_COLLAB_FG, "协作");
+            }
 
             let canvas = Rect::from_min_size(
                 pos2(center_x, body_top + TABS_H),

@@ -10,6 +10,7 @@
 
 mod assets;
 mod composer;
+mod controls;
 mod fonts;
 mod icons;
 mod rail;
@@ -349,6 +350,10 @@ impl eframe::App for App {
             &mut self.filter,
             self.rail_active,
         );
+        // 控制面（模型 / 思考强度 / 分段控件）画在最后：弹层要盖住图标与转录
+        let control_theme = theme::Theme::new(self.mode);
+        controls::apply(ui, &control_theme, &self.snap, self.shared.as_ref(), self.handle.as_ref());
+
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = outcome.send {
             // 乐观上屏：用户消息立刻进转录，不等内核回来
