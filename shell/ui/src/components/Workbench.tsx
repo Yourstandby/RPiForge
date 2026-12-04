@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { SessionInfo } from "@/lib/types";
 import { fetchSessions, invalidateSessions } from "@/lib/sessions-cache";
@@ -15,31 +15,51 @@ import { forgetTabCollaboration, useTabCollaboration } from "@/hooks/useAgentCol
 import type { CollaborationMode } from "./CollabModeToggle";
 import { useDismissOnOutsideClick } from "@/hooks/useDismissOnOutsideClick";
 import { ChatSurface } from "./ChatSurface";
-import { FilePanel } from "./FilePanel";
-import { ModelsConfig } from "./ModelsConfig";
-import { SessionExportModal } from "./SessionExportModal";
+
+
+
 import { SessionSidebar } from "./SessionSidebar";
 import { SessionTabBar, type SessionTabStatus } from "./SessionTabBar";
-import { ExtensionsConfigModal } from "./ExtensionsConfigModal";
-import { AutoRoutingConfig } from "./AutoRoutingConfig";
-import { AuxModelsConfig } from "./AuxModelsConfig";
-import { CustomProvidersConfig } from "./CustomProvidersConfig";
-import { PluginsConfig } from "./PluginsConfig";
-import { ApplyCodeModal } from "./ApplyCodeModal";
-import { DevEnvironmentConfig } from "./DevEnvironmentConfig";
-import { McpSettingsModal } from "./McpSettingsModal";
+
+
+
+
+
+
+
+
 import type { TranslationKey } from "@/lib/i18n";
 import { useI18n } from "./I18nProvider";
-import { GeneralSettingsModal } from "./GeneralSettingsModal";
-import { SceneConfig } from "./SceneConfig";
+
+
 import type { FloatingFileTarget } from "./FloatingFileViewer";
-import { SkillsConfig } from "./SkillsConfig";
-import { HelpModal } from "./HelpModal";
+
+
 import { TitleBar } from "./TitleBar";
 import { NotificationCenter, type DoneTaskItem } from "./NotificationCenter";
 import type { AgentRailDoneEvent } from "./AgentRailPanel";
 import { projectNameOf } from "@/lib/agent-rail";
 import { getSessionTitleEntry } from "@/lib/session-titles";
+
+// ---- 重量级面板改为按需加载 ----
+// 这些面板（设置/模型/MCP/技能/导出…）只有点开才用，静态 import 会把主包顶到 2.5MB。
+// 这是对 vendored PiForge 源码的第一处结构性改动，记录在
+// shell/ui/src/rpiforge/VENDORED-PATCHES.md，同步上游时要保留。
+const FilePanel = lazy(() => import("./FilePanel").then((mod) => ({ default: mod.FilePanel })));
+const ModelsConfig = lazy(() => import("./ModelsConfig").then((mod) => ({ default: mod.ModelsConfig })));
+const SessionExportModal = lazy(() => import("./SessionExportModal").then((mod) => ({ default: mod.SessionExportModal })));
+const ExtensionsConfigModal = lazy(() => import("./ExtensionsConfigModal").then((mod) => ({ default: mod.ExtensionsConfigModal })));
+const AutoRoutingConfig = lazy(() => import("./AutoRoutingConfig").then((mod) => ({ default: mod.AutoRoutingConfig })));
+const AuxModelsConfig = lazy(() => import("./AuxModelsConfig").then((mod) => ({ default: mod.AuxModelsConfig })));
+const CustomProvidersConfig = lazy(() => import("./CustomProvidersConfig").then((mod) => ({ default: mod.CustomProvidersConfig })));
+const PluginsConfig = lazy(() => import("./PluginsConfig").then((mod) => ({ default: mod.PluginsConfig })));
+const ApplyCodeModal = lazy(() => import("./ApplyCodeModal").then((mod) => ({ default: mod.ApplyCodeModal })));
+const DevEnvironmentConfig = lazy(() => import("./DevEnvironmentConfig").then((mod) => ({ default: mod.DevEnvironmentConfig })));
+const McpSettingsModal = lazy(() => import("./McpSettingsModal").then((mod) => ({ default: mod.McpSettingsModal })));
+const GeneralSettingsModal = lazy(() => import("./GeneralSettingsModal").then((mod) => ({ default: mod.GeneralSettingsModal })));
+const SceneConfig = lazy(() => import("./SceneConfig").then((mod) => ({ default: mod.SceneConfig })));
+const SkillsConfig = lazy(() => import("./SkillsConfig").then((mod) => ({ default: mod.SkillsConfig })));
+const HelpModal = lazy(() => import("./HelpModal").then((mod) => ({ default: mod.HelpModal })));
 
 /** 上次使用的项目目录：决定首屏能否跳过等待会话列表 */
 const LAST_CWD_KEY = "piforge.lastCwd";
@@ -1409,6 +1429,7 @@ ${fenced}`
 
       <NotificationCenter doneItems={doneTasks} onOpenDone={handleDoneOpen} onReadDone={handleDoneRead} />
 
+      <Suspense fallback={null}>
       {settingsModal === "general" && (
         <GeneralSettingsModal
           sessionId={activeTab?.session?.id ?? null}
@@ -1492,6 +1513,7 @@ ${fenced}`
         onClose={() => setExportSessionId(null)}
         sessionId={exportSessionId}
       />
+      </Suspense>
     </div>
   );
 }

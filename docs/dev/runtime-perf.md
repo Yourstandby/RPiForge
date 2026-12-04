@@ -39,3 +39,27 @@ grep "perf " "$APPDATA/cn.yourstandby.rpiforge/rpiforge-debug.log"   # 启动/�
    能做的是「窗口先白屏后填充」改成骨架屏，观感更快，实际耗时不变。
 3. **WebView2 510 MB**：可尝试关闭 GPU 合成（`--disable-gpu`）换取内存，但滚动/动画
    会变卡；不建议在默认配置里开。
+
+## 第四轮：面板按需加载（2026-12-05）
+
+Workbench 静态 import 了 14 个重面板（设置、模型、MCP、技能、导出、文件面板…）。这些只有
+用户点开才需要，却全部进了首屏主包。改成 `React.lazy` + `Suspense` 后：
+
+| 指标 | 之前 | 之后 |
+| --- | --- | --- |
+| 主包（min） | 2,546 KB | **1,478 KB** |
+| 主包（gzip） | 782 KB | **459 KB** |
+| 首屏 JS 体积 | 100% | 58% |
+
+这是对 vendored PiForge 源码的**第一处结构性改动**，已记进 `shell/ui/src/rpiforge/VENDORED-PATCHES.md`，
+同步上游时必须保留。
+
+## 待修：release 模式白屏（这一轮发现的真问题）
+
+`cargo build --release` 出来的壳窗口是白的：二进制里能找到嵌入的 HTML 与资产（exe 9 MB ≈
+2 MB 代码 + 6.9 MB 资产），但 UI 的 JS 完全没执行（诊断日志里只有 Rust 的 `backend_ready`，
+没有前端任何一条埋点）。dev 模式同样的代码一切正常。
+
+怀疑方向：Vite 产出的 `<script crossorigin>` 与 Tauri 自定义协议（`tauri://localhost` /
+`http://tauri.localhost`）的 CORS 处理冲突。下一步先试 `base: "./"` 与去掉 `crossorigin`，
+再不行就在 `tauri build` 的产物上抓 WebView2 的 console（注册 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`）。
