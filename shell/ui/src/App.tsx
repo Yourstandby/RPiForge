@@ -1,138 +1,101 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { TitleBar } from "./components/TitleBar";
+import { SessionSidebar } from "./components/SessionSidebar";
+import { Transcript } from "./components/Transcript";
+import { Composer } from "./components/Composer";
+import { eventToTurn, textDelta } from "./types";
+import type { CoreStatus, Envelope, SessionInfo, SessionMeta, Turn } from "./types";
 
-// 与 src-tauri/src/commands.rs、core-rpc、session-store 逐字对应。
-interface SessionInfo {
-  session_id: string;
-  cwd: string;
-  session_dir: string;
-  pi_baseline: string;
-  supported_commands: string[];
-  supported_events: string[];
-}
-
-interface CoreStatus {
-  binary: string;
-  pi_baseline: string;
-  session_count: number;
-}
-
-interface Envelope {
-  sessionId: string;
-  event: Record<string, unknown>;
-}
-
-interface SessionMeta {
-  session_id: string;
-  cwd: string;
-  session_dir: string;
-  kernel_session_file: string | null;
-  pi_baseline: string;
-  created_at: number;
-  last_seq: number;
-}
-
-type Turn =
-  | { kind: "user"; text: string; seq: number }
-  | { kind: "assistant"; text: string; tool_calls: { id: string | null; name: string; arguments: unknown }[]; stop_reason: string | null; model: string | null; seq: number }
-  | { kind: "tool"; name: string | null; call_id: string | null; text: string; is_error: boolean; seq: number }
-  | { kind: "run_end"; outcome: string; final_text: string | null; error: string | null; seq: number };
-
-interface Transcript {
-  turns: Turn[];
-  last_seq: number;
-}
-
-/** 事件里的文本增量：上游放在 assistantMessageEvent，也在帧顶层重复一份。 */
-function textDelta(event: Record<string, unknown>): string | null {
-  const inner = event.assistantMessageEvent as Record<string, unknown> | undefined;
-  if (inner?.type === "text_delta" && typeof inner.delta === "string") return inner.delta;
-  if (event.eventType === "text_delta" && typeof event.delta === "string") return event.delta;
-  return null;
-}
-
-function asLine(event: Record<string, unknown>): string {
-  const type = typeof event.type === "string" ? event.type : "?";
-  const rest = Object.entries(event)
-    .filter(([key]) => !["type", "assistantMessageEvent", "eventType", "delta", "message", "messages"].includes(key))
-    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-    .join(" ");
-  return rest ? `${type} ${rest}` : type;
-}
-
-function turnLabel(turn: Turn): string {
-  switch (turn.kind) {
-    case "user":
-      return "你";
-    case "assistant":
-      return turn.text.trim() === "" && turn.tool_calls.length > 0
-        ? `模型 → 调用 ${turn.tool_calls.map((call) => call.name).join(", ")}`
-        : "模型";
-    case "tool":
-      return `工具 ${turn.name ?? "?"}${turn.is_error ? "（失败）" : ""}`;
-    default:
-      return `回合结束：${turn.outcome}`;
-  }
-}
+const EVENT_CHANNEL = "rpi:event";
 
 export default function App() {
+  const [status, setStatus] = useState("连接内核中…");
+  const [baseline, setBaseline] = useState("1.2.0");
+  const [online, setOnline] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+
+  const [live, setLive] = useState<SessionInfo | null>(null);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [streaming, setStreaming] = useState("");
+  const [running, setRunning] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+
   const [cwd, setCwd] = useState("");
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
-  const [status, setStatus] = useState<string>("未起内核");
-  const [session, setSession] = useState<SessionInfo | null>(null);
-  const [log, setLog] = useState<string[]>([]);
-  const [stream, setStream] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [history, setHistory] = useState<SessionMeta[]>([]);
-  const [viewing, setViewing] = useState<{ meta: SessionMeta; transcript: Transcript } | null>(null);
-  const bottom = useRef<HTMLDivElement>(null);
 
-  const pushLog = useCallback((line: string) => {
-    setLog((previous) => [...previous.slice(-499), line]);
-  }, []);
+  const bottom = useRef<HTMLDivElement>(null);
+  const liveRef = useRef<SessionInfo | null>(null);
+  liveRef.current = live;
 
   const refreshHistory = useCallback(() => {
     invoke<SessionMeta[]>("list_history")
-      .then(setHistory)
-      .catch((error) => pushLog(`读历史失败：${error}`));
-  }, [pushLog]);
+      .then(setSessions)
+      .catch((reason) => setError(`读会话列表失败：${reason}`));
+  }, []);
 
   useEffect(() => {
     invoke<CoreStatus>("core_status")
-      .then((info) => setStatus(`内核基线 ${info.pi_baseline} · ${info.binary}`))
-      .catch((error) => setStatus(`取内核状态失败：${error}`));
+      .then((info) => {
+        setBaseline(info.pi_baseline);
+        setStatus(info.binary);
+        setOnline(true);
+      })
+      .catch((reason) => {
+        setOnline(false);
+        setError(`取内核状态失败：${reason}`);
+      });
     refreshHistory();
   }, [refreshHistory]);
 
+  // 内核事件：完整消息折成轮次（与 Rust 侧 fold 同规则），增量只用于在线显示。
   useEffect(() => {
-    const stop = listen<Envelope>("rpi:event", (payload) => {
+    const stop = listen<Envelope>(EVENT_CHANNEL, (payload) => {
       const { sessionId, event } = payload.payload;
-      if (session && sessionId !== session.session_id) return;
+      if (liveRef.current && sessionId !== liveRef.current.session_id) return;
+
       if (event.type === "shell_lagged") {
-        pushLog(`丢帧 ${String(event.skipped)} 条`);
+        setError(`事件积压，跳过 ${String(event.skipped)} 条`);
         return;
       }
+
       const delta = textDelta(event);
       if (delta) {
-        setStream((previous) => previous + delta);
+        setStreaming((previous) => previous + delta);
         return;
       }
-      pushLog(asLine(event));
+
+      if (event.type === "agent_start") setRunning(true);
+      if (event.type === "agent_settled") {
+        setRunning(false);
+        setStreaming("");
+      }
+
+      const turn = eventToTurn(event);
+      if (turn) {
+        if (turn.kind === "assistant") setStreaming("");
+        setTurns((previous) => [...previous, turn]);
+      }
     });
     return () => {
       stop.then((off) => off());
     };
-  }, [session, pushLog]);
+  }, []);
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: "smooth" });
-  }, [stream, log, viewing]);
+    bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [turns, streaming, running]);
 
-  async function start() {
+  async function startSession() {
     setBusy(true);
+    setError(null);
     try {
       const info = await invoke<SessionInfo>("start_session", {
         cwd: cwd.trim() === "" ? null : cwd.trim(),
@@ -140,159 +103,128 @@ export default function App() {
         provider: provider.trim() === "" ? null : provider.trim(),
         model: model.trim() === "" ? null : model.trim(),
       });
-      setSession(info);
-      setViewing(null);
-      setStatus(`会话 ${info.session_id} 就绪 · 命令 ${info.supported_commands.length} 条`);
-      setLog([`ready baseline=${info.pi_baseline} cwd=${info.cwd}`]);
-      setStream("");
+      setLive(info);
+      setActiveId(info.session_id);
+      setTurns([]);
+      setStreaming("");
+      setRunning(false);
+      setStatus(info.cwd);
+      setOnline(true);
       refreshHistory();
-    } catch (error) {
-      setStatus(`起会话失败：${error}`);
+    } catch (reason) {
+      setError(String(reason));
     } finally {
       setBusy(false);
     }
   }
 
   async function send() {
-    if (!session || prompt.trim() === "") return;
+    if (!live || prompt.trim() === "") return;
     const text = prompt;
     setPrompt("");
-    setStream("");
-    setLog((previous) => [...previous, `用户：${text}`]);
+    setTurns((previous) => [...previous, { kind: "user", text, seq: 0 }]);
+    setRunning(true);
     try {
-      await invoke("send_prompt", { sessionId: session.session_id, text });
-    } catch (error) {
-      pushLog(`发送失败：${error}`);
+      await invoke("send_prompt", { sessionId: live.session_id, text });
+    } catch (reason) {
+      setRunning(false);
+      setError(`发送失败：${reason}`);
     }
   }
 
-  async function stopRun() {
-    if (!session) return;
+  async function stop() {
+    if (!live) return;
     try {
-      await invoke("abort", { sessionId: session.session_id });
-      pushLog("已请求中断");
-    } catch (error) {
-      pushLog(`中断失败：${error}`);
+      await invoke("abort", { sessionId: live.session_id });
+    } catch (reason) {
+      setError(`中断失败：${reason}`);
     }
   }
 
   async function openHistory(meta: SessionMeta) {
+    setError(null);
     try {
-      const transcript = await invoke<Transcript>("load_transcript", { sessionId: meta.session_id });
-      setViewing({ meta, transcript });
-    } catch (error) {
-      pushLog(`重建转录失败：${error}`);
+      const transcript = await invoke<{ turns: Turn[]; last_seq: number }>("load_transcript", {
+        sessionId: meta.session_id,
+      });
+      // 历史视图复用同一套渲染：把状态切到「只读回放」。
+      setLive(null);
+      setActiveId(meta.session_id);
+      setTurns(transcript.turns);
+      setStreaming("");
+      setRunning(false);
+      setStatus(`历史 ${meta.session_id} · 从磁盘重建`);
+    } catch (reason) {
+      setError(`重建转录失败：${reason}`);
     }
   }
 
   return (
-    <div className="app">
-      <header>
-        <strong>RPiForge</strong>
-        <span className="muted">{status}</span>
-        <button className="ghost small" onClick={refreshHistory}>
-          刷新历史
-        </button>
-      </header>
+    <div className="flex h-full flex-col">
+      <TitleBar status={status} baseline={baseline} online={online} onRefresh={refreshHistory} />
 
-      <div className="body">
-        <aside className="history">
-          <div className="history-title">会话（磁盘重建，内核不在也能看）</div>
-          {history.length === 0 && <div className="muted small">还没有会话</div>}
-          {history.map((meta) => (
-            <button
-              key={meta.session_id}
-              className={`history-item${viewing?.meta.session_id === meta.session_id ? " active" : ""}`}
-              onClick={() => void openHistory(meta)}
-            >
-              <div className="history-id">{meta.session_id}</div>
-              <div className="muted small">
-                {new Date(meta.created_at).toLocaleString()} · {meta.last_seq} 条事件
-              </div>
-              <div className="muted small ellipsis">{meta.cwd}</div>
-            </button>
-          ))}
-        </aside>
+      <div className="flex min-h-0 flex-1">
+        <SessionSidebar
+          sessions={sessions}
+          activeId={activeId}
+          liveId={live?.session_id ?? null}
+          onOpen={(meta) => void openHistory(meta)}
+          cwd={cwd}
+          provider={provider}
+          model={model}
+          busy={busy}
+          onCwd={setCwd}
+          onProvider={setProvider}
+          onModel={setModel}
+          onNewSession={() => void startSession()}
+        />
 
-        <main>
-          {viewing ? (
-            <div className="transcript">
-              <div className="row">
-                历史会话 {viewing.meta.session_id} · 从 events.jsonl 重建 · 共{" "}
-                {viewing.transcript.turns.length} 轮
-              </div>
-              {viewing.transcript.turns.map((turn) => (
-                <div className={`turn ${turn.kind}`} key={`${turn.seq}-${turn.kind}`}>
-                  <div className="turn-label">{turnLabel(turn)}</div>
-                  <div className="turn-text">
-                    {turn.kind === "tool" || turn.kind === "assistant" ? turn.text : ""}
-                    {turn.kind === "user" ? turn.text : ""}
-                    {turn.kind === "run_end" ? turn.error ?? "" : ""}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="transcript">
-              {log.map((line, index) => (
-                <div className="row" key={index}>
-                  {line}
-                </div>
-              ))}
-              {stream !== "" && <div className="row stream">{stream}</div>}
+        <main className="flex min-w-0 flex-1 flex-col bg-[var(--bg)]">
+          {error && (
+            <div className="mx-6 mt-3 flex items-start gap-2 rounded-[var(--radius-panel)] border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2 text-[12px] text-[var(--danger)]">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span className="whitespace-pre-wrap break-words">{error}</span>
+              <button className="ml-auto shrink-0 underline" onClick={() => setError(null)}>
+                关闭
+              </button>
             </div>
           )}
-          <div ref={bottom} />
+
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {busy && turns.length === 0 ? (
+              <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[var(--text-muted)]">
+                <Loader2 size={15} className="animate-spin" /> 正在起内核会话…
+              </div>
+            ) : (
+              <Transcript
+                turns={turns}
+                streaming={streaming}
+                running={running}
+                emptyHint={
+                  <div className="space-y-1">
+                    <div className="text-[13px] text-[var(--text-muted)]">
+                      在左侧填工作目录，点「起会话」
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-dim)]">
+                      离线试跑：provider 填 mock，model 填 smoke-model
+                    </div>
+                  </div>
+                }
+              />
+            )}
+            <div ref={bottom} />
+          </div>
+
+          <Composer
+            value={prompt}
+            running={running}
+            disabled={!live}
+            onChange={setPrompt}
+            onSend={() => void send()}
+            onStop={() => void stop()}
+          />
         </main>
       </div>
-
-      <footer>
-        <section className="bar">
-          <input
-            value={cwd}
-            onChange={(event) => setCwd(event.target.value)}
-            placeholder="工作目录（留空 = 内核默认）"
-          />
-          <input
-            className="narrow"
-            value={provider}
-            onChange={(event) => setProvider(event.target.value)}
-            placeholder="provider"
-          />
-          <input
-            className="narrow"
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            placeholder="model"
-          />
-          <button onClick={start} disabled={busy || session !== null}>
-            起会话
-          </button>
-          <button className="ghost" onClick={stopRun} disabled={!session}>
-            中断
-          </button>
-          {viewing && (
-            <button className="ghost" onClick={() => setViewing(null)}>
-              回到当前会话
-            </button>
-          )}
-        </section>
-        <textarea
-          value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-          placeholder="Enter 发送，Shift+Enter 换行"
-          rows={3}
-        />
-        <button onClick={() => void send()} disabled={!session || prompt.trim() === ""}>
-          发送
-        </button>
-      </footer>
     </div>
   );
 }
