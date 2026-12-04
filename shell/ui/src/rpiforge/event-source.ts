@@ -49,8 +49,16 @@ class BridgedEventSource extends EventTarget {
 
   private async connect(): Promise<void> {
     if (this.sessionId === null) {
-      // 不是 agent 事件流：直接报错，让调用方走重连逻辑（与浏览器行为一致）。
-      queueMicrotask(() => this.fail());
+      // 不是 agent 事件流（文件监听 ?type=watch、subagents/fleet/fabric 等）。
+      // 这些流在 RPiForge 里暂时没有数据源：给一个「连上但永远安静」的假流。
+      // 报错会让 UI 进入重连退避循环——每几秒一次的无谓请求比没有功能更糟。
+      queueMicrotask(() => {
+        if (this.closed) return;
+        this.readyState = BridgedEventSource.OPEN;
+        const open = new Event("open");
+        this.dispatchEvent(open);
+        this.onopen?.call(this as unknown as EventSource, open);
+      });
       return;
     }
     try {

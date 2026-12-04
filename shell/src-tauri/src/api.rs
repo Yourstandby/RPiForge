@@ -23,6 +23,7 @@ pub async fn handle(
         Some((route, query)) => (route, query),
         None => (path, ""),
     };
+    eprintln!("api {method} {route}");
     let payload: Value = body
         .as_deref()
         .filter(|text| !text.trim().is_empty())
@@ -61,8 +62,10 @@ pub async fn handle(
         return ok(sessions_page(state, query));
     }
     if let ["api", "sessions", id] = segments.as_slice() {
-        if method == "GET" {
-            return transcript_response(state, id);
+        match method {
+            "GET" => return transcript_response(state, id),
+            "DELETE" => return delete_session(state, id),
+            _ => {}
         }
     }
 
@@ -89,7 +92,14 @@ pub async fn handle(
     // ---- 文件浏览器 ----
     if let ["api", "files", rest @ ..] = segments.as_slice() {
         if *rest != ["scope"] {
-            return files_route(state, method, rest, query);
+            return match method {
+                "GET" => files_route(state, method, rest, query),
+                "PUT" | "POST" | "PATCH" => file_write(method, rest, body.as_deref()),
+                _ => ApiResponse {
+                    status: 405,
+                    body: json!({ "error": format!("未接的方法：{method} /api/files") }),
+                },
+            };
         }
     }
 
@@ -102,7 +112,15 @@ pub async fn handle(
         return ok(json!({ "cwd": state.default_cwd(), "canceled": false }));
     }
     if route == "/api/files/scope" {
-        return ok(json!({ "root": state.default_cwd(), "allowed": [] }));
+        // PiForge 用 POST 声明「这个项目的可访问范围」。壳把默认 cwd 当唯一允许根，
+        // 与「项目隔离」语义一致（当前还未强制，但形状先对）。
+        return ok(json!({ "root": state.default_cwd(), "allowed": [state.default_cwd()] }));
+    }
+    if route == "/api/settings" {
+        return settings_route(app, method, &payload);
+    }
+    if let Some(response) = empty_route(route) {
+        return response;
     }
     if route == "/api/desktop-settings" {
         return ok(json!({
@@ -119,7 +137,10 @@ pub async fn handle(
         return ok(json!({ "processes": [] }));
     }
     if route == "/api/models" {
-        return ok(json!({ "providers": [], "models": [] }));
+        return models_route();
+    }
+    if route == "/api/desktop-settings" {
+        return desktop_settings_route(app, method, &payload);
     }
     if route == "/api/__wired" {
         return ok(json!({ "routes": wired_routes() }));
@@ -422,4 +443,256 @@ fn percent_decode(input: &str) -> String {
         index += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+
+// ---------------------------------------------------------------------------
+// 模型目录 / 桌面设置 / 文件写入 / 会话删除
+// ---------------------------------------------------------------------------
+
+/// 模型目录的来源只有一处：内核自己的 models.json（`RPI_CODING_AGENT_DIR`）。
+/// 壳不复制一份 provider 表 —— 复制就会与内核漂移。
+fn read_models_config() -> Value {
+    let dir = std::env::var("RPI_CODING_AGENT_DIR")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("APPDATA")
+                .ok()
+                .map(|base| std::path::PathBuf::from(base).join("rpi").join("agent"))
+        });
+    let Some(dir) = dir else {
+        return json!({});
+    };
+    let path = dir.join("models.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+/// GET /api/models → { modelList: [{provider,id,name}], autoRouting }
+fn models_route() -> ApiResponse {
+    let config = read_models_config();
+    let mut model_list = Vec::new();
+    if let Some(providers) = config.get("providers").and_then(Value::as_object) {
+        for (provider_id, provider) in providers {
+            let declared = provider.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+            for model in declared {
+                let id = model
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                let name = model
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string();
+                model_list.push(json!({ "provider": provider_id, "id": id, "name": name }));
+            }
+        }
+    }
+    // 开发态兜底：模型选择器至少要有一项可选，否则界面看起来像坏了。
+    if model_list.is_empty() {
+        if let (Ok(provider), Ok(model)) = (
+            std::env::var("RPI_FORGE_DEV_PROVIDER"),
+            std::env::var("RPI_FORGE_DEV_MODEL"),
+        ) {
+            model_list.push(json!({ "provider": provider, "id": model, "name": model }));
+        }
+    }
+    ok(json!({
+        "modelList": model_list,
+        "autoRouting": { "fast": Value::Null, "strong": Value::Null },
+    }))
+}
+
+fn data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    app.path().app_data_dir().ok()
+}
+
+/// GET|POST /api/desktop-settings：存在壳自己的 app_data 里（原子写）。
+fn desktop_settings_route(app: &AppHandle, method: &str, payload: &Value) -> ApiResponse {
+    let Some(dir) = data_dir(app) else {
+        return fail(500, "取应用数据目录失败".to_string());
+    };
+    let path = dir.join("desktop-settings.json");
+    let mut current = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}));
+
+    if method == "POST" || method == "PATCH" || method == "PUT" {
+        merge_settings(&mut current, payload);
+        let _ = std::fs::create_dir_all(&dir);
+        let tmp = dir.join("desktop-settings.json.tmp");
+        let body = serde_json::to_vec_pretty(&current).unwrap_or_else(|_| b"{}".to_vec());
+        if std::fs::write(&tmp, &body).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            return fail(500, "写 desktop-settings.json 失败".to_string());
+        }
+    }
+    ok(current)
+}
+
+/// 设置是「按 key 覆盖」语义：PiForge 的 POST 只发改动的字段。
+fn merge_settings(current: &mut Value, patch: &Value) {
+    if let (Some(store), Value::Object(patch)) = (current.as_object_mut(), patch) {
+        for (key, value) in patch {
+            store.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+/// PUT|POST /api/files/<path>：保存文件。body 支持 {content} 或裸文本。
+fn file_write(method: &str, rest: &[&str], body: Option<&str>) -> ApiResponse {
+    if method != "PUT" && method != "POST" && method != "PATCH" {
+        return ApiResponse {
+            status: 405,
+            body: json!({ "error": format!("不支持的方法：{method}") }),
+        };
+    }
+    let decoded = percent_decode(&rest.join("/"));
+    let normalized = decoded.replace('\\', "/");
+    let path = if cfg!(windows) {
+        std::path::PathBuf::from(normalized.trim_start_matches('/'))
+    } else {
+        std::path::PathBuf::from(&normalized)
+    };
+    let text = body.unwrap_or("");
+    let content = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| value.get("content").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| text.to_string());
+    match std::fs::write(&path, content.as_bytes()) {
+        Ok(()) => ok(json!({ "path": path.display().to_string(), "bytes": content.len() })),
+        Err(error) => fail(500, format!("写文件失败：{error}")),
+    }
+}
+
+/// DELETE /api/sessions/<id>：删壳自己的日志；内核会话文件只删路径明确的那个。
+fn delete_session(state: &AppState, session_id: &str) -> ApiResponse {
+    let store = state.store();
+    let meta = store.read_meta(session_id).ok();
+    if let Some(meta) = meta {
+        if let Some(file) = meta.kernel_session_file.as_deref() {
+            let path = std::path::PathBuf::from(file);
+            if path.starts_with(store.root().parent().unwrap_or(store.root())) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let dir = store.root().join(session_id);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => ok(json!({ "deleted": session_id })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ok(json!({ "deleted": session_id, "missing": true }))
+        }
+        Err(error) => fail(500, format!("删会话失败：{error}")),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_roundtrip() {
+        assert_eq!(percent_decode("D%3A/Pi/RPi%20Forge"), "D:/Pi/RPi Forge");
+        assert_eq!(percent_decode("plain"), "plain");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn merge_settings_overwrites_only_given_keys() {
+        let mut current = json!({ "theme": "light", "locale": "en" });
+        merge_settings(&mut current, &json!({ "theme": "dark" }));
+        assert_eq!(current["theme"], "dark");
+        assert_eq!(current["locale"], "en");
+    }
+
+    #[test]
+    fn file_write_accepts_json_and_raw_body() {
+        let dir = std::env::temp_dir().join(format!("rpiforge-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.txt");
+        let rest = vec![target.to_string_lossy().replace('\\', "/")];
+        let rest: Vec<&str> = rest[0].split('/').filter(|p| !p.is_empty()).collect();
+
+        let response = file_write("PUT", &rest, Some(r#"{"content":"来自 JSON"}"#));
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "来自 JSON");
+
+        let response = file_write("PUT", &rest, Some("裸文本"));
+        assert_eq!(response.status, 200);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "裸文本");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_route_flattens_models_json() {
+        let dir = std::env::temp_dir().join(format!("rpiforge-models-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"mock":{"api":"openai-completions","models":[{"id":"smoke-model","name":"Smoke"}]}}}"#,
+        )
+        .unwrap();
+        // 环境变量是进程级的：这一个测试独占它（同文件里没有别的测试读它）。
+        std::env::set_var("RPI_CODING_AGENT_DIR", &dir);
+        let response = models_route();
+        std::env::remove_var("RPI_CODING_AGENT_DIR");
+        assert_eq!(response.status, 200);
+        let list = response.body.get("modelList").and_then(Value::as_array).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["provider"], "mock");
+        assert_eq!(list[0]["id"], "smoke-model");
+        assert_eq!(list[0]["name"], "Smoke");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+/// 首屏会调、但没有真实数据源的路由。全部给「空但形状合理」的答复：
+/// 界面据此渲染空状态，而不是弹错误。等真正做那块功能时逐条替换。
+fn empty_route(route: &str) -> Option<ApiResponse> {
+    let body = match route {
+        "/api/watchdog" => json!({ "enabled": false, "sessions": [], "alerts": [] }),
+        "/api/git/status" => json!({ "isRepo": false, "branch": null, "changes": [] }),
+        "/api/model-pricing" => json!({ "pricing": {} }),
+        "/api/fx" => json!({ "rates": {} }),
+        "/api/usage/upstream" => json!({ "usage": {}, "available": false }),
+        "/api/fleet/events" | "/api/fabric/events" | "/api/subagents/events" => {
+            json!({ "events": [] })
+        }
+        _ => return None,
+    };
+    Some(ok(body))
+}
+
+/// GET|POST /api/settings：Pi 的 settings.json（与 desktop-settings 分开存，跟 PiForge 一致）。
+fn settings_route(app: &AppHandle, method: &str, payload: &Value) -> ApiResponse {
+    let Some(dir) = data_dir(app) else {
+        return fail(500, "取应用数据目录失败".to_string());
+    };
+    let path = dir.join("settings.json");
+    let mut current = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    if method == "POST" || method == "PATCH" || method == "PUT" {
+        merge_settings(&mut current, payload);
+        let tmp = dir.join("settings.json.tmp");
+        let body = serde_json::to_vec_pretty(&current).unwrap_or_else(|_| b"{}".to_vec());
+        if std::fs::write(&tmp, &body).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            return fail(500, "写 settings.json 失败".to_string());
+        }
+    }
+    ok(current)
 }
