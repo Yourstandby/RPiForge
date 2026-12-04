@@ -11,3 +11,6 @@ shell/src-tauri/gen/
 # orchestrator 的任务与 worktree（本地产物，不进仓库）
 .pi/tasks/
 .pi/worktrees/
+
+# 原生外壳的本地运行态（会话 JSONL 与事件日志）
+.pi/native-session/
