@@ -121,6 +121,8 @@ struct App {
     wait_events: usize,
     started: Instant,
     live: bool,
+    /// Composer 的草稿（只在绘制线程里，不进共享状态）
+    draft: String,
 }
 
 impl eframe::App for App {
@@ -155,7 +157,19 @@ impl eframe::App for App {
             );
         }
 
-        shell::draw(ui, &theme::Theme::new(self.mode), &self.assets, &self.snap);
+        let send = shell::draw(ui, &theme::Theme::new(self.mode), &self.assets, &self.snap, &mut self.draft);
+        if let Some(text) = send {
+            // 乐观上屏：用户消息立刻进转录，不等内核回来
+            if let Some(shared) = &self.shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.messages.push(state::Message { role: state::Role::User, text: text.clone() });
+                    guard.prompt_error = None;
+                }
+            }
+            if let Some(handle) = &self.handle {
+                let _ = handle.prompt_tx.send(text);
+            }
+        }
         self.frames += 1;
 
         let Some(path) = self.shot.clone() else { return };
@@ -263,6 +277,7 @@ fn main() -> eframe::Result {
                 wait_events,
                 started: Instant::now(),
                 live,
+                draft: String::new(),
             }))
         }),
     )

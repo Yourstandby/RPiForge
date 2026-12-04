@@ -52,8 +52,34 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 - 完整消息：`message_end.message.content` 是**内容块数组**：`{type:"text",text}` 拼起来，
   `{type:"toolCall",name}` 变成一行「[调用 name]」
 
+## 输入（键盘 + IME）
+
+输入框是 egui 的 `TextEdit`（`composer.rs` 的 `ui.put`），不是自己收键盘——IME 要处理
+preedit、候选窗定位、组字中回车不上屏，这些 winit/egui 已接好，自己实现必然漏。
+
+- Enter 发送、Shift+Enter 换行（判定抽成 `should_send()` 单测：空白/未聚焦/引擎未就绪都不发）
+- 用户消息**乐观上屏**：点发送立刻进转录，不等内核回来
+- 占位文字仍由 painter 画（不是 TextEdit 的 hint_text）：金图基线是「未聚焦 + 空输入」那一帧，
+  让 TextEdit 画 hint 会引入亚像素差异
+- 鼠标点发送键也能发；发送键在已就绪且草稿非空时是强调色，否则浅色 #e9e9e5 / 深色 #2e333c
+
+## 深色模式的坑（已按测量修正）
+
+浅色下各层表面正好是令牌，深色**不是同一组**（用 `capture --js` 探针量的实际值）：
+
+| 表面 | 浅色 | 深色 |
+| --- | --- | --- |
+| 标题栏 | bg #fcfcfa | bg-elevated #1f232a |
+| 侧栏 / 输入卡 | bg-elevated #ffffff | bg-elevated #1f232a |
+| 标签栏 / 右面板 | #f7f7f9 / bg-panel | **bg-subtle #22262d** |
+| body | #fcfcfa | bg #14161a |
+
+照令牌直觉写（标题栏用 bg、面板用 bg-panel）会让整屏偏暗，实测深色 ssim 只有 0.947；
+按测量映射后 0.9699（门槛 0.97，差 0.0001，剩余差异与浅色同源：字体 AA + logo 采样）。
+
 ## 还没做
 
-- 键盘输入（Composer 目前不接受输入，只有 `--prompt` 能发）
 - 会话切换、历史加载（session-store 已具备能力，未接）
 - 滚动与虚拟化（消息多了会超出画布）
+- markdown 只做了围栏代码块；标题/列表/加粗/行内代码仍按纯文本画
+- 多行输入框只有一行高（会内部滚动），长 prompt 的展开没做

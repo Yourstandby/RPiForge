@@ -22,6 +22,35 @@ const TABS_H: f32 = 36.0;
 
 /// DOM 里量到的、但设计令牌里没有的原色。留在这一处，方便以后往 globals.css 补令牌。
 const RAW_TABS_BG: Color32 = Color32::from_rgb(0xf7, 0xf7, 0xf9);
+
+/// 各层「表面」的底色。
+///
+/// 浅色下这些正好是令牌（bg / bg-elevated / bg-panel），但**深色不是同一组令牌**：
+/// 用 capture --js 探针量到的深色实际值是
+///   标题栏/侧栏/输入卡 = #1f232a = bg-elevated
+///   标签栏/右面板     = #22262d = bg-subtle
+///   body             = #14161a = bg
+/// 直接写 bg / bg-panel 会让整屏偏暗（实测深色 ssim 只有 0.947）。
+enum Surface {
+    Titlebar,
+    Sidebar,
+    Tabs,
+    Panel,
+}
+
+fn surface(t: &Theme, kind: Surface) -> Color32 {
+    let p = t.palette;
+    let dark = matches!(t.mode, rpiforge_theme::Mode::Dark);
+    match (kind, dark) {
+        (Surface::Titlebar, false) => theme::color(p.bg),
+        (Surface::Titlebar, true) => theme::color(p.bg_elevated),
+        (Surface::Sidebar, _) => theme::color(p.bg_elevated),
+        (Surface::Tabs, false) => RAW_TABS_BG,
+        (Surface::Tabs, true) => theme::color(p.bg_subtle),
+        (Surface::Panel, false) => theme::color(p.bg_panel),
+        (Surface::Panel, true) => theme::color(p.bg_subtle),
+    }
+}
 const RAW_COLLAB_FG: Color32 = Color32::from_rgb(0x8b, 0x93, 0xa1);
 
 pub(crate) fn text(
@@ -112,8 +141,15 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: &crate::state::Snapshot) {
+pub fn draw(
+    ui: &mut egui::Ui,
+    t: &Theme,
+    assets: &crate::assets::Assets,
+    snap: &crate::state::Snapshot,
+    draft: &mut String,
+) -> Option<String> {
     let p = t.palette;
+    let mut send: Option<String> = None;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -127,7 +163,7 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: 
 
             // ---- 标题栏 1320×36 ----
             let titlebar = Rect::from_min_size(screen.min, vec2(VIEWPORT[0], TITLEBAR_H));
-            fill(&painter, titlebar, theme::color(p.bg));
+            fill(&painter, titlebar, surface(t, Surface::Titlebar));
             painter.line_segment(
                 [pos2(0.0, TITLEBAR_H - 0.5), pos2(VIEWPORT[0], TITLEBAR_H - 0.5)],
                 egui::Stroke::new(1.0, soft_line),
@@ -151,7 +187,7 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: 
             // ---- 左：会话侧栏 260×844 @y36 ----
             let body_top = TITLEBAR_H;
             let sidebar = Rect::from_min_size(pos2(0.0, body_top), vec2(SIDEBAR_W, VIEWPORT[1] - body_top));
-            fill(&painter, sidebar, theme::color(p.bg_elevated));
+            fill(&painter, sidebar, surface(t, Surface::Sidebar));
             painter.line_segment(
                 [pos2(SIDEBAR_W - 0.5, body_top), pos2(SIDEBAR_W - 0.5, VIEWPORT[1])],
                 egui::Stroke::new(1.0, line),
@@ -200,7 +236,7 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: 
             let center_x = SIDEBAR_W;
             let center_w = VIEWPORT[0] - SIDEBAR_W - RIGHT_W;
             let tabs = Rect::from_min_size(pos2(center_x, body_top), vec2(center_w, TABS_H));
-            fill(&painter, tabs, if t.mode == rpiforge_theme::Mode::Light { RAW_TABS_BG } else { theme::color(p.bg_panel) });
+            fill(&painter, tabs, surface(t, Surface::Tabs));
             painter.line_segment(
                 [pos2(center_x, body_top + TABS_H - 0.5), pos2(center_x + center_w, body_top + TABS_H - 0.5)],
                 egui::Stroke::new(1.0, soft_line),
@@ -231,12 +267,13 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: 
 
             // 空态与 Composer 各自成模块（路径独立，后续可并行改）
             crate::transcript::draw(&painter, t, assets, canvas, snap);
-            crate::composer::draw(&painter, t, snap);
+            // Composer 要拿 &mut Ui 放真正的输入框（IME 靠它），所以在这里消化掉发送动作
+            send = crate::composer::draw(ui, &painter, t, snap, draft).send;
 
 
             // ---- 右：面板 475×844 @x845 ----
             let right = Rect::from_min_size(pos2(VIEWPORT[0] - RIGHT_W, body_top), vec2(RIGHT_W, VIEWPORT[1] - body_top));
-            fill(&painter, right, theme::color(p.bg_panel));
+            fill(&painter, right, surface(t, Surface::Panel));
             painter.line_segment(
                 [pos2(right.left() + 0.5, body_top), pos2(right.left() + 0.5, VIEWPORT[1])],
                 egui::Stroke::new(1.0, line),
@@ -254,4 +291,5 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: 
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
             crate::svg::draw_all(&painter, t);
     }
+    send
 }

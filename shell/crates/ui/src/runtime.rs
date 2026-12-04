@@ -108,9 +108,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut prompt_rx: UnboundedRec
             text = prompt_rx.recv() => match text {
                 Some(text) => {
                     let result = session.call(json!({ "type": "prompt", "message": text })).await;
+                    // 用户消息由界面乐观上屏（main.rs），这里只记错误，避免重复一条
                     if let Ok(mut guard) = state.lock() {
                         guard.prompt_error = result.err().map(|e| e.to_string());
-                        guard.messages.push(Message { role: Role::User, text });
                     }
                 }
                 None => return,
