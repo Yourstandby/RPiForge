@@ -120,6 +120,52 @@ pub async fn handle(
         // 与「项目隔离」语义一致（当前还未强制，但形状先对）。
         return ok(json!({ "root": state.default_cwd(), "allowed": [state.default_cwd()] }));
     }
+    if route == "/api/providers" {
+        return providers_route();
+    }
+    if route == "/api/auth/providers" {
+        return oauth_providers_route();
+    }
+    if route == "/api/auth/all-providers" {
+        return all_providers_route(state);
+    }
+    if route == "/api/project-settings" {
+        return project_settings_route(state, method, &payload, query);
+    }
+    if route == "/api/extensions" {
+        return match method {
+            "GET" => extensions_route(state),
+            _ => ApiResponse {
+                status: 501,
+                body: json!({
+                    "error": "扩展的安装/启用/停用尚未实现（需要动内核的扩展加载逻辑）",
+                    "code": "unimplemented",
+                }),
+            },
+        };
+    }
+    if route == "/api/models/auxiliary" {
+        return aux_models_route(app);
+    }
+    if route == "/api/upstream/versions" {
+        return upstream_versions_route();
+    }
+    if route == "/api/upstream" {
+        return upstream_route();
+    }
+    if route == "/api/plugins" {
+        return ok(json!({ "plugins": [] }));
+    }
+    if route == "/api/scene" {
+        let Some(dir) = data_dir(app) else {
+            return ok(json!({}));
+        };
+        let settings = crate::agentdir::read_json(&dir.join("desktop-settings.json"));
+        return ok(settings.get("scene").cloned().unwrap_or_else(|| json!({})));
+    }
+    if route == "/api/environment" {
+        return ok(json!({ "items": [], "tools": [] }));
+    }
     if route == "/api/models-config" {
         return models_config_route(state, method, &payload);
     }
@@ -159,6 +205,8 @@ pub async fn handle(
         return ok(json!({ "routes": wired_routes() }));
     }
 
+    #[cfg(debug_assertions)]
+    eprintln!("UNIMPLEMENTED {method} {route}");
     ApiResponse {
         status: 501,
         body: json!({
@@ -607,6 +655,12 @@ fn delete_session(state: &AppState, session_id: &str) -> ApiResponse {
 
 
 #[cfg(test)]
+pub mod test_support {
+    /// 环境变量与进程 cwd 是全局状态：所有会改它们的测试都必须先拿这把锁。
+    pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -646,6 +700,7 @@ mod tests {
 
     #[test]
     fn models_route_flattens_models_json() {
+        let _guard = crate::api::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("rpiforge-models-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -819,6 +874,7 @@ fn apply_code_route(state: &AppState, payload: &Value) -> ApiResponse {
 
     #[test]
     fn apply_route_writes_inside_cwd_and_refuses_outside() {
+        let _guard = crate::api::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 用临时目录当「默认工作目录」：AppState 没有会话时 default_cwd 回落到进程 cwd，
         // 所以这里直接把进程 cwd 切到临时目录再测，测完切回来。
         let original = std::env::current_dir().unwrap();
@@ -1056,4 +1112,372 @@ mod model_tests {
         );
         assert!(models.iter().any(|(provider, _)| provider == "anthropic" || provider == "openai"));
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// 设置面板背后的路由
+// ---------------------------------------------------------------------------
+
+/// GET /api/providers：自定义 provider 清单（models.json 的 providers 键）。
+fn providers_route() -> ApiResponse {
+    let config = read_models_config();
+    let providers = config
+        .get("providers")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(id, entry)| {
+                    json!({
+                        "id": id,
+                        "api": entry.get("api").cloned().unwrap_or(Value::Null),
+                        "baseUrl": entry.get("baseUrl").cloned().unwrap_or(Value::Null),
+                        "modelCount": entry
+                            .get("models")
+                            .and_then(Value::as_array)
+                            .map(|models| models.len())
+                            .unwrap_or(0),
+                        // 只报告「有没有配」，绝不把 key 送到前端。
+                        "hasApiKey": entry
+                            .get("apiKey")
+                            .and_then(Value::as_str)
+                            .map(|key| !key.is_empty())
+                            .unwrap_or(false),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    ok(json!({ "providers": providers }))
+}
+
+/// GET /api/auth/all-providers：每个 provider 的凭据状态。
+///
+/// 判断依据只有两处：models.json 里的 apiKey，或进程环境里的 provider key 环境变量。
+/// 壳不去猜内核内部状态——内核自己会因为没凭据直接退出，壳照抄同一套判据即可。
+fn all_providers_route(state: &AppState) -> ApiResponse {
+    const ENV_VARS: &[(&str, &str)] = &[
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("openai", "OPENAI_API_KEY"),
+        ("google", "GEMINI_API_KEY"),
+        ("deepseek", "DEEPSEEK_API_KEY"),
+        ("xcrawl", "XCRAWL_API_KEY"),
+    ];
+
+    let config = read_models_config();
+    let custom = config
+        .get("providers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut providers: Vec<Value> = Vec::new();
+
+    let mut push = |id: &str, display: &str, configured: bool, source: Option<&str>, models: usize, env: &str| {
+        if !seen.insert(id.to_string()) {
+            return;
+        }
+        let env_set = std::env::var_os(env).is_some();
+        providers.push(json!({
+            "id": id,
+            "displayName": display,
+            "configured": configured || env_set,
+            "source": if configured { source } else if env_set { Some("env") } else { None },
+            "modelCount": models,
+            "envVars": [env],
+            "envVarSet": if env_set { Some(env) } else { None },
+        }));
+    };
+
+    // 内核内置目录里出现过的 provider
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (provider, _) in state.kernel_models_cached() {
+        *counts.entry(provider).or_insert(0) += 1;
+    }
+    for (id, count) in counts {
+        let env = ENV_VARS
+            .iter()
+            .find(|(name, _)| *name == id)
+            .map(|(_, env)| *env)
+            .unwrap_or("");
+        let configured = custom
+            .get(&id)
+            .and_then(|entry| entry.get("apiKey"))
+            .and_then(Value::as_str)
+            .map(|key| !key.is_empty())
+            .unwrap_or(false);
+        push(&id, &id, configured, Some("models.json"), count, env);
+    }
+
+    // models.json 里的自定义 provider
+    for (id, entry) in &custom {
+        let count = entry
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|models| models.len())
+            .unwrap_or(0);
+        let configured = entry
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .map(|key| !key.is_empty())
+            .unwrap_or(false);
+        let env = entry
+            .get("apiKeyEnv")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        push(id, id, configured, Some("models.json"), count, env);
+    }
+
+    ok(json!({ "providers": providers }))
+}
+
+/// GET /api/auth/providers：OAuth 登录类 provider。内核侧走 CLI 登录（rpi auth login），
+/// 壳不实现 OAuth 流程，因此列表为空——界面会显示「没有需要登录的 provider」。
+fn oauth_providers_route() -> ApiResponse {
+    ok(json!({ "providers": [] }))
+}
+
+/// GET|POST /api/project-settings：按项目存开关。
+///
+/// 真身是内核 agent 目录下的 project-settings.json，结构 { projects: { <项目键>: {...} } }；
+/// 项目键是解析后的路径（Windows 上统一小写），同一目录换软链/大小写不该变成两份配置。
+/// 传 ?cwd= 时只回该项目那一条，否则回整张表。
+fn project_settings_route(state: &AppState, method: &str, payload: &Value, query: &str) -> ApiResponse {
+    let Some(agent) = crate::agentdir::agent_dir() else {
+        return fail(500, "取不到 agent 目录".to_string());
+    };
+    let path = agent.join("project-settings.json");
+    let mut root = crate::agentdir::read_json(&path);
+    if root.get("projects").is_none() {
+        root["projects"] = json!({});
+    }
+
+    let mut written_key: Option<String> = None;
+    if method == "PUT" || method == "POST" || method == "PATCH" {
+        let target = payload
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| state.default_cwd());
+        let Some(target) = target else {
+            return fail(400, "cwd is required".to_string());
+        };
+        let key = project_key(&target);
+        written_key = Some(key.clone());
+        let entry = root["projects"]
+            .as_object_mut()
+            .map(|projects| projects.entry(key.clone()).or_insert_with(|| json!({})));
+        if let Some(entry) = entry {
+            if let Value::Object(patch) = payload {
+                for (field, value) in patch {
+                    if field == "cwd" {
+                        continue;
+                    }
+                    entry[field] = value.clone();
+                }
+            }
+        }
+        if crate::agentdir::write_json_atomic(&path, &root).is_err() {
+            return fail(500, format!("写项目设置失败：{}", path.display()));
+        }
+    }
+
+    // 回读顺序：?cwd= → 本次写入的项目 → 当前默认项目。
+    // 写操作必须回它自己写的那一条，不能回「当前会话的 cwd」（测试与真实界面都会踩）。
+    let wanted = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("cwd="))
+        .map(|raw| project_key(&percent_decode(raw)))
+        .or(written_key)
+        .or_else(|| state.default_cwd().map(|cwd| project_key(&cwd)));
+    match wanted {
+        Some(key) => ok(root["projects"].get(&key).cloned().unwrap_or_else(|| json!({}))),
+        None => ok(root),
+    }
+}
+
+/// 与 PiForge 的 projectSettingsKey 对齐：解析后小写（Windows 大小写不敏感）。
+fn project_key(cwd: &str) -> String {
+    let path = std::path::PathBuf::from(cwd);
+    let resolved = path.canonicalize().unwrap_or(path);
+    let text = resolved.display().to_string().replace('\\', "/");
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+/// GET /api/extensions：列出内核扩展目录里的条目（全局 + 项目）。
+/// 只做「看得见」：安装/切换扩展要动内核的加载逻辑，未接（POST 明确 501）。
+fn extensions_route(state: &AppState) -> ApiResponse {
+    let mut extensions: Vec<Value> = Vec::new();
+    let mut roots: Vec<(String, std::path::PathBuf)> = Vec::new();
+    if let Some(dir) = crate::agentdir::agent_dir() {
+        roots.push(("global".to_string(), dir.join("extensions")));
+    }
+    if let Some(cwd) = state.default_cwd() {
+        roots.push(("project".to_string(), std::path::PathBuf::from(cwd).join(".rpi").join("extensions")));
+    }
+    for (scope, root) in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let enabled = !name.ends_with(".disabled");
+            extensions.push(json!({
+                "name": name.trim_end_matches(".disabled"),
+                "path": path.display().to_string(),
+                "scope": scope,
+                "enabled": enabled,
+                "kind": if path.is_dir() { "directory" } else { "file" },
+            }));
+        }
+    }
+    ok(json!({ "extensions": extensions, "skills": [], "diagnostics": [] }))
+}
+
+/// GET /api/models/auxiliary：辅助模型选择（图像生成 / 分类器），存在 desktop-settings。
+fn aux_models_route(app: &AppHandle) -> ApiResponse {
+    let Some(dir) = data_dir(app) else {
+        return ok(json!({}));
+    };
+    let settings = crate::agentdir::read_json(&dir.join("desktop-settings.json"));
+    ok(json!({
+        "imageModel": settings.get("imageModel").cloned().unwrap_or(Value::Null),
+        "decisionModel": settings.get("decisionModel").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// GET /api/upstream：内核版本信息。当前版本来自编译进二进制的常量，
+/// 「最新版」需要访问网络，壳不做后台检查（那是独立的更新器职责）。
+fn upstream_route() -> ApiResponse {
+    ok(json!({
+        "current": rpiforge_core_rpc::PI_BASELINE,
+        "latest": Value::Null,
+        "hasUpdate": false,
+        "channel": "stable",
+    }))
+
+
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn project_settings_are_keyed_by_resolved_cwd() {
+        let _guard = crate::api::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let agent = std::env::temp_dir().join(format!("rpiforge-projset-{}", std::process::id()));
+        std::fs::create_dir_all(&agent).unwrap();
+        std::env::set_var("RPI_CODING_AGENT_DIR", &agent);
+
+        let work = agent.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let store = std::sync::Arc::new(
+            rpiforge_session_store::SessionStore::new(agent.join("journal")).unwrap(),
+        );
+        let state = crate::state::AppState::new(store);
+        let cwd = work.display().to_string();
+
+        // PUT：按 cwd 写开关
+        let response = project_settings_route(
+            &state,
+            "PUT",
+            &json!({ "cwd": cwd, "contextFiles": false }),
+            "",
+        );
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(response.body["contextFiles"], false);
+
+        // 另一个项目不受影响
+        let other = agent.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other_cwd = other.display().to_string();
+        let response = project_settings_route(&state, "GET", &Value::Null, &format!("cwd={other_cwd}"));
+        assert_eq!(response.body, json!({}));
+
+        // 落盘结构是 { projects: { <key>: {...} } }
+        let raw = std::fs::read_to_string(agent.join("project-settings.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.get("projects").is_some(), "应存在 projects 映射：{raw}");
+
+        std::env::remove_var("RPI_CODING_AGENT_DIR");
+        let _ = std::fs::remove_dir_all(&agent);
+    }
+
+    #[test]
+    fn providers_route_never_leaks_api_keys() {
+        let _guard = crate::api::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("rpiforge-providers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"gw":{"api":"openai-completions","apiKey":"sk-super-secret","models":[{"id":"m1"}]}}}"#,
+        )
+        .unwrap();
+        std::env::set_var("RPI_CODING_AGENT_DIR", &dir);
+        let response = providers_route();
+        std::env::remove_var("RPI_CODING_AGENT_DIR");
+
+        assert_eq!(response.status, 200);
+        let body = response.body.to_string();
+        assert!(!body.contains("sk-super-secret"), "provider 列表把 key 发给了前端：{body}");
+        let providers = response.body.get("providers").and_then(Value::as_array).unwrap();
+        let gw = providers.iter().find(|entry| entry["id"] == "gw").expect("gw 必须在");
+        assert_eq!(gw["hasApiKey"], true);
+        assert_eq!(gw["modelCount"], 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_providers_marks_configured_from_models_json() {
+        let _guard = crate::api::test_support::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("rpiforge-auth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("models.json"),
+            r#"{"providers":{"gw":{"api":"openai-completions","apiKey":"k","models":[{"id":"m1"}]}}}"#,
+        )
+        .unwrap();
+        std::env::set_var("RPI_CODING_AGENT_DIR", &dir);
+        let store = std::sync::Arc::new(
+            rpiforge_session_store::SessionStore::new(dir.join("journal")).unwrap(),
+        );
+        let state = crate::state::AppState::new(store);
+        let response = all_providers_route(&state);
+        std::env::remove_var("RPI_CODING_AGENT_DIR");
+
+        let providers = response.body.get("providers").and_then(Value::as_array).unwrap();
+        let gw = providers.iter().find(|entry| entry["id"] == "gw").expect("gw 必须在");
+        assert_eq!(gw["configured"], true);
+        assert_eq!(gw["modelCount"], 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+/// GET /api/upstream/versions：版本选择器要的数据。
+///
+/// 内核版本由 submodule 指针决定（见 scripts/check-core.sh），壳不做「从 registry
+/// 拉版本列表再下载切换」那套——那是更新器的职责，且会引入网络依赖。所以这里
+/// 如实回答：本地版本是什么、没有可切换列表、已是最新。
+fn upstream_versions_route() -> ApiResponse {
+    ok(json!({
+        "local": env!("CARGO_PKG_VERSION"),
+        "latest": Value::Null,
+        "versions": [],
+        "upToDate": true,
+        "checkedAt": crate::clock::iso_from_ms(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_millis() as i64)
+                .unwrap_or(0)
+        ),
+        "engine": format!("rpi {}", rpiforge_core_rpc::PI_BASELINE),
+    }))
 }

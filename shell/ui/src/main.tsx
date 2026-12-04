@@ -100,3 +100,26 @@ setInterval(() => {
     line: `rect textareas=${rects || "-"} dpr=${window.devicePixelRatio} inner=${window.innerWidth}x${window.innerHeight}`,
   }).catch(() => {});
 }, 6000);
+
+// 回归自检：嵌套命名空间必须可用（踩过：api.piCore.onProgress 是 undefined，
+// 设置面板的版本选择器直接抛 TypeError 把整个弹窗清空）。
+setTimeout(() => {
+  const api = (window as unknown as { electronAPI?: Record<string, unknown> }).electronAPI;
+  const piCore = api?.piCore as Record<string, unknown> | undefined;
+  const onProgress = piCore?.onProgress as ((cb: unknown) => unknown) | undefined;
+  let unsubscribe: unknown;
+  try {
+    unsubscribe = typeof onProgress === "function" ? onProgress(() => {}) : "not-a-function";
+  } catch (error) {
+    unsubscribe = "threw:" + String(error);
+  }
+  void invoke("debug_log", {
+    line: [
+      "electronBridge",
+      "piCore=" + typeof piCore,
+      "onProgress=" + typeof onProgress,
+      "unsubscribe=" + typeof unsubscribe,
+      "install=" + typeof piCore?.install,
+    ].join(" "),
+  }).catch(() => {});
+}, 2500);

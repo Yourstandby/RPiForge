@@ -25,6 +25,17 @@ pub fn run() {
             let journal_root = app.path().app_data_dir()?.join("journal");
             let store = Arc::new(SessionStore::new(journal_root)?);
             app.manage(state::AppState::new(store));
+
+            // 自动化验证用：设了 RPI_FORGE_AUTO_SETTINGS=1，就在启动 3 秒后把设置面板叫出来。
+            // WebView2 不暴露 DOM ref，坐标点击不可靠——只能让应用自己开门。
+            if std::env::var_os("RPI_FORGE_AUTO_SETTINGS").is_some() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    use tauri::Emitter;
+                    let _ = handle.emit("dev:open-settings", ());
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

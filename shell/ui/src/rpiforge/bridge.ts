@@ -1,15 +1,16 @@
 /**
- * 两座桥，让 PiForge 的 UI 源码一行不改地跑在 Tauri 里。
+ * 三座桥，让 PiForge 的 UI 源码一行不改地跑在 Tauri 里。
  *
- * 1. `window.electronAPI`：PiForge 的渲染进程通过 preload 暴露的这组方法访问主进程。
- *    这里用一个 Proxy 把任意方法名转发给 Rust 的 `electron_call` 命令；Rust 侧没实现的
- *    方法会返回明确的错误（"未接"），而不是假装成功。
- * 2. `window.fetch`：UI 的 133 个调用全是相对路径 `/api/...`。转发给 Rust 的
- *    `api_request`，按 (method, path, body) 分派，返回合成 Response。
- *
- * 这样 78 条 HTTP 路由可以在 Rust 里一条条点亮，UI 侧零改动。
+ * 1. `window.electronAPI`：PiForge 的渲染进程通过 preload 暴露这组方法访问主进程。
+ *    这里不是「一层函数」，而是**递归 Proxy**：`api.piCore.onProgress(cb)` 这类
+ *    嵌套命名空间也要能取到方法（踩过：只做一层时 `api.piCore.onProgress` 是 undefined，
+ *    设置面板的版本选择器直接抛 TypeError 把整个弹窗清空）。
+ *    方法名用点号拼接传给 Rust 的 `electron_call`。
+ * 2. `window.fetch`：UI 的 133 个调用全是相对路径 `/api/...`，转发给 `api_request`。
+ * 3. `EventSource`：聊天流换成订阅 Tauri 事件 `agent:event`（见 event-source.ts）。
  */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { installEventSourceBridge } from "./event-source";
 
 interface ApiResponse {
@@ -18,33 +19,57 @@ interface ApiResponse {
   headers?: Record<string, string>;
 }
 
+/** 这些属性名不能被当成「继续往下走的命名空间」，否则字符串化/序列化会坏掉。 */
+const RESERVED = new Set([
+  "then",
+  "toJSON",
+  "toString",
+  "valueOf",
+  "constructor",
+  "prototype",
+  "inspect",
+  "nodeType",
+]);
+
+/** 订阅类方法：必须同步返回退订函数（effect cleanup 会直接调它）。 */
+function isSubscription(method: string): boolean {
+  const last = method.split(".").pop() ?? method;
+  return /^on[A-Z]/.test(last) || /^subscribe/.test(last) || /^unsubscribe/.test(last) || last === "watch";
+}
+
+/**
+ * 造一个「既是函数、又能继续取属性」的节点。
+ * path 累积成方法名：["piCore", "onProgress"] → "piCore.onProgress"。
+ */
+function makeElectronNode(path: string[]): unknown {
+  const call = (...args: unknown[]): unknown => {
+    const method = path.join(".");
+    if (isSubscription(method)) {
+      void invoke("electron_call", { method, args }).catch((error) => {
+        console.warn(`electronAPI.${method} 订阅未实现：`, error);
+      });
+      return () => {};
+    }
+    return invoke("electron_call", { method, args });
+  };
+
+  return new Proxy(call, {
+    get(_target, property) {
+      if (typeof property === "symbol") return undefined;
+      const name = String(property);
+      if (RESERVED.has(name)) return undefined;
+      return makeElectronNode([...path, name]);
+    },
+    apply(_target, _thisArg, args: unknown[]) {
+      return call(...args);
+    },
+  });
+}
+
 export function installElectronBridge(): void {
   if (typeof window === "undefined") return;
   const target = window as unknown as { electronAPI?: unknown };
-  target.electronAPI = new Proxy(
-    {},
-    {
-      get(_target, property) {
-        if (typeof property === "symbol") return undefined;
-        if (property === "then" || property === "toJSON") return undefined;
-        const name = String(property);
-
-        // 订阅类方法（onHostState / onBrowserState / …）PiForge 期望**同步**返回退订函数：
-        // 直接返回 invoke 的 Promise 会让 `unsubscribe?.()` 抛 "is not a function"，
-        // 而那句话发生在 effect cleanup 里，整棵 React 树会被错误边界清空（白屏）。
-        if (/^on[A-Z]/.test(name) || /^subscribe/.test(name)) {
-          return (_callback?: unknown) => {
-            void invoke("electron_call", { method: name, args: [] }).catch((error) => {
-              console.warn(`electronAPI.${name} 订阅未实现：`, error);
-            });
-            return () => {};
-          };
-        }
-
-        return (...args: unknown[]) => invoke("electron_call", { method: name, args });
-      },
-    },
-  );
+  target.electronAPI = makeElectronNode([]);
 }
 
 /** 三座桥一起装：electronAPI、fetch、EventSource。入口只调这一个。 */
@@ -52,6 +77,10 @@ export function installBridges(): void {
   installElectronBridge();
   installFetchBridge();
   installEventSourceBridge();
+  // 开发/自动化：Rust 侧可以请界面把设置面板打开（WebView2 不暴露 DOM ref，点不到按钮）。
+  void listen("dev:open-settings", () => {
+    window.dispatchEvent(new Event("piforge:open-settings"));
+  });
 }
 
 export function installFetchBridge(): void {

@@ -337,6 +337,26 @@ pub fn debug_log(app: AppHandle, line: String) {
 #[tauri::command]
 pub fn electron_call(method: String, args: Vec<Value>) -> Result<Value, String> {
     eprintln!("electron_call {method} args={args:?}");
+
+    // 嵌套命名空间（PiForge 的 preload 有 piCore / updates 这类子对象）。
+    // 前端垫片用点号拼路径，这里按前缀分派：不认识的子方法返回 null 让面板能渲染，
+    // 但明确「不做什么」的（安装内核）要报错，不能假装成功。
+    if let Some(rest) = method.strip_prefix("piCore.") {
+        return match rest {
+            // 版本切换归 submodule 指针（scripts/upgrade-core.sh），壳不做在线安装。
+            "install" | "switch" | "download" | "rollback" => Err(format!(
+                "electronAPI.{method}：内核版本由 submodule 指针决定，请用 scripts/upgrade-core.sh 升级"
+            )),
+            // 进度流：没有安装动作就没有进度，静默即可。
+            "onProgress" | "onStatus" => Ok(Value::Null),
+            // 其余查询：给 null，界面按「没有数据」渲染，而不是抛错清空整个弹窗。
+            _ => Ok(Value::Null),
+        };
+    }
+    if method.starts_with("updates.") || method.starts_with("update.") {
+        return Ok(Value::Null);
+    }
+
     match method.as_str() {
         "getHostState" | "hostState" => Ok(json!({
             "state": "ready",
