@@ -112,7 +112,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-pub fn draw(ui: &mut egui::Ui, t: &Theme) {
+pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
     let p = t.palette;
     {
             let painter = ui.painter().clone();
@@ -132,10 +132,16 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
                 [pos2(0.0, TITLEBAR_H - 0.5), pos2(VIEWPORT[0], TITLEBAR_H - 0.5)],
                 egui::Stroke::new(1.0, soft_line),
             );
-            // 图标 22×22 @(20,7)：Web 引的是 /logo.svg，但仓库里没有这个文件
-            // （shell/ui/public/ 整目录缺失，TitleBar.tsx:27 与 ChatSurface.tsx:2251 都指向它），
-            // 浏览器实际画的是一个破图占位符。原生侧不虚构 logo，
-            // 这块差异因此留空——补上 logo.svg 后两边会同时变好（见 scripts/export-logo.mjs）。
+            // 图标 22×22 @(20,7)：与 Web 同一个位图（上游 logo.svg 内嵌的 PNG，见 assets.rs）
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            if let Some(logo) = &assets.logo {
+                painter.image(
+                    logo.id(),
+                    Rect::from_min_size(pos2(20.0, 7.0), vec2(22.0, 22.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
             text_b(&painter, 50.0, 9.0, 12.0, ink_soft, "PiForge");
             // 右上角 24×24 按钮（DOM: button 111,6 24x24 br6）+ 5×5 强调色小圆点
             let tb_btn = Rect::from_min_size(pos2(111.0, 6.0), vec2(24.0, 24.0));
@@ -204,7 +210,7 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
             let seg = Rect::from_min_size(pos2(705.0, 45.0), vec2(62.0, 20.0));
             painter.rect_filled(seg, theme::corner(6.0), theme::color(p.bg_hover));
             text_center(&painter, seg.center().x, 48.0, 11.0, ink, "单 Agent");
-            text_center(&painter, 786.0, 48.0, 11.0, RAW_COLLAB_FG, "协作");
+            text(&painter, 771.0, 48.0, 11.0, RAW_COLLAB_FG, "协作");
 
             let canvas = Rect::from_min_size(
                 pos2(center_x, body_top + TABS_H),
@@ -214,6 +220,15 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
 
             // 空态文案：DOM 量到 p @(494,413) 117×20 fs13，居中于 292..813
             let block_cx = canvas.center().x;
+            // 空态 hero：DOM 量到 img @(521,341) 64×64，src=/logo.svg
+            if let Some(logo) = &assets.logo {
+                painter.image(
+                    logo.id(),
+                    Rect::from_min_size(pos2(521.0, 341.0), vec2(64.0, 64.0)),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
             text_center(&painter, block_cx, 413.0, 13.0, faint, "今天想构建点什么？");
 
             // 状态行 (292,457) 475×22：danger 图标 13×13 @(296,459) + 说明文字左对齐 @x559
@@ -221,7 +236,10 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
             painter.circle_stroke(pos2(302.5, 465.5), 5.5, egui::Stroke::new(1.0, danger));
             painter.line_segment([pos2(302.5, 462.0), pos2(302.5, 466.0)], egui::Stroke::new(1.0, danger));
             painter.circle_filled(pos2(302.5, 469.0), 0.7, danger);
-            text(&painter, 559.0, 458.0, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
+            // 状态行主文（DOM: span @315,457 448×18 fs12 danger 色）
+            // y 用墨迹探针校准：LEFT_TOP 落笔后的实际墨迹比 web 高 1.5px（web 墨迹顶 460.0）
+            text(&painter, 315.0, 458.5, 12.0, danger, "后台引擎启动中（界面已就绪，可先看会话）");
+            text(&painter, 559.0, 459.5, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
 
             // 输入卡 (292,487) 521×80 r16 白底 + 1px 边
             let card = Rect::from_min_size(pos2(292.0, 487.0), vec2(521.0, 80.0));
@@ -238,6 +256,8 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
                     egui::StrokeKind::Inside,
                 );
             }
+            // 试过按墨迹探针 +1.5 对齐 web（墨迹顶 537.5），SSIM 反而 -0.0005：
+            // 11px 小字的行内位置对 SSIM 的影响小于 AA 差异，保持原值。
             text(&painter, 370.0, 535.0, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
             // 右侧：28×28 按钮 @739 + 圆形发送键（禁用底色 #e9e9e5）@771
             painter.rect_stroke(

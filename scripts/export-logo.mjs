@@ -2,34 +2,41 @@
 /**
  * logo.svg → 原生侧的位图资产（base64 文本）。
  *
- * 为什么要有它：原生 UI 要画和 Web 同一个 logo（标题栏 22×22、空态 hero 64×64），
- * 而 egui 不吃 SVG。这里用 sharp 的 librsvg 在构建前栅格化成 128×128（2x 余量），
- * 存成 .png.b64 —— 仓库里的裸 PNG 会被终端安全软件加密成垃圾（见 docs/dev/golden.md）。
+ * 上游 PiForge 的 public/logo.svg 其实是「SVG 壳 + 内嵌 base64 PNG」，所以不需要 SVG
+ * 光栅化器：把 data URI 里的 PNG 原样抽出来即可（280×280），降采样交给 Rust 侧做
+ * （shell/crates/ui/src/assets.rs 的盒式缩放）。
+ *
+ * 为什么存 base64：仓库里的裸 PNG 会在几十秒内被终端安全软件改写成 %TSD-Header-###%
+ * 密文（见 docs/dev/golden.md）。
  *
  *   node scripts/export-logo.mjs
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import sharp from "sharp";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const svg = join(root, "shell/ui/public/logo.svg");
-const out = join(root, "shell/crates/ui/assets/logo-128.png.b64");
+const outDir = join(root, "shell/crates/ui/assets");
+const out = join(outDir, "logo.png.b64");
 
-import { existsSync } from "node:fs";
 if (!existsSync(svg)) {
-  // 现状：上游 vendoring 把 shell/ui/public/ 整个丢了，Web 侧两个 <img src="/logo.svg">
-  // 都是破图。补回 logo.svg 之后重跑这个脚本，原生侧就能吃到同一份位图。
-  console.log("缺 " + svg + "（Web 侧同样是破图），跳过。");
+  console.log("缺 " + svg + "，跳过。");
   process.exit(0);
 }
 
-const png = await sharp(readFileSync(svg), { density: 384 })
-  .resize(128, 128, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
-  .png()
-  .toBuffer();
-
+const text = readFileSync(svg, "utf8");
+const m = /data:image\/png;base64,([A-Za-z0-9+/=]+)/.exec(text);
+if (!m) {
+  console.error("logo.svg 里没有内嵌 PNG（上游换成了纯矢量？需要引入 SVG 光栅化）。");
+  process.exit(1);
+}
+const png = Buffer.from(m[1], "base64");
+if (png.readUInt32BE(0) !== 0x89504e47) {
+  console.error("抽出来的不是 PNG");
+  process.exit(1);
+}
+mkdirSync(outDir, { recursive: true });
 writeFileSync(out, png.toString("base64"));
-console.log(out, png.length, "bytes png →", Math.ceil(png.length / 4) * 3, "bytes base64");
+console.log(out, png.length, "bytes png");

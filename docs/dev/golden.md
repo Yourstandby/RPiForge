@@ -133,3 +133,16 @@ regions（归一化矩形 + 单独阈值，用来盯某个面板）。然后 sh 
 
 换同源字体后 SSIM 反而掉了 0.0002（subpixel 渲染差异），但字形与 Web 一致了。
 这类差异不应该再靠调字号/位置去追 SSIM——那是在拟合指标，不是复刻界面。
+
+### 墨迹探针（看不见图时怎么对齐文字）
+
+    ./target/debug/rpiforge-golden.exe ink --manifest shell/ui/goldens/selfcheck.json \
+        --golden build/golden/cross/golden --actual build/golden/cross/actual \
+        --rect 292,452,790,480
+
+给一个 css 矩形，输出两侧「暗像素」的数量、包围盒与行列分布。包围盒的 x/y 起止就是
+文字实际占位——位置偏移、字宽差异一眼看出来，不用靠眼睛。这一轮就是靠它把状态行
+从 y457 校准到 458.5（墨迹顶从 459.0 对齐到 web 的 460.0），SSIM 从 0.9662 到 0.9681。
+
+注意：探针能对位置，但**对不出 AA 差异**。同一行文字两边包围盒一致时，剩下的差异
+来自渲染器（Chromium subpixel vs egui grayscale），继续微调只会拟合指标。

@@ -321,6 +321,7 @@ fn main() -> ExitCode {
         Some("info") => info(argv.get(1)),
         Some("compare") => compare(&argv[1..]),
         Some("hotspots") => hotspots(&argv[1..]),
+        Some("ink") => ink(&argv[1..]),
         _ => {
             eprintln!("用法：rpiforge-golden compare --manifest <json> --golden <dir> --actual <dir> --report <dir>");
             eprintln!("      rpiforge-golden info <png>");
@@ -464,6 +465,117 @@ fn hotspots(argv: &[String]) -> ExitCode {
                 am[0], am[1], am[2],
             );
         }
+    }
+    ExitCode::SUCCESS
+}
+
+/// 墨迹探针：给一个 css 矩形，输出两侧「暗像素」的包围盒与行列分布。
+///
+/// 用途：看不见图的时候定位文字块到底是「位置偏」还是「字宽不对」——
+/// 包围盒的 x 起止直接给出文本实际占位，不用猜。
+fn ink(argv: &[String]) -> ExitCode {
+    let opt = parse_kv(argv);
+    let (Some(manifest), Some(golden_dir), Some(actual_dir), Some(rect)) = (
+        opt.get("manifest"),
+        opt.get("golden"),
+        opt.get("actual"),
+        opt.get("rect"),
+    ) else {
+        eprintln!("ink 需要 --manifest --golden --actual --rect x0,y0,x1,y1 [--thresh 200] [--scene name]");
+        return ExitCode::from(2);
+    };
+    let thresh: f64 = opt.get("thresh").and_then(|s| s.parse().ok()).unwrap_or(200.0);
+    let manifest_text = match fs::read_to_string(manifest) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("读不到 manifest: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let manifest: Manifest = match serde_json::from_str(&manifest_text) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("manifest 解析失败: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scene = match opt.get("scene") {
+        Some(name) => manifest.scenes.iter().find(|s| &s.name == name),
+        None => manifest.scenes.first(),
+    };
+    let Some(scene) = scene else {
+        eprintln!("manifest 里没有这个场景");
+        return ExitCode::FAILURE;
+    };
+    let (g, a) = match (
+        load(&find_image(Path::new(golden_dir), &scene.name)),
+        load(&find_image(Path::new(actual_dir), &scene.name)),
+    ) {
+        (Ok(g), Ok(a)) => (g, a),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dpr = manifest.viewport.dpr;
+    let nums: Vec<f64> = rect.split(',').filter_map(|s| s.trim().parse::<f64>().ok()).collect();
+    if nums.len() != 4 {
+        eprintln!("--rect 要写成 x0,y0,x1,y1（css px）");
+        return ExitCode::from(2);
+    }
+    let (x0, x1) = ((nums[0] * dpr) as usize, (nums[2] * dpr) as usize);
+    let (y0, y1) = ((nums[1] * dpr) as usize, (nums[3] * dpr) as usize);
+    println!("rect css {}..{} × {}..{}，暗阈值 luma < {}", nums[0], nums[2], nums[1], nums[3], thresh);
+
+    for (label, img) in [("web ", &g), ("原生", &a)] {
+        let (mut bx0, mut by0, mut bx1, mut by1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        let mut count = 0usize;
+        let mut cols = vec![0usize; 32];
+        let mut rows = vec![0usize; 16];
+        for y in y0..y1.min(img.h) {
+            for x in x0..x1.min(img.w) {
+                let p = img.rgba[y * img.w + x];
+                let luma = 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64;
+                if luma > thresh {
+                    continue;
+                }
+                count += 1;
+                bx0 = bx0.min(x);
+                by0 = by0.min(y);
+                bx1 = bx1.max(x);
+                by1 = by1.max(y);
+                let cw = ((x1.min(img.w) - x0).max(1)) as f64;
+                let ch = ((y1.min(img.h) - y0).max(1)) as f64;
+                cols[(((x - x0) as f64 / cw * 32.0) as usize).min(31)] += 1;
+                rows[(((y - y0) as f64 / ch * 16.0) as usize).min(15)] += 1;
+            }
+        }
+        if count == 0 {
+            println!("{}: 没有暗像素（矩形内全亮）", label);
+            continue;
+        }
+        println!(
+            "{}: 暗像素 {:>6}  bbox css x{:.1}..{:.1} y{:.1}..{:.1}（{:.1}×{:.1}）",
+            label,
+            count,
+            bx0 as f64 / dpr,
+            bx1 as f64 / dpr,
+            by0 as f64 / dpr,
+            by1 as f64 / dpr,
+            (bx1 - bx0) as f64 / dpr,
+            (by1 - by0) as f64 / dpr,
+        );
+        let draw = |h: &[usize]| -> String {
+            let max = h.iter().copied().max().unwrap_or(1).max(1);
+            h.iter()
+                .map(|v| {
+                    let lvl = ((*v as f64 / max as f64) * 9.0).round() as usize;
+                    char::from_digit(lvl.min(9) as u32, 10).unwrap_or('0')
+                })
+                .collect()
+        };
+        println!("{}: 列分布 {}", label, draw(&cols));
+        println!("{}: 行分布 {}", label, draw(&rows));
     }
     ExitCode::SUCCESS
 }

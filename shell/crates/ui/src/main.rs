@@ -7,6 +7,7 @@
 //! 截图模式的窗口是 2640×1760 物理像素 + pixels_per_point=2，等价于 Web 侧的
 //! 1320×880 CSS 像素 @dpr2 —— 与 shell/ui/goldens/manifest.json 的视口契约同一套数字。
 
+mod assets;
 mod fonts;
 mod shell;
 mod shot;
@@ -49,6 +50,7 @@ fn parse_args() -> Args {
 }
 
 struct App {
+    assets: assets::Assets,
     mode: Mode,
     shot: Option<PathBuf>,
     frames: u32,
@@ -56,8 +58,8 @@ struct App {
 }
 
 impl App {
-    fn new(args: Args) -> Self {
-        Self { mode: args.mode, shot: args.shot, frames: 0, done: Arc::new(AtomicBool::new(false)) }
+    fn new(args: Args, assets: assets::Assets) -> Self {
+        Self { assets, mode: args.mode, shot: args.shot, frames: 0, done: Arc::new(AtomicBool::new(false)) }
     }
 }
 
@@ -85,7 +87,7 @@ impl eframe::App for App {
             );
         }
 
-        shell::draw(ui, &theme::Theme::new(self.mode));
+        shell::draw(ui, &theme::Theme::new(self.mode), &self.assets);
         self.frames += 1;
 
         if let Some(path) = self.shot.clone() {
@@ -129,7 +131,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let loaded = fonts::install(&cc.egui_ctx);
             println!("fonts: {}", if loaded.is_empty() { "（只用内置字体）".to_string() } else { loaded.join(" ") });
-            Ok(Box::new(App::new(args)))
+            let assets = assets::Assets::load(&cc.egui_ctx);
+            println!("assets: logo={}", assets.logo.is_some());
+            Ok(Box::new(App::new(args, assets)))
         }),
     )
 }

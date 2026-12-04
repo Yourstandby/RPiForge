@@ -99,11 +99,18 @@ function domWalk() {
       txt: el.childElementCount === 0 ? (el.textContent || "").trim().slice(0, 70) : "",
       src: el.getAttribute && el.tagName === "IMG" ? (el.getAttribute("src") || "").slice(0, 120) : "",
       ph: el.getAttribute ? (el.getAttribute("placeholder") || "").slice(0, 60) : "",
+      // 直接文本节点：按钮/行这类有子元素的节点，label 往往就在这里，
+      // 只抓 childElementCount===0 的 textContent 会漏掉它们。
+      dt: Array.from(el.childNodes)
+        .filter((n) => n.nodeType === 3)
+        .map((n) => n.textContent.trim())
+        .join(" ")
+        .slice(0, 80),
     });
     for (const c of el.children) walk(c, depth + 1);
   };
   walk(document.body, 0);
-  return rows.slice(0, 800);
+  return rows.slice(0, 2500);
 }
 
 /** 极简 CDP 客户端：一个 WebSocket，id→promise，事件进 handlers。 */
