@@ -448,7 +448,7 @@ pub fn draw(
                 );
             }
 
-            // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
+            // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）。
             crate::svg::draw_all(&painter, t);
     }
     ShellOutcome {

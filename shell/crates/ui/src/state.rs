@@ -102,6 +102,8 @@ pub struct Control {
     pub sound: bool,
     /// 内核跑完一轮的次数（agent_settled），界面拿它和自己记住的值比来决定响不响
     pub beeps: u64,
+    /// 壳愿意承担的文件 IO 范围（只读 / 可写），用 configure_file_io 告知内核
+    pub io_tier: crate::fileio::Tier,
 }
 
 impl Default for Control {
@@ -123,6 +125,7 @@ impl Default for Control {
             notice: None,
             sound: false,
             beeps: 0,
+            io_tier: crate::fileio::Tier::ReadOnly,
         }
     }
 }

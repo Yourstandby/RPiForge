@@ -43,6 +43,8 @@ pub const SEG_SINGLE: Rect = Rect { min: pos2(705.0, 45.0), max: pos2(767.0, 65.
 pub const SEG_COLLAB: Rect = Rect { min: pos2(767.0, 45.0), max: pos2(805.0, 65.0) };
 /// 思考强度按钮：图标 369,586.3 13×13 + 右侧 chevron（h28，px-1.5 ⇒ 363..403）
 pub const THINKING_BTN: Rect = Rect { min: pos2(363.0, 578.0), max: pos2(403.0, 606.0) };
+/// 权限/文件 IO 档位按钮（盾牌 + chevron）：图标 300,586.3 13×13 + chevron 317 ⇒ 294..334（h28）
+pub const SHIELD_BTN: Rect = Rect { min: pos2(294.0, 578.0), max: pos2(334.0, 606.0) };
 /// 计划模式按钮：图标 342,586.3 13×13（ListTodo），无 chevron ⇒ 336..358（h28）
 pub const PLAN_BTN: Rect = Rect { min: pos2(336.0, 578.0), max: pos2(358.0, 606.0) };
 /// 压缩上下文按钮：图标 412,585.8 14×14（FileMinus + CIRCLE），⇒ 406..444（h28）
@@ -61,6 +63,8 @@ pub enum Open {
     None,
     Thinking,
     Model,
+    /// 文件 IO 权限档位（盾牌按钮）
+    Io,
 }
 
 fn open_id() -> egui::Id {
@@ -353,6 +357,14 @@ fn thinking_items(snap: &Snapshot) -> Vec<Item> {
     items
 }
 
+fn io_items(snap: &Snapshot) -> Vec<Item> {
+    use crate::fileio::Tier;
+    [Tier::ReadOnly, Tier::Write]
+        .iter()
+        .map(|tier| Item::row(tier.label(), tier.label(), snap.control.io_tier == *tier))
+        .collect()
+}
+
 fn model_items(snap: &Snapshot) -> Vec<Item> {
     let active_key = snap
         .control
@@ -410,6 +422,14 @@ pub fn apply(
     {
         open = if open == Open::Thinking { Open::None } else { Open::Thinking };
     }
+    // ---- 工具条：权限档位（盾牌按钮，切文件 IO 能力声明）----
+    if ui
+        .interact(SHIELD_BTN, egui::Id::new("rpiforge-shield-btn"), egui::Sense::click())
+        .clicked()
+    {
+        open = if open == Open::Io { Open::None } else { Open::Io };
+    }
+
     // ---- 工具条：计划模式（切真实工具集）、压缩上下文（compact）----
     if snap.is_ready()
         && ui
@@ -470,6 +490,7 @@ pub fn apply(
     let (items, anchor) = match open {
         Open::Thinking => (thinking_items(snap), THINKING_BTN),
         Open::Model => (model_items(snap), MODEL_ANCHOR),
+        Open::Io => (io_items(snap), SHIELD_BTN),
         Open::None => (Vec::new(), THINKING_BTN),
     };
     if !items.iter().any(|item| !item.header) {
@@ -560,6 +581,17 @@ fn dispatch(open: Open, key: &str, snap: &Snapshot, shared: Option<&Shared>, han
             }
             mark_pending(shared, "set_thinking_level");
         }
+        Open::Io => {
+            let tier = if key == crate::fileio::Tier::Write.label() {
+                crate::fileio::Tier::Write
+            } else {
+                crate::fileio::Tier::ReadOnly
+            };
+            if let Some(handle) = handle {
+                handle.set_io_tier(tier);
+            }
+            mark_pending(shared, "configure_file_io");
+        }
         Open::Model => {
             let Some(option) = snap
                 .control
@@ -575,6 +607,25 @@ fn dispatch(open: Open, key: &str, snap: &Snapshot, shared: Option<&Shared>, han
             mark_pending(shared, "set_model");
         }
         Open::None => {}
+    }
+}
+
+#[cfg(test)]
+mod io_menu_tests {
+    use super::*;
+
+    #[test]
+    fn 权限菜单只有两档且当前档位打勾() {
+        let mut snap = Snapshot::idle(std::path::Path::new("/tmp"));
+        snap.control.io_tier = crate::fileio::Tier::ReadOnly;
+        let items = io_items(&snap);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label, "只读");
+        assert!(items[0].active, "默认档位要打勾");
+        snap.control.io_tier = crate::fileio::Tier::Write;
+        let items = io_items(&snap);
+        assert!(items[1].active);
+        assert!(!items[0].active);
     }
 }
 

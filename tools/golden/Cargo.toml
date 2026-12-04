@@ -3,6 +3,8 @@ name = "rpiforge-golden"
 version = "0.1.0"
 edition = "2021"
 description = "金图门禁：固定视口截图与 golden 逐场景比对（SSIM + 像素差）"
+# 加了第二个 bin（parity 逐元素审计）之后，老脚本里的 cargo run -p rpiforge-golden 要能继续跑
+default-run = "rpiforge-golden"
 
 [dependencies]
 png = "0.17"

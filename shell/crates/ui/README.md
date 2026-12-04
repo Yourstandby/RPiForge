@@ -31,6 +31,7 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 | `controls.rs` | 控制面：模型菜单（set_model）+ 思考强度菜单（set_thinking_level）+ 分段控件；值以内核回读为准 |
 | `rail.rs` | 右侧图标栏的选中态（bg-selected 底 + 2×24 强调色指示条） |
 | `git.rs` | 右栏 Git 面板后端：跑 git 取 status/numstat、解析、画改动清单（live 每 120 帧刷新） |
+| `fileio.rs` | 文件 IO 服务：内核派 read/write 时按权限档位真去读写并应答（形状照 rpc/file_io.rs） |
 | `icons.rs` | **生成文件**：Web 侧 39 个 svg 的位置/描边/颜色/path（scripts/export-icons.mjs） |
 | `svg.rs` | SVG path 折线化渲染（M/L/H/V/C/S/Q/T/A/Z + CIRCLE/RECT/LINE 哨兵） |
 | `theme.rs` | 令牌 → egui 类型的唯一转换点，原生侧不写颜色字面量 |
@@ -205,6 +206,8 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 | 压缩上下文 | 摘要旧对话 | 发 compact，按 accepted 判受理，再回读 get_state.context |
 | 完成提示音 | 一轮结束响一声 | agent_settled 计数 → 绘制线程比对后 MessageBeep（开关在工具条最后一颗按钮） |
 | 外部工具请求 | 壳裁决 | 立刻回 cancelled（原生壳没有宿主实现），原因写状态行，不让内核干等 |
+| 权限档位（盾牌） | 决定允许哪些动作 | configure_file_io 声明 readText / writeText；只读档拒写、可写档落盘后回空 result |
+| 文件 IO 请求 | 内核把读/写派给壳 | file_io_request 应答：读回 result.content（支持 line/limit/maxBytes），写回 result:{}，拒绝回 error{code,message} |
 
 每个交互的判定逻辑都抽成了纯函数并单测（`should_send` / `sessions::matches` /
 `rail::rect_at` / `state::reset_for_new_session`），不靠手点验证。
@@ -213,10 +216,10 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 
 - 分段控件「单 Agent / 协作」：交互与状态已接（标签级，见上节），但内核没有协作命令，
   切到「协作」只在状态行写缺口，不会真的多开 agent
-- 权限/Agent 模式（盾牌 + chevron）：内核没有「审批策略」命令，Web 侧这一项裁决的是
-  external_tool_request / file_io_request **帧**，而「允许」意味着壳自己得执行那个工具——
-  原生壳没有浏览器/桌面等宿主实现，先只做拒绝应答（已接），三档策略等有了工具实现再做
-- file_io_request（内核请壳代读/代写文件）：形状已摸到（operation + path + maxBytes/content），
-  但还没有实现，「不声明就不问」——configure_file_io 没开，内核不会发这类帧
+- 权限「询问」档：要一条审批卡片（允许/拒绝按钮 + 待批准队列），现在只有
+  只读 / 可写两档自动策略；「询问」等于把请求挂住，没有卡片就是死等，所以没做
+- 外部工具（external_tool_request）：仍然只拒绝——「允许」要求壳自己执行浏览器/桌面这类工具，
+  没有宿主实现时批准等于骗人
+- 右栏面板：只有改动清单，点行不展开 diff、列表不滚动（下一轮）
 - 右栏选中的面板内容：原生侧只有「暂无项目」，文件/Git 面板未实现
 - 附件、图片生成、派发到别处（@ 引用、拖拽）：需要文件对话框与多机协作

@@ -27,6 +27,10 @@ const PLACEHOLDER: &str = "问点什么，或者描述你想构建的东西…�
 /// 用 web 深色基线实测的中位数 #2e333c（探针：sharp 读 baseline 该按钮区域）。
 const SEND_OFF_LIGHT: Color32 = Color32::from_rgb(0xe9, 0xe9, 0xe5);
 const SEND_OFF_DARK: Color32 = Color32::from_rgb(0x2e, 0x33, 0x3c);
+/// 深色下工具条按钮的实底。DOM 实测 rgb(39,44,52)，令牌里没有对应项
+/// （bg-elevated #1f232a / bg-subtle #22262d 都偏暗），所以按测量值写在这里，
+/// 和 SEND_OFF_DARK 同一个理由：深色不是浅色那组令牌的简单映射。
+const TOOL_BTN_DARK_BG: Color32 = Color32::from_rgb(0x27, 0x2c, 0x34);
 
 pub struct ComposerOutcome {
     /// 运行中点了停止键（对应内核的 abort）
@@ -94,6 +98,21 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     if draft.is_empty() && !focused {
         // 空且未聚焦：与金图基线一致的那行占位文字
         text(painter, 310.0, 501.0, 15.0, faint, PLACEHOLDER);
+    }
+
+    // ---- 深色下工具条按钮的底 ----
+    // 逐元素审计（parity，深色场景）指着这几处说「缺元素」：Web 的按钮有 rgb(39,44,52) 的实底，
+    // 原生没画，于是整块看着少一层。浅色下这些按钮是透明的，所以只在深色画。
+    if matches!(t.mode, rpiforge_theme::Mode::Dark) {
+        for (rect, radius) in [
+            (Rect::from_min_size(pos2(306.0, 528.75), vec2(28.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(338.0, 528.75), vec2(28.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(771.0, 528.75), vec2(28.0, 28.0)), 14.0),
+            (Rect::from_min_size(pos2(294.0, 578.75), vec2(40.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(363.0, 578.75), vec2(40.0, 28.0)), 6.0),
+        ] {
+            painter.rect_filled(rect, theme::corner(radius), TOOL_BTN_DARK_BG);
+        }
     }
 
     // ---- 卡内工具行 ----

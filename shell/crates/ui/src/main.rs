@@ -11,6 +11,7 @@
 mod assets;
 mod composer;
 mod controls;
+mod fileio;
 mod fonts;
 mod git;
 mod icons;

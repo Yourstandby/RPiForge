@@ -42,6 +42,8 @@ pub enum KernelCommand {
     SetPlanMode(bool),
     /// 压缩上下文（内核 compact）
     Compact,
+    /// 文件 IO 权限档位（内核 configure_file_io）
+    SetIoTier(crate::fileio::Tier),
 }
 
 #[derive(Clone)]
@@ -72,6 +74,10 @@ impl RuntimeHandle {
 
     pub fn compact(&self) {
         let _ = self.tx.send(KernelCommand::Compact);
+    }
+
+    pub fn set_io_tier(&self, tier: crate::fileio::Tier) {
+        let _ = self.tx.send(KernelCommand::SetIoTier(tier));
     }
 }
 
@@ -126,6 +132,12 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
     if let Ok(mut guard) = state.lock() {
         guard.control.collab_supported = collab_supported;
     }
+    // 文件 IO：先按当前档位声明一次能力，内核才会把读/写派给壳（不发就永远不会问）
+    let tier = state
+        .lock()
+        .map(|guard| guard.control.io_tier)
+        .unwrap_or(crate::fileio::Tier::ReadOnly);
+    let _ = session.call(crate::fileio::configure_frame(tier)).await;
     // 模型 / 思考档位 / 可用集合全部走内核回读：界面只显示后端真值
     read_back(&session, &state).await;
 
@@ -142,6 +154,14 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     }
                     // 外部工具请求：内核在等客户端执行工具。原生壳没有这些宿主实现，
                     // 就按契约立刻回 cancelled（而不是让内核干等到超时），并把原因写进状态行。
+                    // 文件 IO：内核请壳代读/代写。按当前档位真的去做并应答（形状见 fileio.rs）
+                    let tier = state
+                        .lock()
+                        .map(|guard| guard.control.io_tier)
+                        .unwrap_or(crate::fileio::Tier::ReadOnly);
+                    if let Some(reply) = crate::fileio::reply(&value, tier) {
+                        let _ = session.call(reply).await;
+                    }
                     if let Some(reply) = crate::controls::deny_frame(&value) {
                         let _ = session.call(reply).await;
                         if let Ok(mut guard) = state.lock() {
@@ -255,6 +275,28 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                 }
                                 set_control_error(&state, error.to_string());
                             }
+                        }
+                    }
+                }
+                // 权限档位：改档位 = 重新声明一次能力（内核按最新声明决定派不派活）
+                Some(KernelCommand::SetIoTier(tier)) => {
+                    if !session.supports_command("configure_file_io") {
+                        set_control_error(&state, crate::controls::capability_error("configure_file_io"));
+                    } else {
+                        let result = session.call(crate::fileio::configure_frame(tier)).await;
+                        match result {
+                            Ok(_) => {
+                                if let Ok(mut guard) = state.lock() {
+                                    guard.control.io_tier = tier;
+                                    guard.control.pending = None;
+                                    guard.control.error = None;
+                                    guard.control.notice = Some((
+                                        format!("文件权限：{}", tier.label()),
+                                        std::time::Instant::now(),
+                                    ));
+                                }
+                            }
+                            Err(error) => set_control_error(&state, error.to_string()),
                         }
                     }
                 }
