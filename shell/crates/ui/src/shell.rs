@@ -645,48 +645,16 @@ pub fn draw(
             // 文件面板只在引擎就绪时展开（金字基线那一帧 Web 是「暂无项目」，
             // 提前画搜索框与文件列表会让基线多一大块）
             if files_panel && snap.is_ready() {
+                // files 标签交给 files.rs：目录树 + 点文件看内容（对齐 Web 的 FileExplorer + FileViewer）
                 let panel = Rect::from_min_size(
                     pos2(right.left() + RAIL_W, body_top),
                     vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
                 );
-                let query_key = egui::Id::new("rpiforge-search-query");
-                let mut query: String = ui.ctx().data(|d| d.get_temp(query_key)).unwrap_or_default();
-                let box_rect = Rect::from_min_size(pos2(panel.left() + 12.0, panel.top() + 16.0), vec2(panel.width() - 24.0, 28.0));
-                painter.rect_filled(box_rect, theme::corner(8.0), theme::color(p.bg_subtle));
-                painter.rect_stroke(box_rect, theme::corner(8.0), egui::Stroke::new(1.0, theme::color(p.border_subtle)), egui::StrokeKind::Inside);
-                let edit_rect = Rect::from_min_size(pos2(box_rect.left() + 8.0, box_rect.top() + 4.0), vec2(box_rect.width() - 16.0, 20.0));
-                ui.put(
-                    edit_rect,
-                    egui::TextEdit::singleline(&mut query)
-                        .frame(egui::Frame::NONE)
-                        .font(egui::FontId::new(12.0, egui::FontFamily::Proportional))
-                        .text_color(ink)
-                        .margin(egui::Margin::symmetric(0, 0)),
-                );
-                ui.ctx().data_mut(|d| d.insert_temp(query_key, query.clone()));
-                let cwd: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-cwd")));
-                let files = cwd.map(|cwd| crate::git::list_files(&cwd)).unwrap_or_default();
-                let needle = query.trim().to_lowercase();
-                let hits: Vec<&String> = files
-                    .iter()
-                    .filter(|path| needle.is_empty() || path.to_lowercase().contains(&needle))
-                    .take(20)
-                    .collect();
-                text(
-                    &painter,
-                    panel.left() + 12.0,
-                    box_rect.bottom() + 8.0,
-                    11.0,
-                    faint,
-                    &format!("{} 个文件命中 / 仓库共 {} 个", hits.len(), files.len()),
-                );
-                let mut row_y = box_rect.bottom() + 28.0;
-                for path in hits {
-                    if row_y + 16.0 > panel.bottom() - 8.0 {
-                        break;
-                    }
-                    text(&painter, panel.left() + 12.0, row_y, 11.5, theme::color(p.ink_muted), &crate::git::shorten(path, 46));
-                    row_y += 18.0;
+                if let Some(cwd) = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd")))
+                {
+                    crate::files::draw_tab(ui, &painter, t, panel, &cwd);
                 }
             }
             match git_data.as_ref() {

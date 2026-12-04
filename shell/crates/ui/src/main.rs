@@ -13,6 +13,7 @@ mod composer;
 mod controls;
 mod desktop;
 mod fileio;
+mod files;
 mod fonts;
 mod git;
 mod icons;

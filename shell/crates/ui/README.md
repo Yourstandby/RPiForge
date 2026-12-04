@@ -30,7 +30,8 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 | `composer.rs` | 状态行 + 输入卡 + 卡内工具行 + 底部工具条；连接态决定禁用/可用样式 |
 | `controls.rs` | 控制面：模型菜单（set_model）+ 思考强度菜单（set_thinking_level）+ 分段控件；值以内核回读为准 |
 | `rail.rs` | 右侧图标栏的选中态（bg-selected 底 + 2×24 强调色指示条） |
-| `git.rs` | 右栏 Git 面板后端：跑 git 取 status/numstat、解析、画改动清单（live 每 120 帧刷新） |
+| `git.rs` | 右栏 Git 面板后端：跑 git 取 status/numstat、解析（区分已暂存/未暂存）、画改动清单与 diff |
+| `files.rs` | files 标签：由 git ls-files 推导目录树（可折叠）、过滤、点文件看内容预览 |
 | `fileio.rs` | 文件 IO 服务：内核派 read/write 时按权限档位真去读写并应答（形状照 rpc/file_io.rs） |
 | `markdown.rs` | 轻量 markdown（标题/列表/引用/粗体/行内代码）+ 代码高亮 8 类 token（含类型/函数/属性、跨行三引号、Rust 原始字符串） |
 | `desktop.rs` | 桌面工具宿主：向内核注册并执行 open_url / clipboard_read / clipboard_write / notify |

@@ -17,6 +17,8 @@ pub struct ChangedFile {
     pub path: String,
     /// git status 的短码（M / A / D / ?? …）
     pub status: char,
+    /// 是否在暂存区（porcelain 的第一列 X）；未暂存看第二列 Y
+    pub staged: bool,
     pub added: i64,
     pub removed: i64,
 }
@@ -49,20 +51,22 @@ pub fn summary(cwd: &Path) -> Option<Summary> {
 }
 
 /// porcelain v1：两列状态码 + 空格 + 路径。重命名形如 "R  old -> new"，取新路径。
-pub fn parse_status(text: &str) -> Vec<(char, String)> {
+pub fn parse_status(text: &str) -> Vec<(char, bool, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
         let bytes = line.as_bytes();
         if bytes.len() < 4 {
             continue;
         }
-        // 索引区码优先；未跟踪是 '?'
-        let code = bytes[0] as char;
-        let code = if code == ' ' { bytes[1] as char } else { code };
+        // porcelain v1 两列：X=暂存区状态、Y=工作区状态
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        let staged = x != ' ' && x != '?';
+        let code = if staged { x } else { y };
         let raw = line[3..].trim();
         let path = raw.rsplit(" -> ").next().unwrap_or(raw).to_string();
         if !path.is_empty() {
-            out.push((code, path));
+            out.push((code, staged, path));
         }
     }
     out
@@ -83,25 +87,26 @@ pub fn parse_numstat(text: &str) -> Vec<(String, i64, i64)> {
 }
 
 /// status 与 numstat 按路径合并：numstat 给增删行数，status 给短码。
-pub fn merge(status: Vec<(char, String)>, numstat: Vec<(String, i64, i64)>) -> Vec<ChangedFile> {
+pub fn merge(status: Vec<(char, bool, String)>, numstat: Vec<(String, i64, i64)>) -> Vec<ChangedFile> {
     let mut files: Vec<ChangedFile> = status
         .into_iter()
-        .map(|(code, path)| {
+        .map(|(code, staged, path)| {
             let (added, removed) = numstat
                 .iter()
                 .find(|(other, _, _)| other == &path)
                 .map(|(_, added, removed)| (*added, *removed))
                 .unwrap_or((0, 0));
-            ChangedFile { path, status: code, added, removed }
+            ChangedFile { path, status: code, staged, added, removed }
         })
         .collect();
     // status 里没有、numstat 里有的改动也要补进来，否则会漏
     for (path, added, removed) in numstat {
         if !files.iter().any(|file| file.path == path) {
-            files.push(ChangedFile { path, status: 'M', added, removed });
+            files.push(ChangedFile { path, status: 'M', staged: false, added, removed });
         }
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    // 已暂存的排在前面（暂存区是用户下一步要提交的东西）
+    files.sort_by(|a, b| b.staged.cmp(&a.staged).then_with(|| a.path.cmp(&b.path)));
     files
 }
 
@@ -217,10 +222,23 @@ pub fn draw_panel(
     let max_list_scroll = (summary.files.len() as f32 * row_h - (list_bottom - list_top)).max(0.0);
     list_scroll = list_scroll.min(max_list_scroll);
 
+    let mut last_section: Option<bool> = None;
     for (index, file) in summary.files.iter().enumerate().skip((list_scroll / row_h) as usize) {
         let y = list_top + index as f32 * row_h - list_scroll;
         if y + row_h > list_bottom {
             break;
+        }
+        // 段落标题：已暂存 / 未暂存（porcelain 的 X 列决定）
+        if last_section != Some(file.staged) {
+            last_section = Some(file.staged);
+            text(
+                painter,
+                rect.left() + 8.0,
+                y - 12.0,
+                10.0,
+                faint,
+                if file.staged { "已暂存" } else { "未暂存" },
+            );
         }
         let row = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, y - 2.0), egui::vec2(rect.width() - 12.0, row_h));
         let active = selected.as_deref() == Some(file.path.as_str());
@@ -327,10 +345,11 @@ mod tests {
         assert_eq!(
             parsed,
             vec![
-                ('M', "src/main.rs".to_string()),
-                ('?', "docs/new.md".to_string()),
-                ('R', "new/a.txt".to_string())
-            ]
+                ('M', false, "src/main.rs".to_string()),
+                ('?', false, "docs/new.md".to_string()),
+                ('R', true, "new/a.txt".to_string())
+            ],
+            "porcelain 的 X 列非空才算已暂存"
         );
     }
 
@@ -343,7 +362,7 @@ mod tests {
 
     #[test]
     fn 合并按路径对齐并按路径排序() {
-        let status = vec![('M', "b.rs".to_string()), ('A', "a.rs".to_string())];
+        let status = vec![('M', false, "b.rs".to_string()), ('A', true, "a.rs".to_string())];
         let numstat = vec![("b.rs".to_string(), 5, 1)];
         let files = merge(status, numstat);
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.rs", "b.rs"]);
