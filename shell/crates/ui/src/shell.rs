@@ -232,10 +232,48 @@ pub fn draw(
                 );
             }
             text_b(&painter, 50.0, 9.0, 12.0, ink_soft, "PiForge");
+
+            // ---- 标题栏拖动 + 窗口按钮 ----
+            // 无边框窗口（decorations=false）必须自己给拖动区，否则窗口根本挪不动。
+            // 右侧两个按钮只在鼠标进标题栏时出现，所以金图基线（无指针）不变。
+            let drag_zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(VIEWPORT[0] - 96.0, TITLEBAR_H));
+            let drag = ui.interact(drag_zone, egui::Id::new("rpiforge-titlebar-drag"), egui::Sense::click_and_drag());
+            let close_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 36.0, 4.0), vec2(28.0, 28.0));
+            let min_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 68.0, 4.0), vec2(28.0, 28.0));
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            let hover_titlebar = ui
+                .input(|i| i.pointer.hover_pos())
+                .map(|pos| pos.y < TITLEBAR_H)
+                .unwrap_or(false);
+            if hover_titlebar {
+                for (rect, id) in [(min_rect, "rpiforge-win-min"), (close_rect, "rpiforge-win-close")] {
+                    let resp = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
+                    if resp.hovered() {
+                        painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
+                    }
+                }
+                let close = ui.interact(close_rect, egui::Id::new("rpiforge-win-close-draw"), egui::Sense::click());
+                let min = ui.interact(min_rect, egui::Id::new("rpiforge-win-min-draw"), egui::Sense::click());
+                painter.line_segment([pos2(close_rect.center().x - 5.0, close_rect.center().y - 5.0), pos2(close_rect.center().x + 5.0, close_rect.center().y + 5.0)], egui::Stroke::new(1.2, ink_soft));
+                painter.line_segment([pos2(close_rect.center().x + 5.0, close_rect.center().y - 5.0), pos2(close_rect.center().x - 5.0, close_rect.center().y + 5.0)], egui::Stroke::new(1.2, ink_soft));
+                painter.line_segment([pos2(min_rect.center().x - 5.0, min_rect.center().y + 3.0), pos2(min_rect.center().x + 5.0, min_rect.center().y + 3.0)], egui::Stroke::new(1.2, ink_soft));
+                if close.clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if min.clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+            }
             // 右上角 24×24 按钮（DOM: button 111,6 24x24 br6）+ 5×5 强调色小圆点
             // DOM 实测：这个 24×24 按钮 **没有背景**（bg=-），只有图标 + 5×5 强调色小圆点。
             // 之前给它填了 bg-hover，导致那一整格均值暗 8 级、逐格 Δ6%。（图标由 icons.rs 统一画）
-            painter.circle_filled(pos2(130.5, 10.5), 2.5, theme::color(p.accent));
+            // 活动指示点：Web 那个 5×5 蓝点是「有活动」的信号，不该常亮——
+            // 常亮时它跟旁边的图标叠在一起，看着像一颗脏点
+            if snap.events > 0 || snap.running() {
+                painter.circle_filled(pos2(130.5, 10.5), 2.5, theme::color(p.accent));
+            }
 
             // ---- 左：会话侧栏 260×844 @y36 ----
             let body_top = TITLEBAR_H;
@@ -285,7 +323,8 @@ pub fn draw(
                 text_center(&painter, empty_proj.center().x, empty_proj.top() + 12.0, 12.0, faint, "添加文件夹，开始新的会话");
             } else {
                 // 会话列表：行高 36，滚轮滚动（超出视口就裁掉），悬停行显示删除按钮
-                let list_rect = Rect::from_min_size(pos2(8.0, 166.0), vec2(243.0, VIEWPORT[1] - 166.0 - 10.0));
+                // 底部 44px 是设置/帮助那一行图标，列表不能压上去（之前压到 870 有重叠）
+                let list_rect = Rect::from_min_size(pos2(8.0, 166.0), vec2(243.0, VIEWPORT[1] - 166.0 - 44.0));
                 let scroll_key = egui::Id::new("rpiforge-session-scroll");
                 let mut list_scroll = ui.ctx().data(|d| d.get_temp::<f32>(scroll_key)).unwrap_or(0.0);
                 if ui.input(|i| i.pointer.hover_pos()).map(|pos| list_rect.contains(pos)).unwrap_or(false) {
@@ -363,6 +402,18 @@ pub fn draw(
                         }
                     }
                     row_y += row_h;
+                }
+                // 滚动条：只有内容超出时才画（空列表/不滚动的基线帧没有这条）
+                if max_scroll > 0.0 {
+                    let track_h = list_rect.height();
+                    let thumb_h = (track_h * track_h / (sessions.len() as f32 * row_h)).max(24.0);
+                    let t = list_scroll / max_scroll;
+                    let thumb_y = list_rect.top() + (track_h - thumb_h) * t;
+                    clipped.rect_filled(
+                        Rect::from_min_size(pos2(list_rect.right() - 4.0, thumb_y), vec2(3.0, thumb_h)),
+                        theme::corner(2.0),
+                        Color32::from_black_alpha(28),
+                    );
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(scroll_key, list_scroll));
             }
@@ -487,6 +538,9 @@ pub fn draw(
             let git_data: Option<(crate::git::Summary, std::path::PathBuf)> = ui
                 .ctx()
                 .data(|d| d.get_temp(egui::Id::new("rpiforge-git-summary")));
+            // 面板内容必须跟选中项一致：只有「文件」这一项（默认选中）用 git 数据渲染，
+            // 别的项还没做，就明说「还没做」，而不是把 Git 面板贴到每一项上。
+            let git_data = if rail_active == 1 { git_data } else { None };
             match git_data.as_ref() {
                 Some((summary, cwd)) => crate::git::draw_panel(
                     ui,
@@ -499,7 +553,12 @@ pub fn draw(
                     cwd,
                     summary,
                 ),
-                None => text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目"),
+                None if rail_active == 1 => {
+                    text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目")
+                }
+                None => {
+                    text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "该面板还没做")
+                }
             }
 
             // 右栏选中态层（任务 rail：背景 + 指示条）
@@ -517,7 +576,18 @@ pub fn draw(
             }
 
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）。
-            crate::svg::draw_all(&painter, t);
+            // 条件图标按状态跳过：
+            //  - (789.5,421.3) 是 Web 的「滚动到底」箭头，只在有内容且没贴底时才有意义
+            //  - 卡内工具行 (745.5 / 777.5, 535.3) 是附件/多模态的条件按钮，原生还没接，画出来只会是乱码字形
+            let mut skip = vec![
+                Rect::from_min_size(pos2(742.0, 531.0), vec2(40.0, 40.0)),
+                Rect::from_min_size(pos2(774.0, 531.0), vec2(40.0, 40.0)),
+            ];
+            let scroll_hint = !snap.is_empty() && view.max_scroll() - view.scroll > 4.0;
+            if !scroll_hint {
+                skip.push(Rect::from_min_size(pos2(786.0, 418.0), vec2(10.0, 10.0)));
+            }
+            crate::svg::draw_all_except(&painter, t, &skip);
     }
     ShellOutcome {
         send,

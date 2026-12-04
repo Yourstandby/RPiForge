@@ -27,8 +27,23 @@ fn geo() -> &'static Vec<Vec<Vec<(f32, f32)>>> {
 }
 
 pub fn draw_all(painter: &egui::Painter, t: &Theme) {
+    draw_all_except(painter, t, &[]);
+}
+
+/// 跳过中心落在 skip 矩形里的图标。
+///
+/// 用于**条件图标**：图标表是从一次完整抓取导出的，里面有些按钮只在该出现的时候出现
+/// （Web 的「滚动到底」箭头、输入卡里跟附件/多模态相关的两个按钮）。无条件画出来
+/// 就是空态里飘一个 ↓、卡片里两个看不懂的字形。
+pub fn draw_all_except(painter: &egui::Painter, t: &Theme, skip: &[egui::Rect]) {
     let cache = geo();
     for (idx, icon) in ICONS.iter().enumerate() {
+        if !skip.is_empty() {
+            let center = pos2(icon.x + icon.w * 0.5, icon.y + icon.h * 0.5);
+            if skip.iter().any(|rect| rect.contains(center)) {
+                continue;
+            }
+        }
         let color = if icon.tok.is_empty() {
             Color32::from_rgb(icon.rgb[0], icon.rgb[1], icon.rgb[2])
         } else {

@@ -204,6 +204,19 @@ pub fn draw(
         }
     }
 
+    // 滚动条：内容超出视口才画（空态/不滚动的基线帧没有这条）
+    if max_scroll > 0.0 {
+        let track = canvas.height();
+        let thumb_h = (track * track / (view.total_h + TOP_PAD)).max(28.0);
+        let position = if max_scroll > 0.0 { view.scroll / max_scroll } else { 0.0 };
+        let y = canvas.top() + (track - thumb_h) * position;
+        painter.rect_filled(
+            Rect::from_min_size(pos2(canvas.right() - 6.0, y), vec2(3.0, thumb_h)),
+            theme::corner(2.0),
+            Color32::from_black_alpha(26),
+        );
+    }
+
     // 复制按钮：命中即写系统剪贴板（egui 自带），2 秒内显示「已复制」
     let now = ui.input(|i| i.time);
     let copied_until = ui
