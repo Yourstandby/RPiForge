@@ -310,6 +310,18 @@ pub fn draw(
             if filter.is_empty() && !search.has_focus() {
                 text(&painter, 38.0, 98.0, 12.5, faint, "搜索项目和会话…");
             }
+            // 清除按钮：有内容才出现（空输入框时与基线一致）
+            if !filter.is_empty() {
+                let clear = Rect::from_min_size(pos2(224.0, 96.0), vec2(16.0, 16.0));
+                if clear.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(pos2(-9.0, -9.0))) {
+                    painter.rect_filled(clear, theme::corner(8.0), theme::color(p.bg_hover));
+                }
+                painter.line_segment([clear.left_top() + vec2(5.0, 5.0), clear.right_bottom() - vec2(5.0, 5.0)], egui::Stroke::new(1.2, faint));
+                painter.line_segment([pos2(clear.right() - 5.0, clear.top() + 5.0), pos2(clear.left() + 5.0, clear.bottom() - 5.0)], egui::Stroke::new(1.2, faint));
+                if ui.interact(clear, egui::Id::new("sidebar-search-clear"), egui::Sense::click()).clicked() {
+                    filter.clear();
+                }
+            }
             text_b(&painter, 12.0, 136.0, 11.0, faint, "项目");
             if sessions.is_empty() {
                 // 空侧栏提示框：DOM 量到 (8,168) 243×38
@@ -325,6 +337,9 @@ pub fn draw(
                 // 会话列表：行高 36，滚轮滚动（超出视口就裁掉），悬停行显示删除按钮
                 // 底部 44px 是设置/帮助那一行图标，列表不能压上去（之前压到 870 有重叠）
                 let list_rect = Rect::from_min_size(pos2(8.0, 166.0), vec2(243.0, VIEWPORT[1] - 166.0 - 44.0));
+                let armed: Option<String> = ui
+                    .ctx()
+                    .data(|d| d.get_temp(egui::Id::new("rpiforge-delete-armed")));
                 let scroll_key = egui::Id::new("rpiforge-session-scroll");
                 let mut list_scroll = ui.ctx().data(|d| d.get_temp::<f32>(scroll_key)).unwrap_or(0.0);
                 if ui.input(|i| i.pointer.hover_pos()).map(|pos| list_rect.contains(pos)).unwrap_or(false) {
@@ -332,19 +347,74 @@ pub fn draw(
                     list_scroll = (list_scroll - wheel).max(0.0);
                 }
                 let row_h = 36.0;
-                let max_scroll = (sessions.len() as f32 * row_h - list_rect.height()).max(0.0);
-                list_scroll = list_scroll.min(max_scroll);
+                // 分组：项目 → 空会话 → 测试会话（sessions::group）。空/测试默认折叠，
+                // 折叠状态记在 egui 临时数据里：显式折叠存 "标题"，显式展开存 "!标题"。
+                let collapsed_state: Vec<String> = ui
+                    .ctx()
+                    .data(|d| d.get_temp(egui::Id::new("rpiforge-collapsed")))
+                    .unwrap_or_default();
+                let groups = crate::sessions::group(sessions.to_vec());
+                let mut headers: Vec<(f32, String, bool)> = Vec::new();
+                let mut laid_out: Vec<(f32, crate::sessions::SessionRow)> = Vec::new();
+                let mut cursor = 166.0;
+                for group in &groups {
+                    let is_collapsed = if collapsed_state.iter().any(|t| t == &group.title) {
+                        true
+                    } else if collapsed_state.iter().any(|t| t == &format!("!{}", group.title)) {
+                        false
+                    } else {
+                        group.collapsed_by_default
+                    };
+                    headers.push((cursor, group.title.clone(), is_collapsed));
+                    cursor += 24.0;
+                    if !is_collapsed {
+                        for row in &group.rows {
+                            laid_out.push((cursor, row.clone()));
+                            cursor += row_h;
+                        }
+                    }
+                }
                 let clipped = painter.with_clip_rect(list_rect);
-                let mut row_y = 166.0 - list_scroll;
-                for row in sessions.iter() {
+                // 画分组头（可点折叠）
+                for (top, title, is_collapsed) in &headers {
+                    let y = top - list_scroll;
+                    if y + 24.0 < list_rect.top() || y > list_rect.bottom() {
+                        continue;
+                    }
+                    let head = Rect::from_min_size(pos2(12.0, y), vec2(232.0, 20.0));
+                    let resp = ui.interact(head, egui::Id::new(("group", title.as_str())), egui::Sense::click());
+                    if resp.hovered() {
+                        clipped.rect_filled(head, theme::corner(4.0), theme::color(p.bg_hover));
+                    }
+                    text_b(&clipped, 14.0, y + 3.0, 10.5, faint, title);
+                    let arrow_x = 224.0;
+                    let arrow = if *is_collapsed { "›" } else { "⌄" };
+                    text(&clipped, arrow_x, y + 1.0, 11.0, faint, arrow);
+                    if resp.clicked() {
+                        let mut state = collapsed_state.clone();
+                        if *is_collapsed {
+                            state.retain(|t| t != title && t != &format!("!{title}"));
+                            state.push(format!("!{title}"));
+                        } else {
+                            state.retain(|t| t != title && t != &format!("!{title}"));
+                            state.push(title.clone());
+                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-collapsed"), state));
+                    }
+                }
+                let content_h = (cursor - 166.0).max(0.0);
+                let max_scroll = (content_h - list_rect.height()).max(0.0);
+                list_scroll = list_scroll.min(max_scroll);
+                for (row_top, row) in laid_out.iter() {
+                    let row_y = *row_top - list_scroll;
                     let rect = Rect::from_min_size(pos2(8.0, row_y), vec2(243.0, 34.0));
                     if rect.bottom() < list_rect.top() {
-                        row_y += row_h;
                         continue;
                     }
                     if rect.top() > list_rect.bottom() {
                         break;
                     }
+                    let row = row;
                     let resp = ui.interact(rect, egui::Id::new(("session", row.id.as_str())), egui::Sense::click());
                     if active == Some(row.id.as_str()) {
                         clipped.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_selected));
@@ -378,7 +448,6 @@ pub fn draw(
                                 d.insert_temp(egui::Id::new("rpiforge-renaming"), Option::<String>::None)
                             });
                         }
-                        row_y += row_h;
                         continue;
                     }
                     text_b(&clipped, 14.0, row_y + 5.0, 12.0, ink, &row.title);
@@ -392,21 +461,31 @@ pub fn draw(
                     if resp.clicked() && active != Some(row.id.as_str()) {
                         switch = Some(row.id.clone());
                     }
-                    // 删除：悬停才出现（叉号），点了从磁盘删掉这个内核会话文件
-                    if resp.hovered() {
+                    // 删除：悬停出现叉号；第一次点是「上膛」（变红 + 提示再点一次），
+                    // 第二次才真删。删内核会话文件不可撤销，之前一点就没了。
+                    if resp.hovered() || armed.as_deref() == Some(row.id.as_str()) {
                         let del = Rect::from_min_size(pos2(rect.right() - 26.0, row_y + 8.0), vec2(18.0, 18.0));
-                        clipped.line_segment([del.left_top() + vec2(4.0, 4.0), del.right_bottom() - vec2(4.0, 4.0)], egui::Stroke::new(1.2, faint));
-                        clipped.line_segment([pos2(del.right() - 4.0, del.top() + 4.0), pos2(del.left() + 4.0, del.bottom() - 4.0)], egui::Stroke::new(1.2, faint));
+                        let is_armed = armed.as_deref() == Some(row.id.as_str());
+                        let color = if is_armed { theme::color(p.danger) } else { faint };
+                        if is_armed {
+                            clipped.rect_filled(del, theme::corner(4.0), theme::color(p.danger_bg));
+                        }
+                        clipped.line_segment([del.left_top() + vec2(4.0, 4.0), del.right_bottom() - vec2(4.0, 4.0)], egui::Stroke::new(1.2, color));
+                        clipped.line_segment([pos2(del.right() - 4.0, del.top() + 4.0), pos2(del.left() + 4.0, del.bottom() - 4.0)], egui::Stroke::new(1.2, color));
                         if ui.interact(del, egui::Id::new(("session-del", row.id.as_str())), egui::Sense::click()).clicked() {
-                            delete = Some(row.file.clone());
+                            if is_armed {
+                                delete = Some(row.file.clone());
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-delete-armed"), Option::<String>::None));
+                            } else {
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-delete-armed"), Some(row.id.clone())));
+                            }
                         }
                     }
-                    row_y += row_h;
                 }
                 // 滚动条：只有内容超出时才画（空列表/不滚动的基线帧没有这条）
                 if max_scroll > 0.0 {
                     let track_h = list_rect.height();
-                    let thumb_h = (track_h * track_h / (sessions.len() as f32 * row_h)).max(24.0);
+                    let thumb_h = (track_h * track_h / content_h.max(1.0)).max(24.0);
                     let t = list_scroll / max_scroll;
                     let thumb_y = list_rect.top() + (track_h - thumb_h) * t;
                     clipped.rect_filled(
@@ -554,10 +633,19 @@ pub fn draw(
                     summary,
                 ),
                 None if rail_active == 1 => {
-                    text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目")
+                    text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "文件");
+                    text(&painter, right.left() + RAIL_W + 12.0, 66.0, 11.0, faint, "这个目录还不是 git 仓库，没有可显示的改动");
                 }
                 None => {
-                    text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "该面板还没做")
+                    text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, &format!("面板 {}", rail_active));
+                    text(
+                        &painter,
+                        right.left() + RAIL_W + 12.0,
+                        66.0,
+                        11.0,
+                        faint,
+                        "还没做：先在文件面板里看改动，其它面板等下一轮",
+                    );
                 }
             }
 

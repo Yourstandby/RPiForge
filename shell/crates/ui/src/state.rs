@@ -310,10 +310,19 @@ impl Snapshot {
             Engine::Ready { model } if model.is_empty() => "引擎已就绪".to_string(),
             // 思考档位来自内核回读：有就一起显示，没有就不编（不写死 medium）
             Engine::Ready { model } if self.control.thinking.is_empty() => format!("引擎已就绪 · {model}"),
-            Engine::Ready { model } => format!(
-                "引擎已就绪 · {model} · 思考{}",
-                crate::controls::level_label(&self.control.thinking)
-            ),
+            Engine::Ready { model } => {
+                let mut line = format!(
+                    "引擎已就绪 · {model} · 思考{}",
+                    crate::controls::level_label(&self.control.thinking)
+                );
+                // 上下文占用：Web 底部状态条有，原生之前完全没显示（压缩上下文看不到效果）
+                if let Some(context) = self.control.context {
+                    if context.window > 0 {
+                        line.push_str(&format!(" · 上下文 {:.0}%", context.percent.max(0.0)));
+                    }
+                }
+                line
+            }
             Engine::Failed { reason } => format!("引擎不可用：{reason}"),
         }
     }

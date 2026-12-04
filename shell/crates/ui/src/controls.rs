@@ -470,10 +470,18 @@ pub fn apply(
     }
     // 工具条按钮的悬停反馈：这些按钮在 Web 里是 hover:bg 的，原生之前完全没画，
     // 点了之后画面只有一小行状态行文字，观感就是「点了没反应」。
-    for rect in [SHIELD_BTN, PLAN_BTN, THINKING_BTN, COMPACT_BTN, SOUND_BTN] {
+    let hints = [
+        (SHIELD_BTN, format!("文件权限：{}（点击切换）", snap.control.io_tier.label())),
+        (PLAN_BTN, if snap.control.plan_mode { "计划模式：开（只读工具）".to_string() } else { "计划模式：关".to_string() }),
+        (THINKING_BTN, format!("思考强度：{}", level_label(&snap.control.thinking))),
+        (COMPACT_BTN, "压缩上下文".to_string()),
+        (SOUND_BTN, if snap.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() }),
+    ];
+    for (rect, hint) in hints {
         let resp = ui.interact(rect, egui::Id::new(("rpiforge-hover", rect.left() as i32)), egui::Sense::hover());
         if resp.hovered() {
             painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
+            resp.on_hover_text(hint);
         }
     }
     // 一次性提示做成右侧 toast：状态行那 12px 小字看不见，反馈等于没有
