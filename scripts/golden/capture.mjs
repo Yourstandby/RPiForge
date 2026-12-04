@@ -282,6 +282,14 @@ async function main() {
     await evaluate("document.fonts.ready.then(() => true)");
     for (const action of scene.actions ?? []) await evaluate(action);
     await sleep(scene.settleMs ?? 350);
+    if (args.js) {
+      // 任意页面内 JS：返回 JSON 就写 <out>/js-<scene>.json。
+      // 比 domWalk 那种全树 dump 精准得多——查什么就查什么，也不会有截断问题。
+      const expr = readFileSync(args.js, "utf8");
+      const result = await evaluate(expr);
+      writeFileSync(join(args.out, "js-" + scene.name + ".json"), JSON.stringify(result, null, 1));
+      console.log("  js → " + join(args.out, "js-" + scene.name + ".json"));
+    }
     if (args.dom) {
       const rows = await evaluate("(" + domWalk.toString() + ")()");
       writeFileSync(join(args.out, "dom-" + scene.name + ".json"), JSON.stringify(rows, null, 1));

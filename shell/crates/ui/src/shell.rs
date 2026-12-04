@@ -300,5 +300,8 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
                 egui::Stroke::new(1.0, soft_line),
             );
             text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目");
+
+            // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
+            crate::svg::draw_all(&painter, t);
     }
 }

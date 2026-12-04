@@ -9,6 +9,8 @@
 
 mod assets;
 mod fonts;
+mod icons;
+mod svg;
 mod shell;
 mod shot;
 mod theme;

@@ -160,3 +160,35 @@ regions（归一化矩形 + 单独阈值，用来盯某个面板）。然后 sh 
 待办：打包 exe 用的图标（`shell/src-tauri/icons/`）还是旧的。`npx tauri icon` 会往仓库写一堆 PNG，
 而本机终端安全软件会把落盘图片改写成 `%TSD-Header-###%` 密文，所以这一步要么生成后立刻转 base64，
 要么先写到 build/ 再拷入 —— 需要单独处理，别和界面截图混在一起。
+
+### 图标子系统（stroke 几何，不是位图）
+
+Web 侧每个 `<svg>` 的 path 都能读到，所以原生侧不需要位图或 SVG 光栅化器：
+
+    node scripts/golden/capture.mjs --out build/golden/actual --js build/probe-icons.js   # 抽出每个 svg 的 rect/viewBox/stroke/path
+    node scripts/export-icons.mjs build/golden/actual/js-shell-light.json                 # → shell/crates/ui/src/icons.rs
+
+`icons.rs`（生成文件）给出 39 个图标的位置、描边宽度、颜色的令牌名与 path 数据；
+`svg.rs` 把 path 折线化（M/L/H/V/C/S/Q/T/A/Z + CIRCLE/RECT/LINE 哨兵，含椭圆弧采样），
+按 rect 等比缩放描边后画出来。换颜色/尺寸都不失真，也不需要图标字体。
+
+这一步把底部工具条与右侧图标栏的暗像素从 0 补到与 Web 重合：
+
+    web  bbox x301.5..485.0 y587.0..598.5（801 暗像素）
+    原生 bbox x301.5..484.5 y586.5..598.5（871 暗像素）   ← 差 0.5px，剩下是 AA
+
+ssim 因此从 0.9679 升到 **0.9722**，首次越过 0.97 门槛。
+
+### 打包图标（exe 资源图标）
+
+`node scripts/export-tauri-icons.mjs` 从同一张品牌图生成 `shell/src-tauri/icons/icon.ico`（16/24/32/48/64/128/256 多尺寸，条目内 PNG 压缩）。
+
+⚠ 实测过：仓库里的 **PNG 会在 70 秒内被终端安全软件改写成 %TSD-Header-###%（32/128/256/512 全中招），而 .ico 完好**。
+所以仓库里只提交 `icon.ico`；需要 PNG（打 msi/nsis 包）时用 `--png` 输出到 `build/tauri-icons`（gitignore）。
+`tauri.conf.json` 的 `bundle.icon` 因此只列 `icons/icon.ico`。
+如果哪天 `icon.ico` 读出来是密文，用 `git checkout -- shell/src-tauri/icons/icon.ico` 还原（git 里的字节是好的）。
+
+### 仍未解释的一块
+
+右侧图标栏 x846..861.5、y89..489.5 有 409 个 web 暗像素，原生只有 255（在 x860..861.5）。
+图标本身（x860 起）已经对上，缺的是这一条 15px 宽、400px 高的东西——还需要一次更细的 ink 探针切片才能判断是选中态指示条还是别的。
