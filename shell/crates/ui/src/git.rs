@@ -170,6 +170,14 @@ pub fn parse_diff(text: &str) -> Vec<DiffLine> {
 /// 右栏面板：分支 + 改动清单（状态码 / 路径 / 增删行数）。
 /// 这是原生侧自己的排版（Web 的 Git 面板 DOM 还没抓），所以只用令牌与 11px 文本，
 /// 不引新的视觉语言。行数超出一屏就截断——面板不做滚动，别装作能滚。
+/// 面板这一帧要做的写操作（由 shell 写进后台队列，UI 线程不执行 git）
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Actions {
+    pub stage: Option<String>,
+    pub unstage: Option<String>,
+    pub commit: Option<String>,
+}
+
 pub fn draw_panel(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -177,7 +185,8 @@ pub fn draw_panel(
     rect: egui::Rect,
     cwd: &Path,
     summary: &Summary,
-) {
+) -> Actions {
+    let mut actions = Actions::default();
     use crate::shell::text;
     use crate::theme;
 
@@ -191,7 +200,7 @@ pub fn draw_panel(
     text(painter, rect.left() + 12.0, rect.top() + 10.0, 11.0, faint, &format!("分支 {}", summary.branch));
     if summary.files.is_empty() {
         text(painter, rect.left() + 12.0, rect.top() + 32.0, 11.0, faint, "工作区干净");
-        return;
+        return actions;
     }
 
     // 列表与 diff 各自滚动：滚轮落在哪半边就滚哪个
@@ -263,6 +272,23 @@ pub fn draw_panel(
                 d.insert_temp(cache_key, (path.clone(), Vec::<DiffLine>::new()));
             });
         }
+        // 行尾的暂存/取消暂存（Web 的 GitPanel 也是每行一个动作）
+        let action_rect = egui::Rect::from_min_size(
+            egui::pos2(row.right() - 44.0, row.top() + 1.0),
+            egui::vec2(42.0, 16.0),
+        );
+        let label = if file.staged { "取消" } else { "暂存" };
+        text(painter, action_rect.left() + 6.0, action_rect.top() + 1.0, 10.0, if file.staged { faint } else { accent }, label);
+        if ui
+            .interact(action_rect, egui::Id::new(("rpiforge-git-stage", index)), egui::Sense::click())
+            .clicked()
+        {
+            if file.staged {
+                actions.unstage = Some(file.path.clone());
+            } else {
+                actions.stage = Some(file.path.clone());
+            }
+        }
     }
     let _ = visible_rows;
 
@@ -324,10 +350,73 @@ pub fn draw_panel(
         }
     }
 
+    // ---- 提交区：消息输入 + 提交按钮（空消息禁用，回车提交）----
+    let commit_box = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 10.0, rect.bottom() - 62.0),
+        egui::vec2(rect.width() - 20.0, 26.0),
+    );
+    painter.rect_filled(commit_box, theme::corner(6.0), theme::color(p.bg_subtle));
+    painter.rect_stroke(
+        commit_box,
+        theme::corner(6.0),
+        egui::Stroke::new(1.0, theme::color(p.border_subtle)),
+        egui::StrokeKind::Inside,
+    );
+    let message_key = egui::Id::new("rpiforge-git-message");
+    let mut message: String = ui.ctx().data(|d| d.get_temp(message_key)).unwrap_or_default();
+    let edit_rect = egui::Rect::from_min_size(
+        egui::pos2(commit_box.left() + 6.0, commit_box.top() + 4.0),
+        egui::vec2(commit_box.width() - 96.0, 18.0),
+    );
+    let edit = ui.put(
+        edit_rect,
+        egui::TextEdit::singleline(&mut message)
+            .frame(egui::Frame::NONE)
+            .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+            .text_color(ink)
+            .margin(egui::Margin::symmetric(0, 0)),
+    );
+    if message.is_empty() {
+        text(painter, edit_rect.left(), edit_rect.top() + 2.0, 11.0, faint, "提交说明…");
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(message_key, message.clone()));
+    let commit_btn = egui::Rect::from_min_size(
+        egui::pos2(commit_box.right() - 76.0, commit_box.top() + 3.0),
+        egui::vec2(70.0, 20.0),
+    );
+    let can_commit = !message.trim().is_empty();
+    painter.rect_filled(
+        commit_btn,
+        theme::corner(4.0),
+        if can_commit { theme::color(p.accent) } else { theme::color(p.bg_selected) },
+    );
+    text(
+        painter,
+        commit_btn.left() + 18.0,
+        commit_btn.top() + 3.0,
+        11.0,
+        if can_commit { egui::Color32::WHITE } else { faint },
+        "提交",
+    );
+    let clicked = ui
+        .interact(commit_btn, egui::Id::new("rpiforge-git-commit"), egui::Sense::click())
+        .clicked();
+    let entered = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if can_commit && (clicked || entered) {
+        actions.commit = Some(message.trim().to_string());
+        ui.ctx().data_mut(|d| d.insert_temp(message_key, String::new()));
+    }
+
     ui.ctx().data_mut(|d| {
         d.insert_temp(list_key, list_scroll);
         d.insert_temp(diff_key, diff_scroll);
     });
+    actions
+}
+
+/// 提交说明的合法性（空 / 全空白都不提交）——抽出来单测，避免「点提交没反应」这种哑巴 bug
+pub fn commit_valid(message: &str) -> bool {
+    !message.trim().is_empty()
 }
 
 /// 路径太长时保留尾部（文件名比上层目录有用），前面用省略号。

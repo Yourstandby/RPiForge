@@ -33,6 +33,10 @@ pub enum Job {
     Files(PathBuf),
     Preview(PathBuf),
     Journal(PathBuf),
+    /// 写操作：git add / restore --staged / commit（cwd + 参数）
+    GitAction { cwd: PathBuf, args: Vec<String> },
+    /// 在系统文件管理器里定位一个文件
+    Reveal(PathBuf),
 }
 
 /// 绘制线程只读的一份视图（Arc 共享，不搬数据）
@@ -156,6 +160,9 @@ impl Background {
                         || !fresh(guard.preview_at, PREVIEW_TTL)
                 }
                 Job::Journal(_) => !fresh(guard.journal_at, JOURNAL_TTL),
+                // 写操作每次都派，不去重
+                Job::GitAction { .. } => true,
+                Job::Reveal(_) => true,
             }
         };
         if !stale {
@@ -180,6 +187,8 @@ fn kind(job: &Job) -> u8 {
         Job::Files(_) => 2,
         Job::Preview(_) => 3,
         Job::Journal(_) => 4,
+        Job::GitAction { .. } => 5,
+        Job::Reveal(_) => 6,
     }
 }
 
@@ -219,6 +228,39 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                 guard.jobs += 1;
             }
         }
+        Job::GitAction { cwd, args } => {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(&args)
+                .output();
+            let ok = status.map(|output| output.status.success()).unwrap_or(false);
+            if let Ok(mut guard) = shared.lock() {
+                // 写完立刻让两个缓存失效，下一帧就会重新取（UI 马上看到新状态）
+                guard.git_at = None;
+                guard.files_at = None;
+                guard.jobs += 1;
+                if !ok {
+                    guard.git = guard.git.clone();
+                }
+            }
+        }
+        Job::Reveal(path) => {
+            let _ = if cfg!(windows) {
+                std::process::Command::new("explorer")
+                    .arg(format!("/select,{}", path.display()))
+                    .spawn()
+            } else if cfg!(target_os = "macos") {
+                std::process::Command::new("open").arg("-R").arg(&path).spawn()
+            } else {
+                std::process::Command::new("xdg-open")
+                    .arg(path.parent().unwrap_or(&path))
+                    .spawn()
+            };
+            if let Ok(mut guard) = shared.lock() {
+                guard.jobs += 1;
+            }
+        }
         Job::Journal(dir) => {
             let summary = crate::journal::summarize(&dir);
             if let Ok(mut guard) = shared.lock() {
@@ -239,6 +281,12 @@ mod tests {
         assert!(!fresh(None, Duration::from_secs(1)), "没取过就得取");
         assert!(fresh(Some(Instant::now()), Duration::from_secs(5)));
         assert!(!fresh(Some(Instant::now() - Duration::from_secs(10)), Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn 写操作不去重() {
+        let job = Job::GitAction { cwd: PathBuf::from("."), args: vec!["add".into(), "a.rs".into()] };
+        assert_eq!(kind(&job), 5);
     }
 
     #[test]

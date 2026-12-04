@@ -226,7 +226,7 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 | F1 | 快捷键帮助 | 居中卡片列出 Enter/Esc/@/拖拽/Home/End/双击改名/F1，Esc 或点空白关闭 |
 | 工具调用行 | 看调了什么、结果如何 | 结构化存 `ToolCall{id,name,args,result,is_error}`；结果**按 toolCallId 配对**挂回调用（并行调用也不会串），默认 ✓/✗ + 摘要，点一行展开完整参数与结果 |
 | 工具条 Git 按钮 | 看 git diff | 右栏在「文件」与「Git」面板之间切换（面板选择独立于图标栏选中项） |
-| 右栏各面板 | 对齐 Web 的 FilePanel 标签 | 1 files（目录树：可折叠 + 过滤 + 点文件看内容）/ 2 git（已暂存/未暂存分段 + 改动 + 逐文件 diff）/ 3 browser / 4 processes（PID·内核·目录·事件）/ 5 terminal / 6 monitor（上下文·转录规模·最近事件）/ 7 fleet / 8 fabric / 9 orchestrator / 10 plugins / 11 agents。后 7 项内核没有能力，面板里逐条写明缺什么，不画空壳 |
+| 右栏各面板 | 对齐 Web 的 FilePanel 标签 | 1 files（目录树：可折叠 + 过滤 + 状态点 + 点文件看内容 + 右键复制路径/定位）/ 2 git（已暂存/未暂存分段 + 逐文件 diff + 每行暂存/取消暂存 + 底部提交框）/ 3 browser / 4 processes（PID·内核·目录·事件）/ 5 terminal / 6 monitor（上下文·转录规模·最近事件）/ 7 fleet / 8 fabric / 9 orchestrator / 10 plugins / 11 agents。后 7 项内核没有能力，面板里逐条写明缺什么，不画空壳 |
 | @ 补全 + Enter | 选文件而不是发出去 | 补全浮层开着时 Enter 采纳第一条，不发送 |
 | 状态行 | 看上下文占用 | `上下文 12.3k/200k（6%）`，tokens 来自 get_state.context |
 

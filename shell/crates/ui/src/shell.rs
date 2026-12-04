@@ -657,6 +657,9 @@ pub fn draw(
                     .ctx()
                     .data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd")))
                 {
+                    let statuses = crate::files::status_map(
+                        bg_view.git.as_ref().map(|(summary, _)| summary),
+                    );
                     let actions = crate::files::draw_tab(
                         ui,
                         &painter,
@@ -665,6 +668,7 @@ pub fn draw(
                         &cwd,
                         &bg_view.files,
                         bg_view.preview.as_ref().map(|text| text.as_str()),
+                        &statuses,
                     );
                     // 取数请求写进队列，main 每帧统一派给后台线程
                     let mut requests: Vec<crate::bg::Job> = ui
@@ -677,22 +681,55 @@ pub fn draw(
                     if actions.back {
                         requests.push(crate::bg::Job::Preview(std::path::PathBuf::new()));
                     }
+                    if let Some(path) = actions.reveal {
+                        requests.push(crate::bg::Job::Reveal(path));
+                    }
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(crate::bg::request_id(), requests));
                 }
             }
             match git_data.as_ref() {
-                Some((summary, cwd)) => crate::git::draw_panel(
-                    ui,
-                    &painter,
-                    t,
-                    Rect::from_min_size(
-                        pos2(right.left() + RAIL_W, body_top),
-                        vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
-                    ),
-                    cwd,
-                    summary,
-                ),
+                Some((summary, cwd)) => {
+                    let actions = crate::git::draw_panel(
+                        ui,
+                        &painter,
+                        t,
+                        Rect::from_min_size(
+                            pos2(right.left() + RAIL_W, body_top),
+                            vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
+                        ),
+                        cwd,
+                        summary,
+                    );
+                    // 暂存 / 取消暂存 / 提交都派给后台线程（UI 线程不跑 git）
+                    if actions.stage.is_some() || actions.unstage.is_some() || actions.commit.is_some() {
+                        let mut requests: Vec<crate::bg::Job> = ui
+                            .ctx()
+                            .data(|d| d.get_temp(crate::bg::request_id()))
+                            .unwrap_or_default();
+                        let cwd = cwd.clone();
+                        if let Some(path) = actions.stage {
+                            requests.push(crate::bg::Job::GitAction {
+                                cwd: cwd.clone(),
+                                args: vec!["add".into(), "--".into(), path],
+                            });
+                        }
+                        if let Some(path) = actions.unstage {
+                            requests.push(crate::bg::Job::GitAction {
+                                cwd: cwd.clone(),
+                                args: vec!["restore".into(), "--staged".into(), "--".into(), path],
+                            });
+                        }
+                        if let Some(message) = actions.commit {
+                            requests.push(crate::bg::Job::GitAction {
+                                cwd,
+                                args: vec!["commit".into(), "-m".into(), message],
+                            });
+                        }
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(crate::bg::request_id(), requests));
+                    }
+                }
                 None if files_panel => {
                     // Web 的空文件面板就是这一句，别自己加标题（金图会立刻指着它）
                     text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目")

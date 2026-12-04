@@ -98,6 +98,29 @@ pub fn query_id() -> egui::Id {
 pub struct Actions {
     pub preview: Option<std::path::PathBuf>,
     pub back: bool,
+    /// 在文件管理器里定位
+    pub reveal: Option<std::path::PathBuf>,
+}
+
+/// 路径 → git 状态短码（树里画状态点用）。同一路径多段（已暂存+未暂存）取第一个。
+pub fn status_map(summary: Option<&crate::git::Summary>) -> std::collections::HashMap<String, char> {
+    let mut map = std::collections::HashMap::new();
+    if let Some(summary) = summary {
+        for file in &summary.files {
+            map.entry(file.path.clone()).or_insert(file.status);
+        }
+    }
+    map
+}
+
+/// 状态点的颜色语义（对齐 Web：改=蓝、新增=绿、删除=红、未跟踪=灰）
+pub fn status_color(kind: char, accent: egui::Color32, success: egui::Color32, danger: egui::Color32, faint: egui::Color32) -> egui::Color32 {
+    match kind {
+        'M' | 'R' => accent,
+        'A' => success,
+        'D' => danger,
+        _ => faint,
+    }
 }
 
 pub fn draw_tab(
@@ -108,6 +131,7 @@ pub fn draw_tab(
     cwd: &Path,
     all: &[String],
     preview: Option<&str>,
+    statuses: &std::collections::HashMap<String, char>,
 ) -> Actions {
     let mut actions = Actions::default();
     let p = t.palette;
@@ -218,9 +242,22 @@ pub fn draw_tab(
                 ui.ctx().data_mut(|d| d.insert_temp(collapsed_id(), next));
             }
         } else {
+            // 状态点：这个文件改过没有，一眼看出来（对齐 Web 的文件树）
+            if let Some(kind) = statuses.get(&node.path) {
+                painter.circle_filled(
+                    pos2(x - 9.0, y + 5.0),
+                    2.5,
+                    status_color(*kind, theme::color(p.accent), theme::color(p.success), theme::color(p.danger), faint),
+                );
+            }
             text(painter, x, y, 11.0, muted, &node.name);
             if resp.clicked() {
                 actions.preview = Some(cwd.join(&node.path));
+            }
+            // 右键：复制路径 / 在文件管理器里定位（Web 的树也有右键菜单）
+            if resp.secondary_clicked() {
+                ui.ctx().copy_text(cwd.join(&node.path).to_string_lossy().to_string());
+                actions.reveal = Some(cwd.join(&node.path));
             }
         }
         y += row_h;
@@ -254,6 +291,35 @@ mod tests {
         assert!(names.contains(&"src"), "目录本身还在");
         assert!(!names.contains(&"main.rs"), "折叠后子文件不生成");
         assert!(names.contains(&"a.md"), "别的目录不受影响");
+    }
+
+    #[test]
+    fn 状态点按改动类型上色() {
+        let accent = egui::Color32::from_rgb(1, 2, 3);
+        let success = egui::Color32::from_rgb(4, 5, 6);
+        let danger = egui::Color32::from_rgb(7, 8, 9);
+        let faint = egui::Color32::from_rgb(10, 11, 12);
+        let color = |kind| status_color(kind, accent, success, danger, faint);
+        assert_eq!(color('M'), accent);
+        assert_eq!(color('A'), success);
+        assert_eq!(color('D'), danger);
+        assert_eq!(color('?'), faint);
+    }
+
+    #[test]
+    fn 状态表按路径取值且不覆盖已有() {
+        let summary = crate::git::Summary {
+            branch: "main".into(),
+            files: vec![
+                crate::git::ChangedFile { path: "a.rs".into(), status: 'M', staged: true, added: 1, removed: 0 },
+                crate::git::ChangedFile { path: "a.rs".into(), status: 'D', staged: false, added: 0, removed: 2 },
+                crate::git::ChangedFile { path: "b.md".into(), status: '?', staged: false, added: 0, removed: 0 },
+            ],
+        };
+        let map = status_map(Some(&summary));
+        assert_eq!(map.get("a.rs"), Some(&'M'), "同一路径取第一条");
+        assert_eq!(map.get("b.md"), Some(&'?'));
+        assert!(status_map(None).is_empty());
     }
 
     #[test]
