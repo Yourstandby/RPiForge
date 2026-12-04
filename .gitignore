@@ -1,0 +1,8 @@
+.pi-tasks/
+node_modules/
+dist/
+target/
+build/
+release/
+*.log
+.DS_Store
