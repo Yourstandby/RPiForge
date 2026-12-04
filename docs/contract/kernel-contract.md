@@ -96,3 +96,8 @@ ANTHROPIC_AUTH_TOKEN env, --api-key, or `rpi auth login`
 2. `session-dir` 里按 cwd 分一层子目录，所以同一个 session-dir 可以安全服务多个项目。
 3. 只有 version 4 的 header 才是内核自己的格式；pi(TS) 的 v3 文件不能喂给它。
 
+
+
+4. 只给 --session-id、不给 --session，但 session-dir 里已有同 id 的落盘文件时，内核会**恢复**
+   那条会话（工具不再执行、prompt 直接命中历史）。冒烟与测试必须每次用干净的 session-dir，
+   否则会出现「假通过」——踩过一次：往返冒烟第二轮拿了上一轮的转录，看起来工具循环没跑。

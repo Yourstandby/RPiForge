@@ -12,7 +12,8 @@
 壳与内核之间只有 `rpi --mode rpc` 的 JSONL 帧。升级 = 移指针 + 跑契约校验。
 
 ```bash
-sh scripts/check-core.sh          # 零改动 + 基线校验
+sh scripts/verify-all.sh          # 全部门禁：零改动 + 单测 + 真机冒烟（推荐入口）
+sh scripts/check-core.sh          # 只做零改动 + 基线校验
 sh scripts/upgrade-core.sh <tag>  # 升级内核，校验失败自动退回
 ```
 
@@ -47,6 +48,7 @@ cargo run -p rpiforge-shell
 | --- | --- |
 | `docs/decisions/0001-zero-patch-core.md` | 内核零改动的决定、拦截项、发现缺陷怎么办 |
 | `docs/decisions/0002-tauri-shell.md` | 为什么 Tauri + Rust、为什么不 link 内核 crate、命令面、风险 |
+| `docs/decisions/0003-no-compromise-gates.md` | 不可妥协的五条约束与对应门禁，以及还没到极致的地方（类型单源、事件落盘、审批、进程预算、性能、打包） |
 | `docs/contract/kernel-contract.md` | 壳的能力契约 × 内核命令/事件逐项对照与缺口 |
 | `docs/contract/upstream-pin.md` | 当前 tag、协议基线、升级流程、本机加密坑 |
 | `docs/plan/migration.md` | P0–P5 落地顺序 |

@@ -1,0 +1,8 @@
+[package]
+name = "rpiforge-mock-llm"
+version = "0.1.0"
+edition = "2021"
+description = "离线假模型：OpenAI-compatible SSE，用来在没有真凭据时跑通模型→工具→模型往返"
+
+[dependencies]
+serde_json = "1"
