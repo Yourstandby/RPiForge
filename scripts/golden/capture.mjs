@@ -67,6 +67,43 @@ function serve(root) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * 页面几何快照：把布局骨架（元素的 rect 与关键计算样式）dump 出来。
+ * 没有这个，原生侧只能「照着感觉」摆——而 1:1 需要的是数字。
+ * 用法：capture.mjs --dom 1，产物 <out>/dom-<scene>.json。
+ */
+function domWalk() {
+  const rows = [];
+  const walk = (el, depth) => {
+    if (depth > 16) return;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return;
+    const cs = getComputedStyle(el);
+    rows.push({
+      d: depth,
+      tag: el.tagName.toLowerCase(),
+      cls: String(el.className || "").slice(0, 140),
+      x: Math.round(r.x * 100) / 100,
+      y: Math.round(r.y * 100) / 100,
+      w: Math.round(r.width * 100) / 100,
+      h: Math.round(r.height * 100) / 100,
+      bg: cs.backgroundColor,
+      fg: cs.color,
+      fs: cs.fontSize,
+      lh: cs.lineHeight,
+      fw: cs.fontWeight,
+      br: cs.borderTopLeftRadius,
+      bd: cs.borderTopWidth + " " + cs.borderTopColor,
+      pad: cs.paddingTop + " " + cs.paddingRight + " " + cs.paddingBottom + " " + cs.paddingLeft,
+      sh: cs.boxShadow === "none" ? "" : cs.boxShadow.slice(0, 60),
+      txt: el.childElementCount === 0 ? (el.textContent || "").trim().slice(0, 70) : "",
+    });
+    for (const c of el.children) walk(c, depth + 1);
+  };
+  walk(document.body, 0);
+  return rows.slice(0, 800);
+}
+
 /** 极简 CDP 客户端：一个 WebSocket，id→promise，事件进 handlers。 */
 class CDP {
   constructor(url) {
@@ -236,6 +273,10 @@ async function main() {
     await evaluate("document.fonts.ready.then(() => true)");
     for (const action of scene.actions ?? []) await evaluate(action);
     await sleep(scene.settleMs ?? 350);
+    if (args.dom) {
+      const rows = await evaluate("(" + domWalk.toString() + ")()");
+      writeFileSync(join(args.out, "dom-" + scene.name + ".json"), JSON.stringify(rows, null, 1));
+    }
 
     const { data } = await S("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false });
     const png = Buffer.from(data, "base64");

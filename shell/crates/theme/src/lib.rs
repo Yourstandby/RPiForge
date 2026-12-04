@@ -12,7 +12,7 @@
 
 pub mod tokens;
 
-pub use tokens::{DARK, FONT_MONO, FONT_SANS, LIGHT, METRICS, RAW};
+pub use tokens::{Palette, DARK, FONT_MONO, FONT_SANS, LIGHT, METRICS, RAW};
 
 /// 8 位 sRGB + alpha。刻意不带渲染后端类型：egui 的 `Color32`、Slint 的 `Color`
 /// 都能在这里一行转过去，crate 本身零依赖。
