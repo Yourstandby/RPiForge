@@ -98,6 +98,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let events = collected.lock().expect("事件锁中毒").clone();
+    // RPI_DUMP_EVENTS=<path> 时把整段事件流原样落盘：折叠逻辑要按真实形状写，
+    // 不能靠猜事件字段。
+    if let Ok(path) = std::env::var("RPI_DUMP_EVENTS") {
+        let mut out = String::new();
+        for event in &events {
+            out.push_str(&event.to_string());
+            out.push('\n');
+        }
+        std::fs::write(&path, out)?;
+        println!("事件流已落盘: {path}");
+    }
     drop(session);
 
     let mut failures: Vec<String> = Vec::new();

@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["shell/crates/core-rpc", "shell/src-tauri", "tools/mock-llm"]
+members = [
+    "shell/crates/core-rpc",
+    "shell/crates/session-store",
+    "shell/src-tauri",
+    "tools/mock-llm",
+]
 # 内核是 submodule，自带 workspace：只当被 spawn 的黑盒，绝不并进本 workspace。
 exclude = ["core/pi-rust"]
 

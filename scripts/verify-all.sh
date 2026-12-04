@@ -16,8 +16,8 @@ step() { printf '\n===== %s\n' "$1"; }
 step "1/5 内核零改动 + 契约基线"
 sh scripts/check-core.sh
 
-step "2/5 Rust 单测（core-rpc 12 个 + mock-llm）"
-cargo test -q -p rpiforge-core-rpc 2>&1 | grep 'test result' | head -2
+step "2/5 Rust 单测（core-rpc 协议 + session-store 转录重建 + mock-llm）"
+cargo test -q -p rpiforge-core-rpc -p rpiforge-session-store 2>&1 | grep 'test result'
 cargo build -q -p rpiforge-mock-llm
 
 step "3/5 壳后端编译"

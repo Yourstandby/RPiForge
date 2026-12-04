@@ -2504,10 +2504,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpiforge-session-store"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rpiforge-shell"
 version = "0.1.0"
 dependencies = [
  "rpiforge-core-rpc",
+ "rpiforge-session-store",
  "serde",
  "serde_json",
  "tauri",

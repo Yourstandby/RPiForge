@@ -1,21 +1,27 @@
 //! RPiForge 桌面壳的后端。
 //!
-//! 职责边界：壳管会话注册表、事件转发、UI 命令；agent 逻辑一行都不在这里 ——
+//! 职责边界：壳管会话注册表、会话日志、事件转发、UI 命令；agent 逻辑一行都不在这里 ——
 //! 它在 `core/pi-rust` 里，作为一个子进程跑，壳只跟它交换 JSONL 帧。
-//! 理由见 `docs/decisions/0002-tauri-shell.md`。
+//! 理由见 `docs/decisions/0002-tauri-shell.md` 与 `0003-no-compromise-gates.md`。
 
 mod commands;
 mod state;
 
+use std::sync::Arc;
+
+use rpiforge_session_store::SessionStore;
 use tauri::Manager;
 
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             // 会话落盘目录由壳自己给：内核缺省会写进用户的被操作项目，那是污染。
-            let dir = app.path().app_data_dir()?.join("sessions");
-            std::fs::create_dir_all(&dir)?;
-            app.manage(state::AppState::default());
+            let sessions = app.path().app_data_dir()?.join("sessions");
+            std::fs::create_dir_all(&sessions)?;
+            // 壳自己的事件日志放在另一个根：内核的 v4 会话文件归内核，壳不抢。
+            let journal_root = app.path().app_data_dir()?.join("journal");
+            let store = Arc::new(SessionStore::new(journal_root)?);
+            app.manage(state::AppState::new(store));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -28,6 +34,8 @@ pub fn run() {
             commands::get_state,
             commands::set_model,
             commands::rpc_call,
+            commands::list_history,
+            commands::load_transcript,
         ])
         .run(tauri::generate_context!())
         .expect("启动 RPiForge 壳失败");

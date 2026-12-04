@@ -7,11 +7,25 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rpiforge_core_rpc::{LaunchOptions, RpcSession};
+use rpiforge_session_store::{SessionJournal, SessionMeta, Source, Transcript};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{AppState, LiveSession};
+
+/// 会话日志的写入串行化：一条会话一个 `Arc<Mutex<SessionJournal>>`。
+type JournalHandle = Arc<std::sync::Mutex<SessionJournal>>;
+
+fn append_to(journal: &Option<JournalHandle>, source: Source, payload: Value) {
+    if let Some(journal) = journal {
+        let mut guard = journal.lock().expect("日志锁中毒");
+        if let Err(error) = guard.append(source, payload) {
+            // 日志写失败不该打死会话：界面照样走，落盘能力降级。
+            eprintln!("warning: 写会话日志失败：{error}");
+        }
+    }
+}
 
 /// 壳发事件给前端的通道名。载荷是 `{ sessionId, event }`。
 const EVENT_CHANNEL: &str = "rpi:event";
@@ -54,6 +68,13 @@ fn default_session_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .join("sessions");
     std::fs::create_dir_all(&dir).map_err(|error| format!("建会话目录失败：{error}"))?;
     Ok(dir)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn new_session_id() -> String {
@@ -115,6 +136,27 @@ pub async fn start_session(
         supported_events: handshake.supported_events.clone(),
     };
 
+    // 会话日志：先落 meta 再落事件，冷启动时列表页与转录都只依赖这两个文件。
+    let store = state.store();
+    let meta = SessionMeta {
+        session_id: id.clone(),
+        cwd: cwd.clone(),
+        session_dir: session_dir.display().to_string(),
+        kernel_session_file: None,
+        pi_baseline: info.pi_baseline.clone(),
+        created_at: now_ms(),
+        last_seq: 0,
+    };
+    store
+        .write_meta(&meta)
+        .map_err(|error| format!("写会话元数据失败：{error}"))?;
+    let journal: JournalHandle = Arc::new(std::sync::Mutex::new(
+        store
+            .open_journal(&id)
+            .map_err(|error| format!("开会话日志失败：{error}"))?,
+    ));
+    state.attach_journal(id.clone(), Arc::clone(&journal));
+
     state.insert(
         id.clone(),
         LiveSession {
@@ -128,10 +170,13 @@ pub async fn start_session(
     let mut events = rpc.subscribe();
     let app_handle = app.clone();
     let forward_id = id.clone();
+    let forward_journal = Arc::clone(&journal);
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
+                    // 先落盘再推前端：界面看到的东西一定能从磁盘重建。
+                    append_to(&Some(Arc::clone(&forward_journal)), Source::Kernel, event.clone());
                     let _ = app_handle.emit(
                         EVENT_CHANNEL,
                         json!({ "sessionId": forward_id, "event": event }),
@@ -179,8 +224,30 @@ pub fn list_sessions(state: State<'_, AppState>) -> Vec<SessionSummary> {
 
 #[tauri::command]
 pub fn close_session(state: State<'_, AppState>, session_id: String) -> bool {
+    // 会话关掉前把最后序号写进 meta：列表页不用为了显示进度去读整个 events.jsonl。
+    if let Some(journal) = state.journal(&session_id) {
+        let last_seq = journal.lock().expect("日志锁中毒").last_seq();
+        let _ = state.store().touch_last_seq(&session_id, last_seq);
+    }
     // 句柄从表里摘掉后，最后一个 Arc 放下时子进程随之被 kill_on_drop 收走。
     state.remove(&session_id)
+}
+
+#[tauri::command]
+pub fn list_history(state: State<'_, AppState>) -> Result<Vec<SessionMeta>, String> {
+    state
+        .store()
+        .list()
+        .map_err(|error| format!("读会话列表失败：{error}"))
+}
+
+/// 从磁盘重建转录。**不碰内核**：内核没起、甚至二进制不在，历史照样能看。
+#[tauri::command]
+pub fn load_transcript(state: State<'_, AppState>, session_id: String) -> Result<Transcript, String> {
+    state
+        .store()
+        .transcript(&session_id)
+        .map_err(|error| format!("重建转录失败：{error}"))
 }
 
 #[tauri::command]
@@ -191,6 +258,12 @@ pub async fn send_prompt(
 ) -> Result<Value, String> {
     let rpc = rpc_of(&state, &session_id)?;
     require(&rpc, "prompt")?;
+    // 内核不回显用户消息（实测），所以用户轮只能由壳记进日志，否则历史里没有提问。
+    append_to(
+        &state.journal(&session_id),
+        Source::Shell,
+        json!({ "type": "prompt", "text": text }),
+    );
     // 上游 PromptPayload 认 message / content / prompt 三个字符串键，用 message。
     rpc.call(json!({ "type": "prompt", "message": text }))
         .await

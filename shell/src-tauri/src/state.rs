@@ -1,11 +1,12 @@
-//! 壳的会话注册表。一条会话 = 一个内核子进程 + 它落在哪个目录。
+//! 壳的会话注册表 + 会话日志。
 //!
-//! 只用 `std::sync::Mutex`：临界区永远是「取一个 Arc / 插一条」，不跨 await。
+//! 只用 `std::sync::Mutex`：临界区永远是「取一个 Arc / 插一条 / 追加一行」，不跨 await。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use rpiforge_core_rpc::RpcSession;
+use rpiforge_session_store::{SessionJournal, SessionStore};
 
 pub struct LiveSession {
     pub rpc: Arc<RpcSession>,
@@ -13,12 +14,25 @@ pub struct LiveSession {
     pub session_dir: String,
 }
 
-#[derive(Default)]
 pub struct AppState {
     sessions: Mutex<HashMap<String, LiveSession>>,
+    journals: Mutex<HashMap<String, Arc<Mutex<SessionJournal>>>>,
+    store: Arc<SessionStore>,
 }
 
 impl AppState {
+    pub fn new(store: Arc<SessionStore>) -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            journals: Mutex::new(HashMap::new()),
+            store,
+        }
+    }
+
+    pub fn store(&self) -> &Arc<SessionStore> {
+        &self.store
+    }
+
     pub fn insert(&self, id: String, session: LiveSession) {
         self.sessions
             .lock()
@@ -48,11 +62,30 @@ impl AppState {
     }
 
     pub fn remove(&self, id: &str) -> bool {
-        self.sessions
+        let removed = self
+            .sessions
             .lock()
             .expect("会话表锁中毒")
             .remove(id)
-            .is_some()
+            .is_some();
+        // 日志句柄一起放掉：会话关了就不该再有人往里写。
+        self.journals.lock().expect("日志表锁中毒").remove(id);
+        removed
+    }
+
+    pub fn attach_journal(&self, id: String, journal: Arc<Mutex<SessionJournal>>) {
+        self.journals
+            .lock()
+            .expect("日志表锁中毒")
+            .insert(id, journal);
+    }
+
+    pub fn journal(&self, id: &str) -> Option<Arc<Mutex<SessionJournal>>> {
+        self.journals
+            .lock()
+            .expect("日志表锁中毒")
+            .get(id)
+            .map(Arc::clone)
     }
 
     /// 只读快照：cwd 与落盘目录，给前端列表用。
