@@ -112,7 +112,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
+pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets, snap: &crate::state::Snapshot) {
     let p = t.palette;
     {
             let painter = ui.painter().clone();
@@ -230,8 +230,8 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
             empty_canvas(&painter, canvas, t.mode);
 
             // 空态与 Composer 各自成模块（路径独立，后续可并行改）
-            crate::transcript::draw_empty(&painter, t, assets, canvas);
-            crate::composer::draw(&painter, t);
+            crate::transcript::draw(&painter, t, assets, canvas, snap);
+            crate::composer::draw(&painter, t, snap);
 
 
             // ---- 右：面板 475×844 @x845 ----
