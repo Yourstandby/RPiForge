@@ -87,6 +87,73 @@ pub fn save_title(session_dir: &Path, id: &str, title: &str) -> std::io::Result<
     std::fs::write(titles_path(session_dir), text)
 }
 
+/// 会话分组：项目（按会话文件所在目录）/ 空会话 / 测试会话。
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub title: String,
+    pub rows: Vec<SessionRow>,
+    /// 默认折叠（空会话与测试会话）
+    pub collapsed_by_default: bool,
+}
+
+/// 测试会话的判据：脚本用的 session-id 前缀。它们不该混进真实列表首屏。
+pub fn is_test_session(id: &str) -> bool {
+    let lower = id.to_lowercase();
+    ["smoke", "controls", "roundtrip", "selftest"].iter().any(|needle| lower.contains(needle))
+}
+
+/// 按「项目 → 空会话 → 测试会话」分组。项目名取会话文件所在目录名的尾段。
+pub fn group(rows: Vec<SessionRow>) -> Vec<Group> {
+    let mut projects: Vec<Group> = Vec::new();
+    let mut empty: Vec<SessionRow> = Vec::new();
+    let mut tests: Vec<SessionRow> = Vec::new();
+    for row in rows {
+        if is_test_session(&row.id) {
+            tests.push(row);
+            continue;
+        }
+        if row.turns == 0 {
+            empty.push(row);
+            continue;
+        }
+        let slug = row
+            .file
+            .parent()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "会话".to_string());
+        // cwd slug 形如 D--Pi-RPiForge：取最后两段当项目名更可读
+        let parts: Vec<&str> = slug.split('-').filter(|part| !part.is_empty()).collect();
+        let title = parts
+            .iter()
+            .rev()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("-");
+        match projects.iter_mut().find(|group| group.title == title) {
+            Some(group) => group.rows.push(row),
+            None => projects.push(Group { title, rows: vec![row], collapsed_by_default: false }),
+        }
+    }
+    projects.sort_by(|a, b| {
+        let left = a.rows.first().map(|row| row.modified).unwrap_or(SystemTime::UNIX_EPOCH);
+        let right = b.rows.first().map(|row| row.modified).unwrap_or(SystemTime::UNIX_EPOCH);
+        right.cmp(&left)
+    });
+    let mut out = projects;
+    if !empty.is_empty() {
+        out.push(Group { title: format!("空会话（{}）", empty.len()), rows: empty, collapsed_by_default: true });
+    }
+    if !tests.is_empty() {
+        out.push(Group { title: format!("测试会话（{}）", tests.len()), rows: tests, collapsed_by_default: true });
+    }
+    out
+}
+
 fn is_session_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     name.ends_with(".jsonl") && !name.ends_with(".progress.jsonl")
@@ -204,6 +271,32 @@ pub fn history(file: &Path) -> Vec<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 分组把空会话与测试会话折到最后() {
+        let make = |id: &str, turns: usize| SessionRow {
+            id: id.to_string(),
+            file: PathBuf::from(format!("sessions/D--Pi-RPiForge/{id}.jsonl")),
+            title: id.to_string(),
+            turns,
+            modified: SystemTime::now(),
+        };
+        let groups = group(vec![
+            make("real-1", 3),
+            make("smoke-20260101", 4),
+            make("empty-1", 0),
+            make("controls-20260101", 5),
+            make("real-2", 2),
+        ]);
+        let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(groups.len(), 3, "项目 / 空会话 / 测试会话：{titles:?}");
+        assert!(groups[0].title.contains("RPiForge"), "项目名取 cwd slug 尾段：{}", groups[0].title);
+        assert_eq!(groups[0].rows.len(), 2, "两个真实会话归到同一个项目组");
+        assert!(groups[1].title.starts_with("空会话"));
+        assert!(groups[1].collapsed_by_default && groups[2].collapsed_by_default);
+        assert!(groups[2].title.starts_with("测试会话"));
+        assert_eq!(groups[2].rows.len(), 2);
+    }
 
     #[test]
     fn 标题覆盖能写入读回并撤销() {

@@ -341,6 +341,9 @@ pub fn shorten_path(path: &str) -> String {
     format!("…/{}", parts[parts.len() - 2..].join("/"))
 }
 
+/// 视口右边界（toast 靠右摆用；与 shell::VIEWPORT 一致）
+const VIEWPORT_RIGHT: f32 = 1320.0;
+
 /// 审批卡片的位置：画布顶部一条，不压住转录首行也不用挤进输入卡
 pub const APPROVAL_RECT: Rect = Rect { min: pos2(292.0, 96.0), max: pos2(813.0, 140.0) };
 
@@ -442,6 +445,9 @@ pub fn apply(
     let p = t.palette;
     let ctx = ui.ctx().clone();
     let mut open = ctx.data(|d| d.get_temp::<Open>(open_id())).unwrap_or(Open::None);
+    // 这一帧刚打开菜单：下面「点外面就关」必须让一步，否则同一次点击既开又关，
+    // 表现就是「点了没反应」（--selftest 抓到的原文：menu=None）
+    let mut just_opened = false;
 
     // ---- 分段控件：单 Agent / 协作（标签级状态）----
     for (index, want_collab, rect) in [(0usize, false, SEG_SINGLE), (1usize, true, SEG_COLLAB)] {
@@ -460,13 +466,40 @@ pub fn apply(
         .clicked()
     {
         open = if open == Open::Thinking { Open::None } else { Open::Thinking };
+        just_opened = open != Open::None;
     }
+    // 工具条按钮的悬停反馈：这些按钮在 Web 里是 hover:bg 的，原生之前完全没画，
+    // 点了之后画面只有一小行状态行文字，观感就是「点了没反应」。
+    for rect in [SHIELD_BTN, PLAN_BTN, THINKING_BTN, COMPACT_BTN, SOUND_BTN] {
+        let resp = ui.interact(rect, egui::Id::new(("rpiforge-hover", rect.left() as i32)), egui::Sense::hover());
+        if resp.hovered() {
+            painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
+        }
+    }
+    // 一次性提示做成右侧 toast：状态行那 12px 小字看不见，反馈等于没有
+    if let Some((notice, at)) = &snap.control.notice {
+        if at.elapsed() < std::time::Duration::from_secs(4) {
+            let toast = Rect::from_min_size(pos2(VIEWPORT_RIGHT - 268.0, 72.0), vec2(256.0, 30.0));
+            crate::shell::soft_shadow(&painter, toast, 10.0, 4.0, 10.0, 2);
+            painter.rect_filled(toast, theme::corner(10.0), theme::color(p.bg_elevated));
+            painter.rect_stroke(
+                toast,
+                theme::corner(10.0),
+                egui::Stroke::new(1.0, theme::color(p.border)),
+                egui::StrokeKind::Inside,
+            );
+            let label: String = notice.chars().take(30).collect();
+            text(&painter, toast.left() + 12.0, toast.top() + 8.0, 12.0, theme::color(p.ink), &label);
+        }
+    }
+
     // ---- 工具条：权限档位（盾牌按钮，切文件 IO 能力声明）----
     if ui
         .interact(SHIELD_BTN, egui::Id::new("rpiforge-shield-btn"), egui::Sense::click())
         .clicked()
     {
         open = if open == Open::Io { Open::None } else { Open::Io };
+        just_opened = open != Open::None;
     }
 
     // ---- 工具条：计划模式（切真实工具集）、压缩上下文（compact）----
@@ -518,6 +551,7 @@ pub fn apply(
             .clicked()
     {
         open = if open == Open::Model { Open::None } else { Open::Model };
+        just_opened = open != Open::None;
     }
 
     // ---- 审批卡片（询问档）：内核在等应答，不点就一直挂着 ----
@@ -639,7 +673,7 @@ pub fn apply(
     if let Some(key) = picked {
         dispatch(open, &key, snap, shared, handle);
         open = Open::None;
-    } else if outside {
+    } else if outside && !just_opened {
         open = Open::None;
     }
     ctx.data_mut(|d| d.insert_temp(open_id(), open));

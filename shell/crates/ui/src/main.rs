@@ -22,6 +22,7 @@ mod rail;
 mod runtime;
 mod sessions;
 mod shell;
+mod selftest;
 mod shot;
 mod state;
 mod svg;
@@ -57,6 +58,8 @@ struct Args {
     replay: Option<PathBuf>,
     /// 打印本次会话的命令日志统计（排障用，不开窗口）
     journal: bool,
+    /// 交互自检：用合成指针事件点一遍界面，打印每处结局（不开窗口）
+    selftest: bool,
 }
 
 fn parse_args() -> Args {
@@ -75,6 +78,7 @@ fn parse_args() -> Args {
         list_sessions: false,
         replay: None,
         journal: false,
+        selftest: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -127,6 +131,10 @@ fn parse_args() -> Args {
             }
             "--journal" => {
                 args.journal = true;
+                i += 1;
+            }
+            "--selftest" => {
+                args.selftest = true;
                 i += 1;
             }
             "--baseline-render" => {
@@ -363,12 +371,25 @@ impl eframe::App for App {
         // 搜索过滤：标题/轮数匹配即可（Web 侧按项目名+会话名匹配）
         let needle = self.filter.trim().to_lowercase();
         let _ = &needle;
-        let visible_sessions: Vec<sessions::SessionRow> = self
+        let mut visible_sessions: Vec<sessions::SessionRow> = self
             .sessions
             .iter()
             .filter(|row| sessions::matches(&self.filter, row))
             .cloned()
             .collect();
+        // 默认只列「真实会话」：空会话与测试会话（smoke/controls/roundtrip）收起来。
+        // 搜索时不过滤（想找历史空会话仍然搜得到）；一个真实会话都没有时也不过滤，
+        // 免得新用户看到空列表以为坏了。分组/折叠的完整 UI 见 sessions::group。
+        if self.filter.trim().is_empty() {
+            let real: Vec<sessions::SessionRow> = visible_sessions
+                .iter()
+                .filter(|row| !sessions::is_test_session(&row.id) && row.turns > 0)
+                .cloned()
+                .collect();
+            if !real.is_empty() {
+                visible_sessions = real;
+            }
+        }
 
         let draw_start = Instant::now();
         let outcome = shell::draw(
@@ -506,6 +527,13 @@ fn main() -> eframe::Result {
         for message in messages.iter().take(10) {
             let head: String = message.text.chars().take(60).collect();
             println!("  [{}] {head}", message.role.label());
+        }
+        return Ok(());
+    }
+    if args.selftest {
+        if let Err(error) = selftest::run() {
+            eprintln!("selftest 失败：{error}");
+            std::process::exit(1);
         }
         return Ok(());
     }

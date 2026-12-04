@@ -1,0 +1,169 @@
+//! 交互自检：不开窗口、不连内核，用合成指针事件把界面点一遍，打印每处的结局。
+//!
+//! 为什么需要它：「点了没反馈」这种反馈最难查——窗口里点一下，可能是命中区没覆盖、
+//! 可能是 id 冲突、可能是命令发出去了但状态没回填。这里把点按拆成 press/release 两帧，
+//! 直接看 shell::draw 返回的 outcome 有没有变，一眼定位是「没点到」还是「点了没生效」。
+//!
+//! 用法：rpiforge-ui --selftest
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use eframe::egui::{self, pos2, vec2, Rect};
+
+use crate::state;
+use crate::theme::Theme;
+
+pub fn run() -> Result<(), String> {
+    // 无窗口模式**不装字体、不加载 logo**：这两样都会产生 GPU 纹理增量，
+    // 没有渲染后端接的话 epaint 会在 drop 时 panic。命中测试只依赖几何，不需要它们。
+    let ctx = egui::Context::default();
+    let assets = crate::assets::Assets { logo: None };
+    let theme = Theme::new(rpiforge_theme::Mode::Light);
+
+    let shared = state::UiState::shared(PathBuf::from(".pi/native-session"));
+    {
+        if let Ok(mut guard) = shared.lock() {
+            guard.engine = state::Engine::Ready { model: "selftest-model".into() };
+            guard.messages = Arc::new(vec![state::Message {
+                role: state::Role::Assistant,
+                text: "SELFTEXT\n```rust\nfn main() { println!(\"hi\"); }\n```".to_string(),
+            }]);
+            guard.revision += 1;
+        }
+    }
+    let snap = shared.lock().map(|g| g.snapshot()).map_err(|_| "状态锁坏了".to_string())?;
+
+    let sessions = vec![crate::sessions::SessionRow {
+        id: "selftest-session".to_string(),
+        file: PathBuf::from("selftest.jsonl"),
+        title: "自检会话".to_string(),
+        turns: 3,
+        modified: SystemTime::now(),
+    }];
+    let mut filter = String::new();
+    let mut view = crate::transcript::View::default();
+
+    let targets: Vec<(&str, egui::Pos2)> = vec![
+        ("侧栏：新建会话", pos2(100.0, 64.0)),
+        ("侧栏：会话行", pos2(100.0, 180.0)),
+        ("状态行：模型文本", pos2(400.0, 462.0)),
+        ("工具条：权限档", pos2(300.0, 592.0)),
+        ("工具条：计划模式", pos2(347.0, 592.0)),
+        ("工具条：思考强度", pos2(380.0, 592.0)),
+        ("工具条：压缩上下文", pos2(425.0, 592.0)),
+        ("工具条：提示音", pos2(485.0, 592.0)),
+        ("发送键（空草稿）", pos2(785.0, 543.0)),
+        ("右栏：第 2 项", pos2(865.0, 131.0)),
+        ("标签栏：协作", pos2(786.0, 55.0)),
+        ("标题栏：关闭", pos2(1270.0, 18.0)),
+    ];
+
+    let mut missed: Vec<&str> = Vec::new();
+    for (name, pos) in targets {
+        let mut last: Option<crate::shell::ShellOutcome> = None;
+        let mut closed = false;
+        // 连点两轮：第一次可能只是「拿到焦点/建立 hover」，第二轮才是真正的点击
+        for phase in 0..3u8 {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1320.0, 880.0)));
+            raw.events = match phase {
+                0 => vec![egui::Event::PointerMoved(pos)],
+                1 => vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+                _ => vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            };
+            let mut outcome = None;
+            let mut local_draft = String::new();
+            let mut local_filter = String::new();
+
+            // run_ui 给的是一个铺满视口的 Ui，直接往里画（不需要 CentralPanel）
+            let mut output = ctx.run_ui(raw, |ui| {
+                outcome = Some(crate::shell::draw(
+                    ui,
+                    &theme,
+                    &assets,
+                    &snap,
+                    &mut local_draft,
+                    &mut view,
+                    crate::transcript::ScrollInput::default(),
+                    crate::transcript::RenderOptions::default(),
+                    &sessions,
+                    None,
+                    &mut local_filter,
+                    1,
+                ));
+                crate::controls::apply(ui, &theme, &snap, Some(&shared), None);
+            });
+            // 无窗口模式：纹理增量没有上传目标，显式清掉（否则 epaint 会在 drop 时 panic）
+            output.textures_delta.clear();
+            if let Some(o) = outcome {
+                // press 帧的结果记为上一轮，release 帧覆盖
+                if phase == 2 {
+                    last = Some(o);
+                }
+            }
+
+            if ctx.input(|i| i.viewport().close_requested()) {
+                closed = true;
+            }
+        }
+        let Some(o) = last else {
+            println!("??  {name}: 没有拿到 outcome");
+            continue;
+        };
+        // 工具条那几颗按钮的效果是「弹菜单 / 改状态」，不是 ShellOutcome，也要算反应
+        let menu = ctx
+            .data(|d| d.get_temp::<crate::controls::Open>(egui::Id::new("rpiforge-controls-open")))
+            .unwrap_or(crate::controls::Open::None);
+        let collab = shared.lock().map(|g| g.control.collab).unwrap_or(false);
+        let sound = shared.lock().map(|g| g.control.sound).unwrap_or(false);
+        let pending = shared.lock().map(|g| g.control.pending.is_some()).unwrap_or(false);
+        let touched = !matches!(menu, crate::controls::Open::None)
+            || collab
+            || sound
+            || pending
+            || o.new_session
+            || o.switch.is_some()
+            || o.send.is_some()
+            || o.rail.is_some()
+            || o.delete.is_some()
+            || o.rename.is_some()
+            || o.abort
+            || closed;
+        if !touched {
+            missed.push(name);
+        }
+        println!(
+            "{}  {name}: new_session={} switch={:?} send={:?} rail={:?} abort={} close={} collab={} menu={:?}",
+            if touched { "命中" } else { "无反应" },
+            o.new_session,
+            o.switch,
+            o.send,
+            o.rail,
+            o.abort,
+            closed,
+            collab,
+            menu
+        );
+    }
+
+    println!();
+    if missed.is_empty() {
+        println!("自检通过：所有点击都有反应");
+        Ok(())
+    } else {
+        println!("没反应的点击 {} 处：{}", missed.len(), missed.join("、"));
+        Err(format!("{} 处点击没有反应", missed.len()))
+    }
+}
