@@ -78,6 +78,8 @@ function turnLabel(turn: Turn): string {
 
 export default function App() {
   const [cwd, setCwd] = useState("");
+  const [provider, setProvider] = useState("");
+  const [model, setModel] = useState("");
   const [status, setStatus] = useState<string>("未起内核");
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [log, setLog] = useState<string[]>([]);
@@ -135,6 +137,8 @@ export default function App() {
       const info = await invoke<SessionInfo>("start_session", {
         cwd: cwd.trim() === "" ? null : cwd.trim(),
         sessionId: null,
+        provider: provider.trim() === "" ? null : provider.trim(),
+        model: model.trim() === "" ? null : model.trim(),
       });
       setSession(info);
       setViewing(null);
@@ -247,7 +251,19 @@ export default function App() {
           <input
             value={cwd}
             onChange={(event) => setCwd(event.target.value)}
-            placeholder="内核工作目录（留空 = 内核默认 cwd）"
+            placeholder="工作目录（留空 = 内核默认）"
+          />
+          <input
+            className="narrow"
+            value={provider}
+            onChange={(event) => setProvider(event.target.value)}
+            placeholder="provider"
+          />
+          <input
+            className="narrow"
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+            placeholder="model"
           />
           <button onClick={start} disabled={busy || session !== null}>
             起会话

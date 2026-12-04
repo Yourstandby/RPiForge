@@ -116,10 +116,19 @@ pub async fn start_session(
     state: State<'_, AppState>,
     cwd: String,
     session_id: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
 ) -> Result<SessionInfo, String> {
     let session_dir = default_session_dir(&app)?;
     let id = session_id.unwrap_or_else(new_session_id);
-    let options = LaunchOptions::new(&session_dir, &cwd).with_session_id(&id);
+    let mut options = LaunchOptions::new(&session_dir, &cwd).with_session_id(&id);
+    // 显式选模型：不选就让内核按它自己的默认值走（凭据也从内核的配置来）。
+    if let Some(provider) = provider.filter(|value| !value.trim().is_empty()) {
+        options = options.with_extra_args(["--provider".to_string(), provider]);
+    }
+    if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
+        options = options.with_extra_args(["--model".to_string(), model]);
+    }
 
     let rpc = RpcSession::spawn(&core_binary(), &options)
         .await

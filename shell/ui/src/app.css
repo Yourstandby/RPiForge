@@ -173,6 +173,10 @@ footer .bar {
   flex: 1;
 }
 
+.bar input.narrow {
+  flex: 0 0 110px;
+}
+
 .bar input,
 footer textarea {
   flex: 1;

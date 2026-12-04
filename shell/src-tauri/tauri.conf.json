@@ -5,9 +5,7 @@
   "identifier": "cn.yourstandby.rpiforge",
   "build": {
     "frontendDist": "../ui/dist",
-    "devUrl": "http://localhost:5273",
-    "beforeDevCommand": "npm --prefix ../ui run dev",
-    "beforeBuildCommand": "npm --prefix ../ui run build"
+    "devUrl": "http://127.0.0.1:5273"
   },
   "app": {
     "windows": [
