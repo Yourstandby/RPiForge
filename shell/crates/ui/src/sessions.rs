@@ -1,0 +1,206 @@
+//! 会话发现与历史加载。
+//!
+//! 数据源是**内核自己的会话文件**：`<session_dir>/<cwd-slug>/<时间戳>_<uuid>.jsonl`，
+//! 一行一个事件帧（和 runtime.rs 收到的同一种帧）。壳不解析内核的私有字段，
+//! 只认 message_end 的 message.content 内容块——和实时渲染走同一条解析路径（runtime::extract_message）。
+//!
+//! 为什么不走 rpiforge-session-store：那是**壳自己**的日志（source=shell 的 prompt 记录），
+//! 需要壳主动写。原生外壳目前只被动收事件，没写壳日志；直接读内核会话文件更短、也不用改内核。
+//! 等原生侧开始写壳日志（离线可重建）时，再切到 store 的 fold。
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::runtime::extract_message;
+use crate::state::{Message, Role};
+
+#[derive(Clone, Debug)]
+pub struct SessionRow {
+    pub id: String,
+    pub file: PathBuf,
+    pub title: String,
+    pub turns: usize,
+    pub modified: SystemTime,
+}
+
+impl SessionRow {
+    /// 列表第二行：轮数 + 时间
+    pub fn subtitle(&self) -> String {
+        let when = self
+            .modified
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // 不引 chrono：只做相对时间，够用且不增加依赖
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let ago = now.saturating_sub(when);
+        let human = if ago < 60 {
+            "刚刚".to_string()
+        } else if ago < 3600 {
+            format!("{} 分钟前", ago / 60)
+        } else if ago < 86400 {
+            format!("{} 小时前", ago / 3600)
+        } else {
+            format!("{} 天前", ago / 86400)
+        };
+        format!("{} 条 · {}", self.turns, human)
+    }
+}
+
+fn is_session_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    name.ends_with(".jsonl") && !name.ends_with(".progress.jsonl")
+}
+
+/// 扫一层子目录找会话文件。按修改时间倒序（最近的会话在最上面）。
+pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
+    let mut out = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(session_dir) else {
+        return out;
+    };
+    for entry in dirs.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if !is_session_file(&path) {
+                continue;
+            }
+            let modified = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let (turns, title) = scan(&path);
+            let id = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session")
+                .to_string();
+            out.push(SessionRow {
+                id,
+                file: path,
+                title: if title.is_empty() { "（空会话）".to_string() } else { title },
+                turns,
+                modified,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out
+}
+
+/// 扫一遍文件：轮数 + 标题（第一条助手文本，因为内核不记录用户消息）。
+fn scan(path: &Path) -> (usize, String) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (0, String::new());
+    };
+    let mut turns = 0;
+    let mut title = String::new();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some((role, body)) = extract_message(&value) {
+            turns += 1;
+            // 标题只取「真正的助手文字」：纯工具调用行（[调用 read]）不适合当标题
+            if title.is_empty()
+                && role == Role::Assistant
+                && !body.trim_start().starts_with("[调用")
+            {
+                title = truncate(body.trim(), 42);
+            }
+        }
+    }
+    (turns, title)
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in text.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        if ch == '\n' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// 读一个会话文件的全部消息（按帧顺序），用于切换会话时回填转录。
+pub fn history(file: &Path) -> Vec<Message> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if let Some((role, body)) = extract_message(&value) {
+            out.push(Message { role, text: body });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rpiforge-sessions-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn 能从内核会话文件里读出轮数与标题() {
+        let dir = temp_dir("scan");
+        let sub = dir.join("--D--x--");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("s1.jsonl");
+        let frames = [
+            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"第一句助手回复"}]}}"#,
+            r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"第二句"}]}}"#,
+            r#"{"type":"turn_end"}"#,
+        ];
+        std::fs::write(&file, frames.join("\n")).unwrap();
+        // .progress.jsonl 必须被忽略
+        std::fs::write(sub.join("s1.jsonl.progress.jsonl"), "").unwrap();
+        let rows = discover(&dir);
+        assert_eq!(rows.len(), 1, "只认主会话文件");
+        assert_eq!(rows[0].turns, 2);
+        assert_eq!(rows[0].title, "第一句助手回复");
+        let history = history(&rows[0].file);
+        assert_eq!(history.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 标题会截断且去掉换行() {
+        let long = "a".repeat(60);
+        let title = truncate(&format!("{long}\n第二行"), 42);
+        assert!(title.chars().count() <= 43);
+        assert!(!title.contains('\n'));
+    }
+
+    #[test]
+    fn 空目录得到空列表() {
+        let dir = temp_dir("empty");
+        assert!(discover(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

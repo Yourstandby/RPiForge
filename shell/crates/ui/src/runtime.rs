@@ -25,6 +25,8 @@ pub struct RuntimeConfig {
     pub cwd: PathBuf,
     /// 可选：启动后切到指定模型（和 Web 侧同一个命令）
     pub model: Option<String>,
+    /// 可选：从某个内核会话文件接着往下聊（切换会话时用）
+    pub resume: Option<PathBuf>,
 }
 
 /// 界面 → 内核 的单向命令通道（目前只有 prompt）。
@@ -63,7 +65,10 @@ fn set_failed(state: &Shared, reason: String) {
 }
 
 async fn drive(config: RuntimeConfig, state: Shared, mut prompt_rx: UnboundedReceiver<String>) {
-    let options = LaunchOptions::new(&config.session_dir, &config.cwd);
+    let mut options = LaunchOptions::new(&config.session_dir, &config.cwd);
+    if let Some(resume) = &config.resume {
+        options = options.with_resume(resume.clone());
+    }
     let session = match RpcSession::spawn(&config.kernel, &options).await {
         Ok(session) => session,
         Err(error) => {
@@ -165,7 +170,7 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
 ///   {"type":"message_end","message":{"role":"assistant","content":[
 ///       {"type":"text","text":"smoke-done"},
 ///       {"type":"toolCall","name":"read","arguments":{...}}]}}
-fn extract_message(value: &Value) -> Option<(Role, String)> {
+pub(crate) fn extract_message(value: &Value) -> Option<(Role, String)> {
     let message = value.get("message")?;
     let role = match message.get("role").and_then(|r| r.as_str()).unwrap_or_default() {
         "user" => Role::User,

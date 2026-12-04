@@ -14,6 +14,7 @@ mod fonts;
 mod icons;
 mod rail;
 mod runtime;
+mod sessions;
 mod shell;
 mod shot;
 mod state;
@@ -44,6 +45,8 @@ struct Args {
     bench: usize,
     /// 关掉排版缓存与可视裁剪：对照基线
     baseline_render: bool,
+    /// 只打印扫描到的会话（排障用，不开窗口）
+    list_sessions: bool,
 }
 
 fn parse_args() -> Args {
@@ -59,6 +62,7 @@ fn parse_args() -> Args {
         stress: 0,
         bench: 0,
         baseline_render: false,
+        list_sessions: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -100,6 +104,10 @@ fn parse_args() -> Args {
             "--bench" => {
                 args.bench = value.and_then(|v| v.parse().ok()).unwrap_or(120);
                 i += 2;
+            }
+            "--list-sessions" => {
+                args.list_sessions = true;
+                i += 1;
             }
             "--baseline-render" => {
                 args.baseline_render = true;
@@ -144,6 +152,14 @@ struct App {
     live: bool,
     /// Composer 的草稿（只在绘制线程里，不进共享状态）
     draft: String,
+    /// 会话列表（只在 live 模式下扫描磁盘；shot 模式必须保持空，否则金图基线会漂）
+    sessions: Vec<sessions::SessionRow>,
+    active: Option<String>,
+    /// 切换会话时要用它重启内核
+    kernel: Option<PathBuf>,
+    cwd: PathBuf,
+    model: Option<String>,
+    session_dir: PathBuf,
     view: transcript::View,
     render: transcript::RenderOptions,
     samples: Vec<f32>,
@@ -151,6 +167,53 @@ struct App {
 }
 
 impl App {
+    fn refresh_sessions(&mut self) {
+        if !self.live {
+            return;
+        }
+        let rows = sessions::discover(&self.session_dir);
+        if let Some(active) = &self.active {
+            if !rows.iter().any(|row| &row.id == active) {
+                self.active = None;
+            }
+        }
+        self.sessions = rows;
+    }
+
+    /// 切到某个历史会话：回填转录 + 带 resume 重启内核。
+    fn switch_to(&mut self, id: String) {
+        let Some(row) = self.sessions.iter().find(|row| row.id == id).cloned() else {
+            return;
+        };
+        let history = sessions::history(&row.file);
+        if let Some(shared) = &self.shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.messages = std::sync::Arc::new(history);
+                guard.streaming = std::sync::Arc::from("");
+                guard.revision += 1;
+                guard.prompt_error = None;
+                guard.events = 0;
+            }
+        }
+        // 丢掉旧句柄：发送端析构后内核线程的 select 收到 None 会退出，子进程随之收尾
+        self.handle = None;
+        if let (Some(kernel), Some(shared)) = (&self.kernel, &self.shared) {
+            self.handle = Some(runtime::start(
+                runtime::RuntimeConfig {
+                    kernel: kernel.clone(),
+                    session_dir: self.session_dir.clone(),
+                    cwd: self.cwd.clone(),
+                    model: self.model.clone(),
+                    resume: Some(row.file.clone()),
+                },
+                shared.clone(),
+            ));
+        }
+        self.active = Some(id);
+        // 换会话要重建排版缓存并贴底
+        self.view = transcript::View::default();
+    }
+
     fn report_bench(&self) {
         if self.samples.is_empty() {
             println!("bench: 没有采样");
@@ -198,6 +261,11 @@ impl eframe::App for App {
         }
         ctx.set_pixels_per_point(2.0);
 
+        // 会话列表：只在 live 模式下扫盘（shot 模式必须保持空，否则金图基线会漂）
+        if self.live && (self.frames == 0 || self.frames % 120 == 0) {
+            self.refresh_sessions();
+        }
+
         // 事件线程写、这里读：每帧拷一份快照，绘制不持锁
         if let Some(shared) = &self.shared {
             if let Ok(guard) = shared.lock() {
@@ -229,7 +297,7 @@ impl eframe::App for App {
         let scroll = transcript::ScrollInput { wheel, to_home: home, to_end: end };
 
         let draw_start = Instant::now();
-        let send = shell::draw(
+        let outcome = shell::draw(
             ui,
             &theme::Theme::new(self.mode),
             &self.assets,
@@ -238,9 +306,11 @@ impl eframe::App for App {
             &mut self.view,
             scroll,
             self.render,
+            &self.sessions,
+            self.active.as_deref(),
         );
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
-        if let Some(text) = send {
+        if let Some(text) = outcome.send {
             // 乐观上屏：用户消息立刻进转录，不等内核回来
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
@@ -254,6 +324,10 @@ impl eframe::App for App {
                 let _ = handle.prompt_tx.send(text);
             }
         }
+        if let Some(id) = outcome.switch {
+            self.switch_to(id);
+        }
+
         self.frames += 1;
 
         if self.bench_frames > 0 {
@@ -313,6 +387,15 @@ fn main() -> eframe::Result {
         .unwrap_or_else(|| PathBuf::from(".pi/native-session"));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
+    if args.list_sessions {
+        let rows = sessions::discover(&session_dir);
+        println!("会话目录 {}：{} 个", session_dir.display(), rows.len());
+        for row in rows.iter().take(20) {
+            println!("  {:<46} {:>3} 条  {}", row.id, row.turns, row.title);
+        }
+        return Ok(());
+    }
+
     let shared = state::UiState::shared(session_dir.clone());
     if args.stress > 0 {
         // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）
@@ -337,15 +420,23 @@ fn main() -> eframe::Result {
         }
     }
     let mut handle = None;
+    // 切换会话要用内核路径重启运行时，所以在 move 之前先留一份
+    let kernel_path: Option<PathBuf> =
+        if live { Some(args.kernel.clone().unwrap_or_else(default_kernel)) } else { None };
+    let kernel_for_app = kernel_path.clone();
+    let cwd_for_app = cwd.clone();
+    let model_for_app = args.model.clone();
+    let session_dir_for_app = session_dir.clone();
     if live {
-        let kernel = args.kernel.clone().unwrap_or_else(default_kernel);
+        let kernel = kernel_path.clone().expect("live 模式下必有内核路径");
         println!("内核：{}（会话目录 {}）", kernel.display(), session_dir.display());
         handle = Some(runtime::start(
             runtime::RuntimeConfig {
                 kernel,
                 session_dir: session_dir.clone(),
-                cwd,
+                cwd: cwd.clone(),
                 model: args.model.clone(),
+                resume: None,
             },
             shared.clone(),
         ));
@@ -399,6 +490,12 @@ fn main() -> eframe::Result {
                 started: Instant::now(),
                 live,
                 draft: String::new(),
+                sessions: Vec::new(),
+                active: None,
+                kernel: kernel_for_app.clone(),
+                cwd: cwd_for_app.clone(),
+                model: model_for_app.clone(),
+                session_dir: session_dir_for_app.clone(),
                 view: transcript::View::default(),
                 render: if args.baseline_render {
                     transcript::RenderOptions { cache: false, cull: false }

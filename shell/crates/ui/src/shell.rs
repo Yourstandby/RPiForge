@@ -169,9 +169,12 @@ pub fn draw(
     view: &mut crate::transcript::View,
     scroll: crate::transcript::ScrollInput,
     render: crate::transcript::RenderOptions,
-) -> Option<String> {
+    sessions: &[crate::sessions::SessionRow],
+    active: Option<&str>,
+) -> ShellOutcome {
     let p = t.palette;
     let mut send: Option<String> = None;
+    let mut switch: Option<String> = None;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -244,15 +247,35 @@ pub fn draw(
                     egui::StrokeKind::Inside,
                 );
             }
-            // 空侧栏提示框：DOM 量到 (8,168) 243×38
-            let empty_proj = Rect::from_min_size(pos2(8.0, 168.0), vec2(243.0, 38.0));
-            painter.rect_stroke(
-                empty_proj,
-                theme::corner(6.0),
-                egui::Stroke::new(1.0, soft_line),
-                egui::StrokeKind::Inside,
-            );
-            text_center(&painter, empty_proj.center().x, empty_proj.top() + 12.0, 12.0, faint, "添加文件夹，开始新的会话");
+            if sessions.is_empty() {
+                // 空侧栏提示框：DOM 量到 (8,168) 243×38
+                let empty_proj = Rect::from_min_size(pos2(8.0, 168.0), vec2(243.0, 38.0));
+                painter.rect_stroke(
+                    empty_proj,
+                    theme::corner(6.0),
+                    egui::Stroke::new(1.0, soft_line),
+                    egui::StrokeKind::Inside,
+                );
+                text_center(&painter, empty_proj.center().x, empty_proj.top() + 12.0, 12.0, faint, "添加文件夹，开始新的会话");
+            } else {
+                // 会话列表：行高 36，从 y166 往下排，最多 18 行（超出留给以后的滚动）
+                let mut row_y = 166.0;
+                for row in sessions.iter().take(18) {
+                    let rect = Rect::from_min_size(pos2(8.0, row_y), vec2(243.0, 34.0));
+                    let resp = ui.interact(rect, egui::Id::new(("session", row.id.as_str())), egui::Sense::click());
+                    if active == Some(row.id.as_str()) {
+                        painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_selected));
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
+                    }
+                    text_b(&painter, 14.0, row_y + 5.0, 12.0, ink, &row.title);
+                    text(&painter, 14.0, row_y + 21.0, 10.5, faint, &row.subtitle());
+                    if resp.clicked() && active != Some(row.id.as_str()) {
+                        switch = Some(row.id.clone());
+                    }
+                    row_y += 36.0;
+                }
+            }
 
             // ---- 中：标签栏 + 画布，x 260..845 ----
             let center_x = SIDEBAR_W;
@@ -313,5 +336,14 @@ pub fn draw(
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
             crate::svg::draw_all(&painter, t);
     }
-    send
+    ShellOutcome { send, switch }
+}
+
+/// 壳这一帧产生的交互结果。
+#[derive(Default)]
+pub struct ShellOutcome {
+    /// Composer 要发出去的文本
+    pub send: Option<String>,
+    /// 要切换到的会话 id
+    pub switch: Option<String>,
 }
