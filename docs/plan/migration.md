@@ -15,12 +15,24 @@ PiForge 是**参考**，不是要搬的代码库：能力划分照抄，实现�
   `send_prompt` / `abort` / `get_state` / `set_model` / `rpc_call`，事件走 `rpi:event` 通道。
 - `shell/ui`：起会话、发话、流式文本、事件日志、中断。Vite + React + TS，`tsc --noEmit` 与构建通过。
 
-## P2 真机联调（下一步）
+## P2 真机联调（协议层完成，模型往返待做）
 
-- `cargo build --release -p rpi-cli`（在 `core/pi-rust` 里），拿 `PI_RPI_BINARY` 指过去。
-- 冒烟：起会话 → `ready` 帧基线是否为 1.2.0 → 一条 prompt 走完模型 + 一次工具往返 →
-  落盘会话文件能被 `--session` 接回。
-- 把冒烟脚本化（`scripts/smoke-core.sh`），接进升级流程末尾。
+已完成：
+
+- 内核 release 二进制建出来了：`core/pi-rust/target/release/rpi.exe`（rpi 0.36.0，首次全量约 9 分钟）。
+- `scripts/smoke-core.sh` + `core-rpc/examples/smoke.rs`：真起内核，验 `ready` 基线 1.2.0、
+  验 7 条依赖命令齐全、跑通 `get_state` 与 `get_messages`。实测 52 条命令 / 9 个事件。
+- 踩到并修掉的集成事实：**内核没凭据时直接退出、不发 ready**。客户端现在把 stderr
+  末尾 32 行带进错误里，界面能看到真正原因而不是一句话超时。
+- 子进程收尾改为显式 abort + kill：会话 `Drop` 即杀内核，不留孤儿。
+
+还差（需要真模型凭据）：
+
+- 一条 prompt 走完「模型 → 工具 → 模型」，检查 `message_update` 的 snapshot 帧完整性。
+- 模型往返这一项要等可用凭据，或用内核的 faux provider 自己搭离线桩（另立 P2.5）。
+
+已完成（不需要模型凭据）：落盘 v4 会话用 `--session <path>` 接回，接回后 `get_messages` 正常。
+布局与 header 见 `docs/contract/kernel-contract.md` 第 7 节。
 
 ## P3 会话与历史
 

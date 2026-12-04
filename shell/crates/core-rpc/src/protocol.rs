@@ -18,6 +18,10 @@ pub const PI_BASELINE: &str = "1.2.0";
 /// 与上游 `MAX_FRAME_BYTES` 一致：超长帧直接丢，不把内存交给对端决定。
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
+/// 实测：内核在**没有凭据**时直接退出（exit 2），连 ready 帧都不发，stderr 给
+/// "No API key. Set one of: …"。所以「没收到 ready」不能一律当超时，必须把
+/// 子进程的 stderr 带回去，否则用户只看到一句 30 秒超时。
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     Ready(Ready),

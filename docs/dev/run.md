@@ -42,6 +42,7 @@ npx --prefix shell/ui tauri dev
 
 ```bash
 cargo test -p rpiforge-core-rpc   # 协议与参数，12 个用例，不需要内核二进制
+sh scripts/smoke-core.sh          # 真起内核：基线、52 条命令、get_state/get_messages、v4 接回、无凭据报错路径
 cargo check -p rpiforge-shell     # 壳后端编译
 sh scripts/check-core.sh          # 内核零改动 + 契约基线
 ```

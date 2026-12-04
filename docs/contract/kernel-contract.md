@@ -57,3 +57,42 @@
    否则壳等于重写一遍内核的消息拼装。
 3. 壳不猜命令集：以 `ready` 帧的 `supportedCommands` / `supportedEvents` 为准，
    缺能力就报 `RuntimeCapabilityError`，不静默降级。
+
+## 6. 启动前置条件（真机实测）
+
+`rpi --mode rpc` **在没有任何凭据时直接退出**（exit 2），连 `ready` 帧都不发：
+
+```
+error: No API key. Set one of: models.json apiKey, OPENAI_API_KEY / ANTHROPIC_API_KEY /
+ANTHROPIC_AUTH_TOKEN env, --api-key, or `rpi auth login`
+```
+
+对壳的要求：**「没收到 ready」不能一律当超时**。必须把子进程 stderr 带回来，
+否则用户看到的是「30 秒超时」，真正原因被藏起来。`core-rpc` 已按此实现
+（`RpcError::Exited { detail }` / `NotReady { detail }` 都附 stderr 末尾 32 行）。
+
+其他实测事实（rpi 0.36.0，真内核）：
+
+| 事实 | 值 |
+| --- | --- |
+| `ready` 帧 `supportedCommands` | 52 条 |
+| `ready` 帧 `supportedEvents` | 9 条 |
+| `get_state` 结果键 | `modelId` `model` `provider` `thinkingLevel` `activeTools` `leafId` `context` `sessionId` `activeOperation` `queue` |
+| `get_messages` 结果键 | `messages` `total` `truncated` `limit` `firstId` `lastId` `hasMore` `beforeId` `leafId` `pendingResume` |
+| 只读命令是否需要模型 | 不需要：`--api-key` 给占位值即可跑通握手、`get_state`、`get_messages` |
+| cwd 副作用 | 会警告 `<cwd>/.rpi/extensions` 不存在，不创建，可忽略 |
+
+## 7. 会话落盘布局（v4，实测）
+
+会话目录结构（实测 rpi 0.36.0）：
+
+- `<session-dir>/<转义后的 cwd>/<时间戳>_<session-id>.jsonl` — 正文
+- 同前缀 `.jsonl.lock` — 运行期锁
+- 同前缀 `.jsonl.progress.jsonl` — 助手进度帧
+
+正文首行是 header：`version: 4`，带 `id` / `createdAt` / `cwd` / `progressFormat`。由此得三条壳侧规则：
+
+1. `--session <path>` 只能接回**主文件**，不能接 `.lock` / `.progress.jsonl`，且必须在 `--session-dir` 之下（`check_resume` 先拦）。
+2. `session-dir` 里按 cwd 分一层子目录，所以同一个 session-dir 可以安全服务多个项目。
+3. 只有 version 4 的 header 才是内核自己的格式；pi(TS) 的 v3 文件不能喂给它。
+

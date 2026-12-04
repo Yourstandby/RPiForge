@@ -58,4 +58,6 @@ cargo run -p rpiforge-shell
 - P0 锁内核：完成（tag `v0.36.0`，校验全绿）。
 - P1 壳骨架：完成。`core-rpc` 12 个单测通过，`cargo check -p rpiforge-shell` 无警告，
   前端 `tsc --noEmit` 与 `vite build` 通过。**尚未真机联调**（还没构建出内核二进制）。
-- P2 真机联调：下一步。
+- P2 真机联调：协议层完成。`sh scripts/smoke-core.sh` 真起内核，`ready` 基线 1.2.0、
+  52 条命令、9 个事件、7 条依赖命令齐全、`get_state`/`get_messages` 通过。
+  模型往返（prompt → 工具 → 回复）需要可用凭据，未做。

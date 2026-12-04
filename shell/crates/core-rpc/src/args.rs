@@ -18,6 +18,9 @@ pub struct LaunchOptions {
     pub resume: Option<PathBuf>,
     /// 内核工作目录（用户的被操作项目）。
     pub cwd: PathBuf,
+    /// 透传给内核的额外参数。只给冒烟/调试用（例如离线冒烟的 `--api-key`）。
+    /// 生产路径别用它塞凭据：命令行参数在进程列表里是明文。
+    pub extra_args: Vec<String>,
 }
 
 impl LaunchOptions {
@@ -27,7 +30,13 @@ impl LaunchOptions {
             session_id: None,
             resume: None,
             cwd: cwd.into(),
+            extra_args: Vec::new(),
         }
+    }
+
+    pub fn with_extra_args(mut self, args: impl IntoIterator<Item = String>) -> Self {
+        self.extra_args.extend(args);
+        self
     }
 
     pub fn with_session_id(mut self, id: impl Into<String>) -> Self {
@@ -88,6 +97,7 @@ pub fn build_args(options: &LaunchOptions) -> Vec<String> {
         args.push("--session".into());
         args.push(path.display().to_string());
     }
+    args.extend(options.extra_args.iter().cloned());
     args
 }
 
