@@ -1,0 +1,16 @@
+# GitHub 语言统计口径
+#
+# shell/ui/src 下的 components / lib / hooks / contract 与 app/globals.css 是
+# **1:1 移植**的 PiForge UI 源码（见 docs/decisions/0004-port-piforge-ui.md），
+# 不是本仓库自写的代码。标成 vendored 后 GitHub 不再把它们算进语言占比，
+# 统计里剩下的 Rust 才反映「这个项目实际怎么写出来的」。
+#
+# 注意：src/rpiforge/（三座垫片）、src/main.tsx 是自写代码，不在此列。
+shell/ui/src/components/**        linguist-vendored
+shell/ui/src/lib/**               linguist-vendored
+shell/ui/src/hooks/**             linguist-vendored
+shell/ui/src/contract/**          linguist-vendored
+shell/ui/src/app/**               linguist-vendored
+
+# 内核是 submodule，其内容本就不参与统计；这里显式声明一次，避免以后误判。
+core/pi-rust/**                   linguist-vendored
