@@ -91,14 +91,9 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     }
 
     // ---- 卡内工具行 ----
-    for bx in [306.0f32, 338.0, 739.0] {
-        painter.rect_stroke(
-            Rect::from_min_size(pos2(bx, 529.0), vec2(28.0, 28.0)),
-            theme::corner(6.0),
-            egui::Stroke::new(1.0, soft_line),
-            egui::StrokeKind::Inside,
-        );
-    }
+    // DOM 实测：这三个 28×28 按钮 **没有边框也没有背景**（bd=- / bg=-），只有 svg 图标，
+    // 图标由 icons.rs 按真实 path 画。之前我给它们画了边框，等于凭空造了三块方块。
+    let _ = soft_line;
     // 11px 小字：试过按墨迹探针 +1.5 对齐 web，SSIM 反而 -0.0005，保持原值（AA 差异大于位置差）
     text(painter, 370.0, 535.0, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
 
@@ -136,14 +131,9 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     }
 
     // ---- 底部工具条 ----
-    for (bx, bw) in [(294.0f32, 40.0f32), (336.0, 25.0), (363.0, 40.0), (405.0, 28.0), (435.0, 28.0), (465.0, 28.0)] {
-        painter.rect_stroke(
-            Rect::from_min_size(pos2(bx, 579.0), vec2(bw, 28.0)),
-            theme::corner(6.0),
-            egui::Stroke::new(1.0, soft_line),
-            egui::StrokeKind::Inside,
-        );
-    }
+    // 同样：6 个按钮是纯透明底（只有 hover 才有底色），边框是我之前凭空加的。
+    // 图标由 icons.rs 画；标签文字（Agent 模式 / 计划模式 / 思考强度）在 Web 里是 svg 旁边的
+    // 11px 文本，DOM 里没有独立 text 节点（在 button 内部），所以这里不画。
 
     ComposerOutcome { send, focused }
 }

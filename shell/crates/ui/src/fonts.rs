@@ -21,7 +21,11 @@ const INTER_600: &str = include_str!("../assets/inter-600.ttf.b64");
 
 /// 中文：YaHei 常规 / YaHei Bold（ttc，运行时抽第 0 个字体）。
 const CJK_REGULAR: &[&str] = &["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/Deng.ttf"];
-const CJK_BOLD: &[&str] = &["C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/segoeuib.ttf"];
+/// 中文粗体：YaHei Bold（= Web 侧 fw600 实际落到的字体）。
+///
+/// 试过等线 Bold 与「常规 YaHei 顶粗体」两个替代：三者全局差别都在 ±0.0002（噪声级），
+/// 而 YaHei Bold 是语义上正确的那一个，所以保留它，不为指标去换字体。
+const CJK_BOLD: &[&str] = &["C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/Dengb.ttf"];
 /// 最后的兜底：系统 UI 字体。
 const SANS_FALLBACK: &[&str] = &["C:/Windows/Fonts/segoeui.ttf"];
 const MONO: &[&str] = &["C:/Windows/Fonts/consola.ttf", "C:/Windows/Fonts/Consolas.ttf"];

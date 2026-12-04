@@ -265,9 +265,12 @@ fn paint_code(
 pub fn draw_empty(painter: &egui::Painter, t: &Theme, assets: &Assets, canvas: Rect) {
     let faint = theme::color(t.palette.ink_faint);
     if let Some(logo) = &assets.logo {
+        // 位置用「位移扫描」校准过：把原生图在设备像素上左右移 1px、上下移 1px，
+        // 与 web 的平均差从 5.37% 降到 3.28%（最优在 -0.5css, +0.5css）——
+        // Web 侧这个 img 是 flex 居中算出来的，getBoundingClientRect 四舍五入到了 521/341。
         painter.image(
             logo.id(),
-            Rect::from_min_size(pos2(521.0, 341.0), vec2(64.0, 64.0)),
+            Rect::from_min_size(pos2(520.5, 341.5), vec2(64.0, 64.0)),
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );

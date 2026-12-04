@@ -204,6 +204,7 @@ pub fn draw(
             let faint = theme::color(p.ink_faint);
             let line = theme::color(p.line);
             let soft_line = theme::color(p.border_subtle);
+            let dark = matches!(t.mode, rpiforge_theme::Mode::Dark);
 
             // ---- 标题栏 1320×36 ----
             let titlebar = Rect::from_min_size(screen.min, vec2(VIEWPORT[0], TITLEBAR_H));
@@ -243,32 +244,12 @@ pub fn draw(
             soft_shadow(&painter, nb, 8.0, 1.0, 2.0, 2);
             painter.rect_filled(nb, theme::corner(8.0), theme::color(p.bg_elevated));
             painter.rect_stroke(nb, theme::corner(8.0), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
-            // 加号图标 (72,57) 14×14
-            let (ix, iy) = (79.0, 64.0);
-            painter.line_segment([pos2(ix - 4.0, iy), pos2(ix + 4.0, iy)], egui::Stroke::new(1.0, ink));
-            painter.line_segment([pos2(ix, iy - 4.0), pos2(ix, iy + 4.0)], egui::Stroke::new(1.0, ink));
+            // 按钮里的加号图标由 icons.rs 按真实 path 画（这里再画一遍就是双重绘制）
             text_b(&painter, 92.0, 56.0, 14.0, ink, "新建会话");
-            // 右侧 32×32 图标按钮 (217,48)，里面是 16×16 图形
-            painter.rect_stroke(
-                Rect::from_min_size(pos2(225.0, 56.0), vec2(16.0, 16.0)),
-                theme::corner(3.0),
-                egui::Stroke::new(1.0, faint),
-                egui::StrokeKind::Inside,
-            );
-            // 搜索行 (10,90) 239×30：放大镜 (18,98) 14×14 + 输入框起点 x38
-            painter.circle_stroke(pos2(25.0, 105.0), 5.0, egui::Stroke::new(1.0, faint));
-            painter.line_segment([pos2(29.0, 109.0), pos2(32.5, 112.0)], egui::Stroke::new(1.0, faint));
+            // 折叠侧栏 / 放大镜 / 段标题右侧两个小图标 —— 全部由 icons.rs 按真实 svg path 画，
+            // 这里只留输入框的占位文字（图标是图形，不该手搓近似）
             text(&painter, 38.0, 98.0, 12.5, faint, "搜索项目和会话…");
             text_b(&painter, 12.0, 136.0, 11.0, faint, "项目");
-            // 段标题右侧两个 20×24 小按钮 (126,132) (150,132)
-            for x in [126.0, 150.0] {
-                painter.rect_stroke(
-                    Rect::from_min_size(pos2(x + 2.0, 138.0), vec2(16.0, 12.0)),
-                    theme::corner(3.0),
-                    egui::Stroke::new(1.0, soft_line),
-                    egui::StrokeKind::Inside,
-                );
-            }
             if sessions.is_empty() {
                 // 空侧栏提示框：DOM 量到 (8,168) 243×38
                 let empty_proj = Rect::from_min_size(pos2(8.0, 168.0), vec2(243.0, 38.0));
@@ -323,6 +304,20 @@ pub fn draw(
             let x_icon = Rect::from_min_size(pos2(362.0, 51.0), vec2(11.0, 11.0));
             painter.line_segment([x_icon.left_top(), x_icon.right_bottom()], egui::Stroke::new(1.0, faint));
             painter.line_segment([x_icon.right_top(), x_icon.left_bottom()], egui::Stroke::new(1.0, faint));
+            // 深色下这两个按钮有 bg-selected 底（浅色没有）：关闭按钮 18×18 r4、右端 28×28 r6。
+            // DOM 实测：浅色两项都是 bg=-，深色是 rgb(30,44,69)=bg-selected —— 只在深色画。
+            if dark {
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(358.0, 47.0), vec2(18.0, 18.0)),
+                    theme::corner(4.0),
+                    theme::color(p.bg_selected),
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(811.0, 41.0), vec2(28.0, 28.0)),
+                    theme::corner(6.0),
+                    theme::color(p.bg_selected),
+                );
+            }
             // 激活态是 chip 的 inset 阴影：rgb(37,99,235) 0 -2px 0 0 inset → chip 底部内侧 2px
             painter.rect_filled(
                 Rect::from_min_size(pos2(266.0, 70.0), vec2(114.0, 2.0)),
@@ -334,7 +329,6 @@ pub fn draw(
             //   浅色 外槽 rgb(242,243,246) / 选中块白底 / 1px 黑 6% 环
             //   深色 外槽 rgb(34,38,45)=bg-subtle / 选中块 rgb(31,35,42)=bg-elevated / 1px 白 7% 环
             // 直接写死浅色值会让深色整块偏亮（实测那一格 Δ14.6%）。
-            let dark = matches!(t.mode, rpiforge_theme::Mode::Dark);
             let seg_track = Rect::from_min_size(pos2(703.0, 43.0), vec2(104.0, 24.0));
             let track_color = if dark {
                 theme::color(p.bg_subtle)
