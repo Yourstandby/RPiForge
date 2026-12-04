@@ -115,16 +115,19 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let args = parse_args();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            // 物理像素 = CSS 像素 × 2：与 Web 侧 dpr=2 同一套换算
-            .with_inner_size([shell::VIEWPORT[0] * 2.0, shell::VIEWPORT[1] * 2.0])
-            .with_position([0.0, 0.0])
-            .with_decorations(false)
-            .with_resizable(false)
-            .with_title("RPiForge"),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        // 物理像素 = CSS 像素 × 2：与 Web 侧 dpr=2 同一套换算
+        .with_inner_size([shell::VIEWPORT[0] * 2.0, shell::VIEWPORT[1] * 2.0])
+        .with_position([0.0, 0.0])
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_title("RPiForge");
+    // 窗口/任务栏图标：与界面里的 logo 同一张（来自 RPiForge.ico）
+    if let Some(icon) = crate::assets::icon_data() {
+        println!("icon: {}x{}", icon.width, icon.height);
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native(
         "RPiForge",
         options,

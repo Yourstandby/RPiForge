@@ -118,7 +118,7 @@ regions（归一化矩形 + 单独阈值，用来盯某个面板）。然后 sh 
 | css 区块 | Δ | web 均值 / 原生均值 | 原因 | 修法 |
 | --- | --- | --- | --- | --- |
 | x82..165 y0..73 | 6.15% | 242,243,243 / 234,235,236 | 侧栏「新建会话」按钮内的标签：字重/基线偏移，原生这边墨量偏多 | 用 DOM 的 line box 高度算基线，而不是按 top 摆 |
-| x495..578 y365..438 | 5.45% | 240,241,243 / 247,248,250 | 空态 hero 位置的 64×64 图是 /logo.svg，仓库里没这个文件，Web 侧本身是破图 | 补 shell/ui/public/logo.svg（缺失是上游 vendoring 丢的），然后跑 scripts/export-logo.mjs |
+| x495..578 y365..438 | 5.45% | 240,241,243 / 247,248,250 | 空态 hero 位置的 64×64 图是 /logo.svg，仓库里没这个文件，Web 侧本身是破图 | 补 shell/ui/public/logo.svg（缺失是上游 vendoring 丢的），然后跑 scripts/export-icon.mjs |
 | x412..495 y438..511 | 4.18% | 247,243,244 / 248,249,251 | 状态行「（发送已停用…）」：字体回退位置差 | 已换 Inter+YaHei 同源字体，剩下是 subpixel 与基线 1-2px |
 | x412..660 y511..584 | 3.2-3.5% | 246..247 / 248..250 | 底部工具条 6 个按钮只有边框、没有图标与标签 | 补图标（DOM 里有 svg 位置，见 capture --dom 1） |
 
@@ -146,3 +146,17 @@ regions（归一化矩形 + 单独阈值，用来盯某个面板）。然后 sh 
 
 注意：探针能对位置，但**对不出 AA 差异**。同一行文字两边包围盒一致时，剩下的差异
 来自渲染器（Chromium subpixel vs egui grayscale），继续微调只会拟合指标。
+
+### 品牌图标（RPiForge.ico → 两边同一张图）
+
+- 源：仓库根 `RPiForge.ico/RPiForge.ico`（实际是 1376×1696、无 alpha 的 PNG，扩展名不准）
+- `scripts/export-icon.mjs`：以四角像素比色找内容包围盒 → 裁切 → 等比放进 256×256 透明画布 →
+  同时写两处产物：`shell/crates/ui/assets/icon.png.b64`（原生纹理 + eframe 窗口图标）与
+  `shell/ui/public/logo.svg`（Web 侧 `<img src="/logo.svg">`）
+- 为什么必须一个脚本产两处：标题栏 22×22 与空态 hero 64×64 在 Web 和原生都得是**同一张图**，
+  否则那块差异永远消不掉。换图标只改 `RPiForge.ico` + 重跑脚本 + `golden.sh update`。
+- 上游 PiForge 的 `public/logo.svg` 已不再使用（文件名沿用，内容换成本项目图标）
+
+待办：打包 exe 用的图标（`shell/src-tauri/icons/`）还是旧的。`npx tauri icon` 会往仓库写一堆 PNG，
+而本机终端安全软件会把落盘图片改写成 `%TSD-Header-###%` 密文，所以这一步要么生成后立刻转 base64，
+要么先写到 build/ 再拷入 —— 需要单独处理，别和界面截图混在一起。

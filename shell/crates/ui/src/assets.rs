@@ -1,7 +1,8 @@
 //! 位图资产：logo。
 //!
-//! 上游 PiForge 的 public/logo.svg 是「SVG 壳 + 内嵌 base64 PNG」，所以这里不需要
-//! SVG 光栅化：scripts/export-logo.mjs 把内嵌 PNG 抽出来提交，运行时解码成 egui 纹理。
+//! 品牌图标来自仓库根的 RPiForge.ico/RPiForge.ico（实际是 1376×1696 的 PNG）。
+//! scripts/export-icon.mjs 负责裁到内容、补成正方形、缩到 256，并同时生成
+//! Web 侧用的 shell/ui/public/logo.svg —— 两边是同一张图，金图差异只剩采样方式。
 //! 280×280 直接当纹理画到 22/64 css px 会有锯齿（bilinear 降采样太猛），
 //! 所以先在 CPU 上做一次盒式缩放。
 
@@ -9,7 +10,8 @@ pub struct Assets {
     pub logo: Option<egui::TextureHandle>,
 }
 
-const LOGO_PNG_B64: &str = include_str!("../assets/logo.png.b64");
+/// RPiForge 品牌图标（scripts/export-icon.mjs 从 RPiForge.ico 裁切+补正方形到 256×256）。
+const ICON_PNG_B64: &str = include_str!("../assets/icon.png.b64");
 
 /// 盒式降采样：每个目标像素取源矩形平均。够快，也没有 bilinear 的振铃。
 fn box_downscale(src: &[[u8; 4]], sw: usize, sh: usize, tw: usize, th: usize) -> Vec<[u8; 4]> {
@@ -70,10 +72,21 @@ fn decode_png(bytes: &[u8]) -> Option<(usize, usize, Vec<[u8; 4]>)> {
     Some((w, h, px))
 }
 
+/// eframe 的窗口图标：同一张图，保持 256×256 不降采样（系统按需自己缩）。
+pub fn icon_data() -> Option<egui::IconData> {
+    let bytes = crate::shot::b64_decode(ICON_PNG_B64)?;
+    let (w, h, px) = decode_png(&bytes)?;
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for p in px {
+        rgba.extend_from_slice(&p);
+    }
+    Some(egui::IconData { rgba, width: w as u32, height: h as u32 })
+}
+
 impl Assets {
     pub fn load(ctx: &egui::Context) -> Self {
         let logo = (|| {
-            let bytes = crate::shot::b64_decode(LOGO_PNG_B64)?;
+            let bytes = crate::shot::b64_decode(ICON_PNG_B64)?;
             let (w, h, px) = decode_png(&bytes)?;
             // 128 是 22 与 64 的最小公倍级别的上限：标题栏 22css=44px、hero 64css=128px
             let (tw, th) = (128usize, 128usize);

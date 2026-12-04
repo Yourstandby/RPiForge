@@ -205,7 +205,18 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
                 [pos2(center_x, body_top + TABS_H - 0.5), pos2(center_x + center_w, body_top + TABS_H - 0.5)],
                 egui::Stroke::new(1.0, soft_line),
             );
-            text(&painter, 274.0, 47.0, 12.5, ink, "New session");
+            // 标签页 chip：DOM 量到 div @(266,40) 114×32 r4，含标题 span @(274,47) 78×19
+            // 与关闭按钮 @(358,47) 18×18；激活态由底部 2px 强调色下划线表达（墨迹探针量到
+            // web 暗像素 bbox x266..379.5 y50.5..70.5 —— 113px 宽的下划线是那块多出来的墨）
+            text_b(&painter, 274.0, 47.0, 12.5, ink, "New session");
+            let x_icon = Rect::from_min_size(pos2(362.0, 51.0), vec2(11.0, 11.0));
+            painter.line_segment([x_icon.left_top(), x_icon.right_bottom()], egui::Stroke::new(1.0, faint));
+            painter.line_segment([x_icon.right_top(), x_icon.left_bottom()], egui::Stroke::new(1.0, faint));
+            painter.rect_filled(
+                Rect::from_min_size(pos2(266.0, 70.0), vec2(114.0, 2.0)),
+                0.0,
+                theme::color(p.accent),
+            );
             // 单 Agent / 协作 分段控件
             let seg = Rect::from_min_size(pos2(705.0, 45.0), vec2(62.0, 20.0));
             painter.rect_filled(seg, theme::corner(6.0), theme::color(p.bg_hover));
