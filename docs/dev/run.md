@@ -1,0 +1,54 @@
+# 本地跑起来
+
+## 0. 前置
+
+- Rust 1.88+（本机 1.99），Node 20+（本机 24）
+- Windows 需要 WebView2 运行时（Win10/11 通常自带）
+
+## 1. 建内核二进制
+
+```bash
+cargo build --release --manifest-path core/pi-rust/Cargo.toml -p rpi-cli
+```
+
+产物在 `core/pi-rust/target/release/rpi.exe`。内核是 submodule，构建它不会污染本项目 workspace。
+
+## 2. 指给壳
+
+```bash
+export PI_RPI_BINARY="$PWD/core/pi-rust/target/release/rpi.exe"
+```
+
+优先级：`PI_RPI_BINARY` → `RPI_BINARY_PATH` → PATH 里的 `rpi`。
+
+## 3. 前端依赖 + 构建
+
+```bash
+npm --prefix shell/ui install
+npm --prefix shell/ui run build     # 产出 shell/ui/dist，cargo run 需要它
+```
+
+## 4. 起壳
+
+```bash
+# 不带 HMR（前端用已构建的 dist）
+cargo run -p rpiforge-shell
+
+# 带 HMR（tauri CLI 会拉起 vite）
+npx --prefix shell/ui tauri dev
+```
+
+## 5. 单测 / 校验
+
+```bash
+cargo test -p rpiforge-core-rpc   # 协议与参数，12 个用例，不需要内核二进制
+cargo check -p rpiforge-shell     # 壳后端编译
+sh scripts/check-core.sh          # 内核零改动 + 契约基线
+```
+
+## 本机环境注意
+
+- `CARGO_HTTP_CHECK_REVOKE=false`：本机 schannel 吊销检查离线，不加这个连不上 crates 镜像。
+- `CARGO_TARGET_DIR=$PWD/target`：环境里全局指向了别的项目的 target 目录，不覆盖会把
+  本仓库的构建产物写到仓库外面去。
+- 含 40 位十六进制串的文件会被端点软件加密成垃圾，见 `docs/contract/upstream-pin.md`。

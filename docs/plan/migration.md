@@ -1,39 +1,48 @@
 # 迁移计划
 
-前置事实：PiForge 已经有两个底座（`pi`、`rpi`）跑在同一个
-`AgentRuntimeHost` 抽象下，rpi 底座已有 RPC 客户端、凭据、模型、会话解析。
-所以这不是「从零接内核」，而是「把 rpi 从可选底座提为唯一底座，并补齐缺口」。
+目标形态：Tauri 壳（Rust 后端 + React 前端）+ pi-rust 内核（子进程，零改动）。
+PiForge 是**参考**，不是要搬的代码库：能力划分照抄，实现重写。
 
-## P0 锁内核（本仓库）
+## P0 锁内核（完成）
 
-- 把 pi-rust fork 到自有账号，按 `docs/contract/upstream-pin.md` 的 commit 固定。
-- RPiForge 用 submodule（`core/pi-rust`）引入，不打补丁优先：先确认缺口能否在壳侧解决。
+- `core/pi-rust` submodule 停在 tag `v0.36.0`，浅克隆。
+- `scripts/check-core.sh` 校验零改动 + 协议基线；`scripts/upgrade-core.sh` 一条命令升级。
 
-## P1 冻结契约
+## P1 壳骨架（本次完成）
 
-- 把 `agent-runtime.ts` 的能力枚举与 `rpi-protocol.ts` 的帧描述搬进 `shell/host/runtime/`，
-  作为 RPiForge 自己的契约文件（不再跨仓库 import）。
-- 加协议兼容测试：起真 `rpi --mode rpc`，断言 `ready` 帧的 `piCompatibilityTarget` == 期望基线，
-  且壳依赖的命令都在 `supportedCommands` 里。
+- `shell/crates/core-rpc`：帧解析、启动参数、子进程客户端。12 个单测，不依赖 GUI 与内核二进制。
+- `shell/src-tauri`：`core_status` / `start_session` / `list_sessions` / `close_session` /
+  `send_prompt` / `abort` / `get_state` / `set_model` / `rpc_call`，事件走 `rpi:event` 通道。
+- `shell/ui`：起会话、发话、流式文本、事件日志、中断。Vite + React + TS，`tsc --noEmit` 与构建通过。
 
-## P2 切默认底座
+## P2 真机联调（下一步）
 
-- 设置默认值 `runtime = "rpi"`，保留 pi 作为回退观察一个版本。
-- 把 `session.sdk` 的所有分支显式处理：rpi 下 `null`，不允许隐式降级。
+- `cargo build --release -p rpi-cli`（在 `core/pi-rust` 里），拿 `PI_RPI_BINARY` 指过去。
+- 冒烟：起会话 → `ready` 帧基线是否为 1.2.0 → 一条 prompt 走完模型 + 一次工具往返 →
+  落盘会话文件能被 `--session` 接回。
+- 把冒烟脚本化（`scripts/smoke-core.sh`），接进升级流程末尾。
 
-## P3 补审批桥
+## P3 会话与历史
 
-- `external_tool_request` / `file_io_request` → `authorization-ledger` 裁决 → 应答帧。
-- `extension_ui_request` → 壳的 UI 弹窗（这是壳唯一该处理的扩展事件）。
+- 会话列表持久化（壳自己的 `sessions.json`，只存元数据，正文归内核）。
+- 历史：`get_message_summaries` + `get_message_window` 分页，代替「整段拉回内存」。
+- 分支：`get_session_branch` / `get_history`，UI 上做叶子切换。
 
-## P4 打包
+## P4 审批与扩展 UI
 
-- `build:rpi`（`cargo build --release`）产物进 electron-builder `extraResources`。
-- 开发态用 `PI_RPI_BINARY` / `RPI_BINARY_PATH` 指向 `target/release/rpi`。
-- 版本自检：`rpi --version` 与 `ready` 帧基线同时校验，任一不符就拒启。
+- `external_tool_request` / `file_io_request` → 壳的审批卡片 → 应答帧（参考 PiForge 的
+  `authorization-ledger` 语义：一次授权、按项目、按工具）。
+- `extension_ui_request` → 通用表单弹窗（壳只渲染，语义归内核扩展）。
+- 这两个是「内核零改动」下壳必须自己扛的部分，优先级高于任何外观工作。
 
-## P5 下线 pi(TS) 底座
+## P5 打包
 
-- 删除 `runtimes/pi-runtime.ts`、`rpc-manager` 里的 `AgentSessionWrapper` 依赖、
-  v3 写入路径（v3 只保留只读转交）。
-- 删之前确认 `sdk-session` 能力没有任何调用方残留。
+- `tauri build`，`beforeBuildCommand` 已接 vite 构建。
+- `rpi.exe` 作为 resource 随包：`bundle.resources`，运行时按 `resources/rpi/rpi.exe` 找。
+- WebView2 bootstrapper、图标（现在是占位 ico）、自动更新留到最后。
+
+## 不做的事
+
+- 不 fork / 不 patch 内核（见 0001）。
+- 不搬 PiForge 的 Electron 主进程与 `agent-host`（Node 侧逻辑整体作废，只保留能力清单）。
+- 不在壳里重写内核的消息拼装：一律 `--rpc-message-updates snapshot`。

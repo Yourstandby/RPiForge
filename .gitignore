@@ -1,7 +1,7 @@
 .pi-tasks/
+target/
 node_modules/
 dist/
-target/
 build/
 release/
 *.log

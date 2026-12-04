@@ -1,51 +1,60 @@
 # RPiForge
 
-**pi-rust 内核 + PiForge 壳。**
+**pi-rust 内核 + Tauri 壳。**
 
-RPiForge 把 [pi-rust](https://github.com/bigfish1913/pi-rust) 的 Rust 原生 agent 运行时
-（`rpi-*` crates）当作唯一内核，把 [PiForge](https://github.com/Yourstandby/PiForge)
-的 Electron 宿主壳套在它外面。壳不实现 agent 逻辑，只负责：会话管理、UI、审批、
-文件投递、模型凭据。
+内核是 [pi-rust](https://github.com/bigfish1913/pi-rust)（Rust 原生 agent 运行时 `rpi-*`），
+零改动、以 submodule 跟随上游发版。壳是 Tauri 2 桌面应用：Rust 后端 + React/TypeScript 前端，
+能力划分参考 [PiForge](https://github.com/Yourstandby/PiForge)，代码重写。
 
 ## 铁律：内核零改动
 
-`core/pi-rust` 是 submodule，停在上游发布 tag 上。**不 fork、不打补丁、不写一行代码。**
-升级 = `sh scripts/upgrade-core.sh <新tag>`，移指针 + 跑契约校验，失败自动退回。
-所有缺口在壳侧解决。理由与代价见 `docs/decisions/0001-zero-patch-core.md`。
+`core/pi-rust` 停在上游发布 tag 上。**不 fork、不打补丁、不写一行代码**，也不 link 它的 crate：
+壳与内核之间只有 `rpi --mode rpc` 的 JSONL 帧。升级 = 移指针 + 跑契约校验。
 
-```
-sh scripts/check-core.sh          # 内核是否干净、是否停在 tag、基线是否漂移
-sh scripts/upgrade-core.sh <tag>  # 升级内核
+```bash
+sh scripts/check-core.sh          # 零改动 + 基线校验
+sh scripts/upgrade-core.sh <tag>  # 升级内核，校验失败自动退回
 ```
 
 ## 分层
 
 ```
-┌─────────────────────────────────────────────┐
-│ shell/    PiForge 壳（Electron + TS host）    │  UI · 审批 · 会话注册表 · 凭据
-├─────────────────────────────────────────────┤
-│ 契约层     AgentRuntimeHost over JSONL RPC    │  5 个能力 + 帧协议（本仓库冻结）
-├─────────────────────────────────────────────┤
-│ core/     pi-rust（submodule，零改动）        │  agent loop · 工具 · provider · 持久化
-└─────────────────────────────────────────────┘
+shell/ui            React + TS（Vite）       会话视图 · 审批卡片 · 历史
+      │  invoke / listen("rpi:event")
+shell/src-tauri     Rust 后端               会话注册表 · 事件转发 · 凭据
+      │
+shell/crates/core-rpc   帧解析 · 启动参数 · 子进程客户端（无 GUI 依赖，可单测）
+      │  stdin/stdout，一行一帧
+core/pi-rust        pi-rust（submodule，零改动）  agent loop · 工具 · provider · 持久化
 ```
 
-边界是**进程边界 + JSONL 帧**，不是进程内对象边界：壳永远拿不到 `AgentSession`。
-唯一不支持的能力 `sdk-session` 就是进程内对象，而它只存在于即将下线的 pi(TS) 底座。
+边界是**进程边界**：壳永远拿不到内核的进程内对象。这也是内核能整块升级的原因。
+
+## 快速开始
+
+```bash
+cargo build --release --manifest-path core/pi-rust/Cargo.toml -p rpi-cli
+export PI_RPI_BINARY="$PWD/core/pi-rust/target/release/rpi.exe"
+npm --prefix shell/ui install && npm --prefix shell/ui run build
+cargo run -p rpiforge-shell
+```
+
+细节、单测命令、本机环境坑见 `docs/dev/run.md`。
 
 ## 文档
 
 | 文件 | 内容 |
 | --- | --- |
 | `docs/decisions/0001-zero-patch-core.md` | 内核零改动的决定、拦截项、发现缺陷怎么办 |
-| `docs/contract/kernel-contract.md` | 壳的能力契约 × 内核实际提供的命令/事件，逐项对照与缺口 |
-| `docs/contract/upstream-pin.md` | 当前 tag、协议基线、启动形态、升级流程、本机加密坑 |
-| `docs/plan/migration.md` | 分阶段落地计划（P0–P5） |
-| `scripts/check-core.sh` | 零改动 + 契约一致性校验（期望值内联在脚本里） |
+| `docs/decisions/0002-tauri-shell.md` | 为什么 Tauri + Rust、为什么不 link 内核 crate、命令面、风险 |
+| `docs/contract/kernel-contract.md` | 壳的能力契约 × 内核命令/事件逐项对照与缺口 |
+| `docs/contract/upstream-pin.md` | 当前 tag、协议基线、升级流程、本机加密坑 |
+| `docs/plan/migration.md` | P0–P5 落地顺序 |
+| `docs/dev/run.md` | 本地构建与运行 |
 
 ## 现状
 
-- P0 完成：内核已挂上（tag `v0.36.0`），`sh scripts/check-core.sh` 全绿。
-- P1 起未做：壳侧契约文件、协议兼容测试、切默认底座。
-
-仓库暂不含壳代码，避免在契约冻结前搬两个代码库。
+- P0 锁内核：完成（tag `v0.36.0`，校验全绿）。
+- P1 壳骨架：完成。`core-rpc` 12 个单测通过，`cargo check -p rpiforge-shell` 无警告，
+  前端 `tsc --noEmit` 与 `vite build` 通过。**尚未真机联调**（还没构建出内核二进制）。
+- P2 真机联调：下一步。
