@@ -18,3 +18,11 @@ debug = 1
 
 [profile.dev.package."*"]
 debug = false
+
+# 发布态：LTO + 单 codegen unit + 去符号。
+# 不降 opt-level：体积主要来自死代码与重复实例化，LTO 能同时减体积和提速，
+# 而 opt-level="z" 会拖慢运行时——用户要求「功能与性能都不能降」。
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

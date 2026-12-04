@@ -63,3 +63,48 @@ Workbench 静态 import 了 14 个重面板（设置、模型、MCP、技能、�
 怀疑方向：Vite 产出的 `<script crossorigin>` 与 Tauri 自定义协议（`tauri://localhost` /
 `http://tauri.localhost`）的 CORS 处理冲突。下一步先试 `base: "./"` 与去掉 `crossorigin`，
 再不行就在 `tauri build` 的产物上抓 WebView2 的 console（注册 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`）。
+
+## 第五轮：分发包 71 MB → 26 MB（-63%），release 白屏修好（2026-12-05）
+
+### 体积
+
+| 组成 | 之前 | 现在 | 做法 |
+| --- | --- | --- | --- |
+| 内核 `rpi.exe` | 54.5 MB | **14.8 MB** | 构建参数：`lto=fat`、`codegen-units=1`、`opt-level="z"`、`panic="abort"`（**不改内核源码**，只用 `--config`） |
+| 壳 `rpiforge-shell.exe` | 9.9 MB | **11.2 MB** | `lto=fat` + `codegen-units=1` + `strip`。变大是因为资产嵌入方式变了（见下），净收益在前端不再单独分发 |
+| 前端 `dist` | 6.9 MB | 6.9 MB | 已嵌入壳二进制，不单独分发 |
+| **分发包合计** | **71 MB** | **26 MB** | 内置 WebView2 由系统提供，零分发成本 |
+
+`opt-level="z"` 的取舍：内核冒烟（协议握手、get_state、get_messages、v4 接回、无凭据报错）在
+14.8 MB 的 slim 二进制上全部通过。若后续发现运行时慢，可换 `opt-level="s"`（约 +2 MB）。
+
+### release 白屏：真因不是 CORS
+
+之前的判断是错的。真因：**`cargo build --release` 不会嵌入前端资产**，Tauri 用 `devUrl`
+（`http://127.0.0.1:5273/`）当页面地址；vite 没跑就白屏。
+
+验证方式：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 起 release，
+读 CDP `/json/list` —— 修之前 URL 是 `http://127.0.0.1:5273/`，修之后是 `http://tauri.localhost/`。
+
+**正确构建命令**（必须走 CLI，它会设置 `TAURI_ENV` 让资产嵌入）：
+
+```bash
+cd shell && ../shell/ui/node_modules/.bin/tauri build --no-bundle
+```
+
+修好后 release 实测：`perf ui_first_frame 75.6ms / ui_ready 1275.9ms / elements 460`，
+前端 JS 正常执行。
+
+顺带加了两处诊断（保留）：`index.html` 内联启动探针（窗口标题变 `BOOT-OK` / `BOOT-ERR <msg>`），
+以及 vitest 无关的 `base: "./"` + 去掉 `crossorigin`（对自定义协议更稳妥）。
+
+### 内存（release，private 去重口径）
+
+| 进程 | RSS | Private |
+| --- | --- | --- |
+| 壳 | 44 MB | **12 MB** |
+| WebView2 ×6 | 740 MB | **552 MB** |
+| 合计 | 785 MB | **564 MB** |
+
+壳进程只有 12 MB private —— Rust 侧已经没什么可压的。剩余 552 MB 全在 Chromium 渲染进程里，
+下一步的内存优化（B 项）只能从「少挂组件 / 限 V8 堆 / 虚拟化长列表」入手。

@@ -19,9 +19,14 @@ echo "=== 内核版本"; "$BIN" --version
 echo "=== 协议冒烟"
 PI_RPI_BINARY="$BIN" cargo run -q -p rpiforge-core-rpc --example smoke
 echo "=== 无凭据路径（应报 No API key，且不是 30 秒超时）"
-if RPI_SMOKE_API_KEY=none PI_RPI_BINARY="$BIN" cargo run -q -p rpiforge-core-rpc --example smoke 2>&1 | grep -q "No API key"; then
+# 必须指向一个空的 agent 目录：本机 ~/.rpi/agent 里已经迁入了真实 models.json，
+# 不然内核真的能起来，这条用例就测不到「没凭据」的分支了。
+empty_agent=$(mktemp -d)
+if RPI_CODING_AGENT_DIR="$empty_agent" RPI_SMOKE_API_KEY=none PI_RPI_BINARY="$BIN" cargo run -q -p rpiforge-core-rpc --example smoke 2>&1 | grep -q "No API key"; then
   echo "ok 没凭据时错误原因来自内核 stderr，不是干等超时"
+  rm -rf "$empty_agent"
 else
   echo "失败：没凭据时的报错没有带出内核 stderr"
+  rm -rf "$empty_agent"
   exit 1
 fi

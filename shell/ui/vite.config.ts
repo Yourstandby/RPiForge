@@ -13,8 +13,31 @@ import { fileURLToPath, URL } from "node:url";
  */
 const stub = fileURLToPath(new URL("./src/rpiforge/node-stub.ts", import.meta.url));
 
+// Tauri 的自定义协议（tauri://localhost）会把 Vite 默认的 <script crossorigin>
+// 当成 CORS 请求处理，release 构建里前端 JS 于是完全不执行（白窗，dev 模式看不出来）。
+// 这里在产出 HTML 时去掉 crossorigin，并把资源路径改成相对路径。
+function stripCrossOrigin() {
+  return {
+    name: "rpiforge-strip-crossorigin",
+    enforce: "post" as const,
+    transformIndexHtml(html: string) {
+      const cleaned = html.replace(/\s+crossorigin/g, "");
+      // 内联启动探针：release 模式下前端 JS 若因协议/CORS 问题根本没执行，
+      // 窗口标题会停在 RPiForge；执行了就会变成 BOOT-OK。用来区分「资源没加载」
+      // 与「加载了但 React 崩了」。
+      const probe = `<script>
+        document.title = "BOOT-OK";
+        window.addEventListener("error", (e) => {
+          document.title = "BOOT-ERR " + (e.message || "unknown");
+        });
+      </script>`;
+      return cleaned.replace("</head>", probe + "</head>");
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), stripCrossOrigin()],
   clearScreen: false,
   resolve: {
     alias: [
@@ -32,4 +55,6 @@ export default defineConfig({
   },
   server: { port: 5273, strictPort: true, host: "127.0.0.1" },
   build: { target: "chrome110", chunkSizeWarningLimit: 4096 },
+  // Tauri 从 tauri://localhost 提供资源，绝对路径 .// 会指向协议根，必须相对。
+  base: "./",
 });
