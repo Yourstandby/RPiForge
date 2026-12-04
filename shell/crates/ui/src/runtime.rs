@@ -44,6 +44,8 @@ pub enum KernelCommand {
     Compact,
     /// 文件 IO 权限档位（内核 configure_file_io）
     SetIoTier(crate::fileio::Tier),
+    /// 询问档下用户点了允许/拒绝
+    AnswerIo { id: String, allow: bool },
 }
 
 #[derive(Clone)]
@@ -78,6 +80,10 @@ impl RuntimeHandle {
 
     pub fn set_io_tier(&self, tier: crate::fileio::Tier) {
         let _ = self.tx.send(KernelCommand::SetIoTier(tier));
+    }
+
+    pub fn answer_io(&self, id: String, allow: bool) {
+        let _ = self.tx.send(KernelCommand::AnswerIo { id, allow });
     }
 }
 
@@ -159,7 +165,23 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         .lock()
                         .map(|guard| guard.control.io_tier)
                         .unwrap_or(crate::fileio::Tier::ReadOnly);
-                    if let Some(reply) = crate::fileio::reply(&value, tier) {
+                    if value.get("type").and_then(|v| v.as_str()) == Some("file_io_request")
+                        && tier.needs_approval()
+                    {
+                        // 询问档：不自动应答，入队等用户点。内核那边会一直等（它自己带超时）
+                        if let (Some(id), Some(pending)) = (
+                            value.get("requestId").and_then(|v| v.as_str()),
+                            crate::controls::pending_io(&value),
+                        ) {
+                            let _ = id;
+                            if let Ok(mut guard) = state.lock() {
+                                let list = std::sync::Arc::make_mut(&mut guard.control.pending_io);
+                                if !list.iter().any(|item| item.id == pending.id) {
+                                    list.push(pending);
+                                }
+                            }
+                        }
+                    } else if let Some(reply) = crate::fileio::reply(&value, tier) {
                         let _ = session.call(reply).await;
                     }
                     if let Some(reply) = crate::controls::deny_frame(&value) {
@@ -297,6 +319,30 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                 }
                             }
                             Err(error) => set_control_error(&state, error.to_string()),
+                        }
+                    }
+                }
+                // 询问档：用户点完允许/拒绝，按原请求执行或直接拒绝
+                Some(KernelCommand::AnswerIo { id, allow }) => {
+                    let request = state.lock().ok().and_then(|mut guard| {
+                        let list = std::sync::Arc::make_mut(&mut guard.control.pending_io);
+                        let index = list.iter().position(|item| item.id == id)?;
+                        Some(list.remove(index))
+                    });
+                    if let Some(pending) = request {
+                        let reply = if allow {
+                            crate::fileio::reply(&pending.request, crate::fileio::Tier::Write)
+                        } else {
+                            Some(crate::fileio::denied(&pending.id, "用户拒绝了这次文件访问"))
+                        };
+                        if let Some(reply) = reply {
+                            let _ = session.call(reply).await;
+                        }
+                        if let Ok(mut guard) = state.lock() {
+                            guard.control.notice = Some((
+                                format!("{}：{}", if allow { "已允许" } else { "已拒绝" }, pending.summary),
+                                std::time::Instant::now(),
+                            ));
                         }
                     }
                 }

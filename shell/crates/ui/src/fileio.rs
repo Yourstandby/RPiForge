@@ -21,6 +21,8 @@ pub enum Tier {
     ReadOnly,
     /// 可写：readText=true / writeText=true
     Write,
+    /// 询问：能力声明按可写来（否则内核不会问），但每个请求都要用户点一下
+    Ask,
 }
 
 impl Tier {
@@ -28,11 +30,17 @@ impl Tier {
         match self {
             Tier::ReadOnly => "只读",
             Tier::Write => "可写",
+            Tier::Ask => "询问",
         }
     }
 
     pub fn write_enabled(self) -> bool {
-        matches!(self, Tier::Write)
+        matches!(self, Tier::Write | Tier::Ask)
+    }
+
+    /// 每个请求是否要先问用户（询问档）
+    pub fn needs_approval(self) -> bool {
+        matches!(self, Tier::Ask)
     }
 }
 
@@ -136,6 +144,9 @@ mod tests {
             configure_frame(Tier::Write),
             json!({"type":"configure_file_io","readText":true,"writeText":true})
         );
+        // 询问档也要声明可写，否则内核根本不会把写请求派过来
+        assert_eq!(configure_frame(Tier::Ask)["writeText"], json!(true));
+        assert!(Tier::Ask.needs_approval() && !Tier::Write.needs_approval());
     }
 
     #[test]

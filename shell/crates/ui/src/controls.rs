@@ -300,10 +300,40 @@ pub fn beep() {
     }
 }
 
-/// 内核没声明某条命令时的统一错误文案（runtime 用它写状态行）。
+/// 内核对不上命令时的统一错误文案（runtime 用它写状态行）。
 pub fn capability_error(command: &str) -> String {
     format!("内核未声明 {command}")
 }
+
+/// 把一条 file_io_request 变成「等人批准」的队列项。摘要要能让人一眼看出读还是写、哪个文件。
+pub fn pending_io(value: &Value) -> Option<crate::state::PendingIo> {
+    let id = value.get("requestId").and_then(|v| v.as_str())?.to_string();
+    let operation = value.get("operation").and_then(|v| v.as_str()).unwrap_or_default();
+    let path = value.get("path").and_then(|v| v.as_str()).unwrap_or_default();
+    let verb = match operation {
+        "read_text_file" => "读取",
+        "write_text_file" => "写入",
+        _ => "访问",
+    };
+    Some(crate::state::PendingIo {
+        id,
+        summary: format!("{verb} {}", shorten_path(path)),
+        request: std::sync::Arc::new(value.clone()),
+    })
+}
+
+/// 只保留路径尾部，卡片一行放得下
+pub fn shorten_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 {
+        return normalized;
+    }
+    format!("…/{}", parts[parts.len() - 2..].join("/"))
+}
+
+/// 审批卡片的位置：画布顶部一条，不压住转录首行也不用挤进输入卡
+pub const APPROVAL_RECT: Rect = Rect { min: pos2(292.0, 96.0), max: pos2(813.0, 140.0) };
 
 // ---------------------------------------------------------------- 菜单项
 
@@ -359,7 +389,7 @@ fn thinking_items(snap: &Snapshot) -> Vec<Item> {
 
 fn io_items(snap: &Snapshot) -> Vec<Item> {
     use crate::fileio::Tier;
-    [Tier::ReadOnly, Tier::Write]
+    [Tier::ReadOnly, Tier::Write, Tier::Ask]
         .iter()
         .map(|tier| Item::row(tier.label(), tier.label(), snap.control.io_tier == *tier))
         .collect()
@@ -481,6 +511,49 @@ pub fn apply(
         open = if open == Open::Model { Open::None } else { Open::Model };
     }
 
+    // ---- 审批卡片（询问档）：内核在等应答，不点就一直挂着 ----
+    if let Some(first) = snap.control.pending_io.first() {
+        let card = APPROVAL_RECT;
+        let painter = ui.painter().clone();
+        crate::shell::soft_shadow(&painter, card, 12.0, 6.0, 14.0, 2);
+        painter.rect_filled(card, theme::corner(12.0), theme::color(p.bg_elevated));
+        painter.rect_stroke(
+            card,
+            theme::corner(12.0),
+            egui::Stroke::new(1.0, theme::color(p.border)),
+            egui::StrokeKind::Inside,
+        );
+        let mut headline = format!("内核想{}", first.summary);
+        if snap.control.pending_io.len() > 1 {
+            headline.push_str(&format!("（还有 {} 条）", snap.control.pending_io.len() - 1));
+        }
+        text(&painter, card.left() + 14.0, card.top() + 8.0, 12.0, theme::color(p.ink), &headline);
+        text(
+            &painter,
+            card.left() + 14.0,
+            card.top() + 26.0,
+            11.0,
+            theme::color(p.ink_faint),
+            "原生壳按你的选择去执行；拒绝会把原因回给内核",
+        );
+        let allow = Rect::from_min_size(pos2(card.right() - 148.0, card.top() + 10.0), vec2(62.0, 24.0));
+        let deny = Rect::from_min_size(pos2(card.right() - 78.0, card.top() + 10.0), vec2(62.0, 24.0));
+        painter.rect_filled(allow, theme::corner(6.0), theme::color(p.accent));
+        painter.rect_filled(deny, theme::corner(6.0), theme::color(p.bg_selected));
+        text(&painter, allow.left() + 18.0, allow.top() + 4.0, 12.0, egui::Color32::WHITE, "允许");
+        text(&painter, deny.left() + 18.0, deny.top() + 4.0, 12.0, theme::color(p.ink_muted), "拒绝");
+        if ui.interact(allow, egui::Id::new("rpiforge-io-allow"), egui::Sense::click()).clicked() {
+            if let Some(handle) = handle {
+                handle.answer_io(first.id.clone(), true);
+            }
+        }
+        if ui.interact(deny, egui::Id::new("rpiforge-io-deny"), egui::Sense::click()).clicked() {
+            if let Some(handle) = handle {
+                handle.answer_io(first.id.clone(), false);
+            }
+        }
+    }
+
     if open == Open::None {
         ctx.data_mut(|d| d.insert_temp(open_id(), open));
         return;
@@ -584,6 +657,8 @@ fn dispatch(open: Open, key: &str, snap: &Snapshot, shared: Option<&Shared>, han
         Open::Io => {
             let tier = if key == crate::fileio::Tier::Write.label() {
                 crate::fileio::Tier::Write
+            } else if key == crate::fileio::Tier::Ask.label() {
+                crate::fileio::Tier::Ask
             } else {
                 crate::fileio::Tier::ReadOnly
             };
@@ -615,17 +690,25 @@ mod io_menu_tests {
     use super::*;
 
     #[test]
-    fn 权限菜单只有两档且当前档位打勾() {
+    fn 权限菜单三档且待批准请求有摘要() {
         let mut snap = Snapshot::idle(std::path::Path::new("/tmp"));
         snap.control.io_tier = crate::fileio::Tier::ReadOnly;
         let items = io_items(&snap);
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
         assert_eq!(items[0].label, "只读");
         assert!(items[0].active, "默认档位要打勾");
-        snap.control.io_tier = crate::fileio::Tier::Write;
+        snap.control.io_tier = crate::fileio::Tier::Ask;
         let items = io_items(&snap);
-        assert!(items[1].active);
+        assert!(items[2].active);
         assert!(!items[0].active);
+
+        let read = json!({"type":"file_io_request","requestId":"r9","operation":"read_text_file","path":"C:/repo/src/main.rs"});
+        let pending = pending_io(&read).expect("要入队");
+        assert_eq!(pending.id, "r9");
+        assert!(pending.summary.contains("读取") && pending.summary.ends_with("src/main.rs"));
+        let write = json!({"type":"file_io_request","requestId":"w9","operation":"write_text_file","path":"a.txt","content":"x"});
+        assert!(pending_io(&write).unwrap().summary.contains("写入"));
+        assert!(pending_io(&json!({"type":"file_io_request"})).is_none());
     }
 }
 

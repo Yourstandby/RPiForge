@@ -300,7 +300,9 @@ impl eframe::App for App {
             self.refresh_sessions();
             // 右栏 git 面板：每 120 帧读一次（fork git 在 Windows 上 ~30ms，不能每帧做）
             if let Some(summary) = git::summary(&self.cwd) {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-git-summary"), summary));
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("rpiforge-git-summary"), (summary, self.cwd.clone()))
+                });
             }
         }
 

@@ -105,35 +105,196 @@ pub fn merge(status: Vec<(char, String)>, numstat: Vec<(String, i64, i64)>) -> V
     files
 }
 
+/// 一条 diff 行：'+' 新增 / '-' 删除 / ' ' 上下文 / '@' hunk 头
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: char,
+    pub text: String,
+}
+
+/// 面板最多显示多少行 diff（再多没人看，还会拖慢绘制）
+pub const MAX_DIFF_LINES: usize = 400;
+
+/// 跑 git diff 并解析。只看相对 HEAD 的改动（含暂存）：够回答「我改了什么」。
+pub fn diff(cwd: &Path, path: &str) -> Vec<DiffLine> {
+    let text = run_git(cwd, &["diff", "--no-color", "-U3", "HEAD", "--", path])
+        .or_else(|| run_git(cwd, &["diff", "--no-color", "-U3", "--", path]))
+        .unwrap_or_default();
+    let mut lines = parse_diff(&text);
+    lines.truncate(MAX_DIFF_LINES);
+    lines
+}
+
+/// 解析 unified diff：丢掉文件头（diff --git / index / --- / +++），保留 hunk 与正文。
+pub fn parse_diff(text: &str) -> Vec<DiffLine> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("diff --git") || line.starts_with("index ") {
+            continue;
+        }
+        if line.starts_with("--- ") || line.starts_with("+++ ") {
+            continue;
+        }
+        let kind = match line.chars().next() {
+            Some('+') => '+',
+            Some('-') => '-',
+            Some('@') => '@',
+            _ => ' ',
+        };
+        let body = if kind == '@' {
+            line.to_string()
+        } else if line.is_empty() {
+            String::new()
+        } else {
+            line.chars().skip(1).collect()
+        };
+        out.push(DiffLine { kind, text: body });
+    }
+    out
+}
+
 /// 右栏面板：分支 + 改动清单（状态码 / 路径 / 增删行数）。
 /// 这是原生侧自己的排版（Web 的 Git 面板 DOM 还没抓），所以只用令牌与 11px 文本，
 /// 不引新的视觉语言。行数超出一屏就截断——面板不做滚动，别装作能滚。
-pub fn draw_panel(painter: &egui::Painter, t: &crate::theme::Theme, rect: egui::Rect, summary: &Summary) {
+pub fn draw_panel(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    t: &crate::theme::Theme,
+    rect: egui::Rect,
+    cwd: &Path,
+    summary: &Summary,
+) {
     use crate::shell::text;
     use crate::theme;
 
     let p = t.palette;
     let faint = theme::color(p.ink_faint);
     let muted = theme::color(p.ink_muted);
+    let ink = theme::color(p.ink);
+    let accent = theme::color(p.accent);
+    let danger = theme::color(p.danger);
+
     text(painter, rect.left() + 12.0, rect.top() + 10.0, 11.0, faint, &format!("分支 {}", summary.branch));
-    let mut y = rect.top() + 32.0;
     if summary.files.is_empty() {
-        text(painter, rect.left() + 12.0, y, 11.0, faint, "工作区干净");
+        text(painter, rect.left() + 12.0, rect.top() + 32.0, 11.0, faint, "工作区干净");
         return;
     }
-    for file in summary.files.iter() {
-        if y + 16.0 > rect.bottom() - 8.0 {
+
+    // 列表与 diff 各自滚动：滚轮落在哪半边就滚哪个
+    let list_key = egui::Id::new("rpiforge-git-list-scroll");
+    let diff_key = egui::Id::new("rpiforge-git-diff-scroll");
+    let selected_key = egui::Id::new("rpiforge-git-selected");
+    let cache_key = egui::Id::new("rpiforge-git-diff-cache");
+    let mut list_scroll = ui.ctx().data(|d| d.get_temp::<f32>(list_key)).unwrap_or(0.0);
+    let mut diff_scroll = ui.ctx().data(|d| d.get_temp::<f32>(diff_key)).unwrap_or(0.0);
+    let selected: Option<String> = ui.ctx().data(|d| d.get_temp(selected_key));
+
+    let list_top = rect.top() + 30.0;
+    let list_bottom = rect.bottom() - 8.0;
+    let row_h = 18.0;
+    let visible_rows = (((list_bottom - list_top) / row_h) as usize).min(summary.files.len());
+
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+    if let Some(pos) = pointer {
+        if rect.contains(pos) && wheel.abs() > 0.0 {
+            if pos.y < (list_top + list_bottom) * 0.5 {
+                list_scroll = (list_scroll - wheel).max(0.0);
+            } else {
+                diff_scroll = (diff_scroll - wheel).max(0.0);
+            }
+        }
+    }
+    let max_list_scroll = (summary.files.len() as f32 * row_h - (list_bottom - list_top)).max(0.0);
+    list_scroll = list_scroll.min(max_list_scroll);
+
+    for (index, file) in summary.files.iter().enumerate().skip((list_scroll / row_h) as usize) {
+        let y = list_top + index as f32 * row_h - list_scroll;
+        if y + row_h > list_bottom {
             break;
         }
+        let row = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, y - 2.0), egui::vec2(rect.width() - 12.0, row_h));
+        let active = selected.as_deref() == Some(file.path.as_str());
+        if active {
+            painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_selected));
+        }
         let color = if file.status == '?' { faint } else { muted };
-        text(painter, rect.left() + 12.0, y, 11.0, color, &format!("{}  {}", file.status, shorten(&file.path, 34)));
+        text(painter, row.left() + 6.0, y, 11.0, color, &format!("{}  {}", file.status, shorten(&file.path, 32)));
         if file.added != 0 || file.removed != 0 {
             let stats = format!("+{} -{}", file.added, file.removed);
             let width = stats.chars().count() as f32 * 6.2;
-            text(painter, rect.right() - width - 12.0, y, 11.0, faint, &stats);
+            text(painter, row.right() - width - 4.0, y, 11.0, faint, &stats);
         }
-        y += 18.0;
+        if ui
+            .interact(row, egui::Id::new(("rpiforge-git-row", index)), egui::Sense::click())
+            .clicked()
+        {
+            let path = file.path.clone();
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(selected_key, path.clone());
+                d.insert_temp(diff_key, 0.0f32);
+                d.insert_temp(cache_key, (path.clone(), Vec::<DiffLine>::new()));
+            });
+        }
     }
+    let _ = visible_rows;
+
+    // 选中文件的 diff（缓存 1.5 秒：git diff 要 fork 进程，不能每帧跑）
+    if let Some(path) = selected {
+        let cached = ui
+            .ctx()
+            .data(|d| d.get_temp::<(String, Vec<DiffLine>)>(cache_key));
+        let lines = match cached {
+            Some((cached_path, lines)) if cached_path == path && !lines.is_empty() => lines,
+            _ => {
+                let lines = diff(cwd, &path);
+                ui.ctx().data_mut(|d| d.insert_temp(cache_key, (path.clone(), lines.clone())));
+                lines
+            }
+        };
+        let diff_top = list_bottom - 6.0;
+        painter.line_segment(
+            [egui::pos2(rect.left() + 10.0, diff_top), egui::pos2(rect.right() - 10.0, diff_top)],
+            egui::Stroke::new(1.0, theme::color(p.border_subtle)),
+        );
+        let body_top = diff_top + 10.0;
+        let line_h = 15.0;
+        let rows = (((rect.bottom() - body_top) / line_h) as usize).max(1);
+        let max_scroll = (lines.len() as f32 * line_h - rows as f32 * line_h).max(0.0);
+        diff_scroll = diff_scroll.min(max_scroll);
+        let clipped = painter.with_clip_rect(rect);
+        for (index, line) in lines.iter().enumerate().skip((diff_scroll / line_h) as usize) {
+            let y = body_top + index as f32 * line_h - diff_scroll;
+            if y + line_h > rect.bottom() {
+                break;
+            }
+            let (color, prefix) = match line.kind {
+                '+' => (accent, "+"),
+                '-' => (danger, "-"),
+                '@' => (muted, ""),
+                _ => (muted, " "),
+            };
+            let shown = if line.text.chars().count() > 84 {
+                let head: String = line.text.chars().take(84).collect();
+                format!("{prefix}{head}")
+            } else {
+                format!("{prefix}{}", line.text)
+            };
+            let _ = ink;
+            clipped.text(
+                egui::pos2(rect.left() + 10.0, y),
+                egui::Align2::LEFT_TOP,
+                shown,
+                egui::FontId::new(11.5, egui::FontFamily::Monospace),
+                color,
+            );
+        }
+    }
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(list_key, list_scroll);
+        d.insert_temp(diff_key, diff_scroll);
+    });
 }
 
 /// 路径太长时保留尾部（文件名比上层目录有用），前面用省略号。
@@ -179,6 +340,27 @@ mod tests {
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.rs", "b.rs"]);
         assert_eq!((files[1].added, files[1].removed), (5, 1));
         assert_eq!(files[0].added, 0);
+    }
+
+    #[test]
+    fn diff_解析丢掉文件头保留增删() {
+        let raw = "diff --git a/x.rs b/x.rs
+index 111..222 100644
+--- a/x.rs
++++ b/x.rs
+@@ -1,2 +1,2 @@
+-old line
++new line
+ context
+";
+        let lines = parse_diff(raw);
+        assert_eq!(lines.len(), 4, "文件头三行要丢掉");
+        assert_eq!(lines[0].kind, '@');
+        assert_eq!(lines[1].kind, '-');
+        assert_eq!(lines[1].text, "old line");
+        assert_eq!(lines[2].kind, '+');
+        assert_eq!(lines[3].kind, ' ');
+        assert_eq!(lines[3].text, "context");
     }
 
     #[test]

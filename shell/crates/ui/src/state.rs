@@ -102,8 +102,19 @@ pub struct Control {
     pub sound: bool,
     /// 内核跑完一轮的次数（agent_settled），界面拿它和自己记住的值比来决定响不响
     pub beeps: u64,
-    /// 壳愿意承担的文件 IO 范围（只读 / 可写），用 configure_file_io 告知内核
+    /// 壳愿意承担的文件 IO 范围（只读 / 可写 / 询问），用 configure_file_io 告知内核
     pub io_tier: crate::fileio::Tier,
+    /// 询问档下等用户点「允许/拒绝」的请求（内核那边在等应答）
+    pub pending_io: Arc<Vec<PendingIo>>,
+}
+
+/// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
+#[derive(Clone, Debug)]
+pub struct PendingIo {
+    pub id: String,
+    /// 给人看的一行摘要（读/写 + 路径）
+    pub summary: String,
+    pub request: Arc<serde_json::Value>,
 }
 
 impl Default for Control {
@@ -126,6 +137,7 @@ impl Default for Control {
             sound: false,
             beeps: 0,
             io_tier: crate::fileio::Tier::ReadOnly,
+            pending_io: Arc::new(Vec::new()),
         }
     }
 }
