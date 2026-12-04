@@ -32,6 +32,8 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 | `rail.rs` | 右侧图标栏的选中态（bg-selected 底 + 2×24 强调色指示条） |
 | `git.rs` | 右栏 Git 面板后端：跑 git 取 status/numstat、解析、画改动清单（live 每 120 帧刷新） |
 | `fileio.rs` | 文件 IO 服务：内核派 read/write 时按权限档位真去读写并应答（形状照 rpc/file_io.rs） |
+| `markdown.rs` | 轻量 markdown（标题/列表/引用/粗体/行内代码）+ 代码高亮（关键字/字符串/注释/数字） |
+| `journal.rs` | 壳侧日志：命令落盘 + 事件离线重放（--replay / --journal 排障入口） |
 | `icons.rs` | **生成文件**：Web 侧 39 个 svg 的位置/描边/颜色/path（scripts/export-icons.mjs） |
 | `svg.rs` | SVG path 折线化渲染（M/L/H/V/C/S/Q/T/A/Z + CIRCLE/RECT/LINE 哨兵） |
 | `theme.rs` | 令牌 → egui 类型的唯一转换点，原生侧不写颜色字面量 |
@@ -208,6 +210,11 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 | 外部工具请求 | 壳裁决 | 立刻回 cancelled（原生壳没有宿主实现），原因写状态行，不让内核干等 |
 | 权限档位（盾牌） | 决定允许哪些动作 | configure_file_io 声明 readText / writeText；只读档拒写、可写档落盘后回空 result |
 | 文件 IO 请求 | 内核把读/写派给壳 | file_io_request 应答：读回 result.content（支持 line/limit/maxBytes），写回 result:{}，拒绝回 error{code,message} |
+| 权限「询问」档 | 每次访问都要点一下 | 请求入队 + 画布顶部审批卡片（允许/拒绝），批准后按原请求执行 |
+| 右栏 Git 面板 | 看改动、看 diff | 点行选中 → 下方显示 git diff；列表与 diff 各自滚轮滚动 |
+| 会话行叉号 | 删除会话 | 悬停出现，点了从磁盘删掉内核会话文件并刷新列表 |
+| @ 引用 / 拖拽 | 引用文件 | 草稿里 @ 触发 git ls-files 补全（最多 6 条）；拖文件进窗口追加 @路径 |
+| 输入卡多行 | 长 prompt 展开 | 向上长（最多 4 行），工具行与发送键位置不动 |
 
 每个交互的判定逻辑都抽成了纯函数并单测（`should_send` / `sessions::matches` /
 `rail::rect_at` / `state::reset_for_new_session`），不靠手点验证。
@@ -220,6 +227,8 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
   只读 / 可写两档自动策略；「询问」等于把请求挂住，没有卡片就是死等，所以没做
 - 外部工具（external_tool_request）：仍然只拒绝——「允许」要求壳自己执行浏览器/桌面这类工具，
   没有宿主实现时批准等于骗人
-- 右栏面板：只有改动清单，点行不展开 diff、列表不滚动（下一轮）
+- 会话重命名：只有删除，没有内联改名（要一个输入态 + 落盘改名的确认流程）
+- 外部工具的宿主实现（浏览器/桌面集成）：仍只拒绝
+- 代码块高亮只做四类 token（关键字/字符串/注释/数字），不做完整词法
 - 右栏选中的面板内容：原生侧只有「暂无项目」，文件/Git 面板未实现
 - 附件、图片生成、派发到别处（@ 引用、拖拽）：需要文件对话框与多机协作

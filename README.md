@@ -12,7 +12,8 @@
 壳与内核之间只有 `rpi --mode rpc` 的 JSONL 帧。升级 = 移指针 + 跑契约校验。
 
 ```bash
-sh scripts/verify-all.sh          # 全部门禁：零改动 + 单测 + 真机冒烟（推荐入口）
+sh scripts/verify-all.sh          # 全部门禁：零改动 + 单测 + 金图 + parity + 真机冒烟（推荐入口）
+sh scripts/verify-all.sh --fast   # 快循环：跳过抓图与 live 冒烟
 sh scripts/check-core.sh          # 只做零改动 + 基线校验
 sh scripts/upgrade-core.sh <tag>  # 升级内核，校验失败自动退回
 ```
@@ -54,6 +55,8 @@ cargo run -p rpiforge-shell
 | `docs/plan/migration.md` | P0–P5 落地顺序 |
 | `docs/dev/run.md` | 本地构建与运行 |
 | `docs/dev/compile-speed.md` | 编译时间实测与省时间手段（前端改动零编译、后端增量 6.5s） |
+| `docs/dev/ui-parity.md` | 逐元素一致性审计报告（parity：缺元素 / 多画 / 偏差） |
+| `docs/dev/release.md` | 一条命令验完、打包、内核升级演练与回滚 |
 
 ## 现状
 
