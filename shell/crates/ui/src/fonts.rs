@@ -137,10 +137,13 @@ pub fn install(ctx: &egui::Context) -> Vec<String> {
         .families
         .insert(egui::FontFamily::Name(Arc::from(BOLD_FAMILY)), bold);
 
-    if let Some((name, bytes)) = load_system(MONO) {
+    if let Some((src, bytes)) = load_system(MONO) {
+        // 注册名固定为 "mono"：family 里必须用注册名，不能用文件 stem（
+        // 曾经插入 "consola" 而注册成 "mono"，渲染代码块时直接 panic）
         add(&mut fonts, &mut loaded, "mono", bytes);
+        loaded.push(format!("mono-src={src}"));
         if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-            family.insert(0, name);
+            family.insert(0, "mono".to_string());
         }
     }
 

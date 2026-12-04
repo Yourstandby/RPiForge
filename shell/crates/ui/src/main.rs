@@ -38,6 +38,12 @@ struct Args {
     session_dir: Option<PathBuf>,
     // 连上内核后自动发一条 prompt（冒烟/自动化用；窗口交互以后再做）
     prompt: Option<String>,
+    /// 合成 N 条消息（性能测量用）
+    stress: usize,
+    /// 跑 N 帧后打印耗时统计并退出
+    bench: usize,
+    /// 关掉排版缓存与可视裁剪：对照基线
+    baseline_render: bool,
 }
 
 fn parse_args() -> Args {
@@ -50,6 +56,9 @@ fn parse_args() -> Args {
         kernel: None,
         session_dir: None,
         prompt: None,
+        stress: 0,
+        bench: 0,
+        baseline_render: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -83,6 +92,18 @@ fn parse_args() -> Args {
             "--prompt" => {
                 args.prompt = value;
                 i += 2;
+            }
+            "--stress" => {
+                args.stress = value.and_then(|v| v.parse().ok()).unwrap_or(0);
+                i += 2;
+            }
+            "--bench" => {
+                args.bench = value.and_then(|v| v.parse().ok()).unwrap_or(120);
+                i += 2;
+            }
+            "--baseline-render" => {
+                args.baseline_render = true;
+                i += 1;
             }
             "--live" => {
                 args.live = true;
@@ -123,6 +144,45 @@ struct App {
     live: bool,
     /// Composer 的草稿（只在绘制线程里，不进共享状态）
     draft: String,
+    view: transcript::View,
+    render: transcript::RenderOptions,
+    samples: Vec<f32>,
+    bench_frames: usize,
+}
+
+impl App {
+    fn report_bench(&self) {
+        if self.samples.is_empty() {
+            println!("bench: 没有采样");
+            return;
+        }
+        let mut s = self.samples.clone();
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pick = |q: f64| s[(((s.len() - 1) as f64 * q) as usize).min(s.len() - 1)];
+        let mean = s.iter().sum::<f32>() / s.len() as f32;
+        let (blocks, total) = self.view.stats();
+        println!(
+            "bench: {} 帧（预热 5 帧不计）  p50 {:.2}ms  p95 {:.2}ms  max {:.2}ms  均值 {:.2}ms  ≈{:.0} fps",
+            s.len(),
+            pick(0.5),
+            pick(0.95),
+            s[s.len() - 1],
+            mean,
+            1000.0 / mean.max(0.001) as f64
+        );
+        println!(
+            "转录: {} 块 / 总高 {:.0}px / 滚动 {:.0} of {:.0}",
+            blocks,
+            total,
+            self.view.scroll,
+            self.view.max_scroll()
+        );
+        println!(
+            "渲染: cache={} cull={}",
+            self.render.cache,
+            self.render.cull
+        );
+    }
 }
 
 impl eframe::App for App {
@@ -157,12 +217,36 @@ impl eframe::App for App {
             );
         }
 
-        let send = shell::draw(ui, &theme::Theme::new(self.mode), &self.assets, &self.snap, &mut self.draft);
+        // 滚动：滚轮 + Home/End（有输入焦点时让给输入框）
+        let focus_free = ctx.memory(|m| m.focused().is_none());
+        let (wheel, home, end) = ui.input(|i| {
+            (
+                i.smooth_scroll_delta.y,
+                focus_free && i.key_pressed(egui::Key::Home),
+                focus_free && i.key_pressed(egui::Key::End),
+            )
+        });
+        let scroll = transcript::ScrollInput { wheel, to_home: home, to_end: end };
+
+        let draw_start = Instant::now();
+        let send = shell::draw(
+            ui,
+            &theme::Theme::new(self.mode),
+            &self.assets,
+            &self.snap,
+            &mut self.draft,
+            &mut self.view,
+            scroll,
+            self.render,
+        );
+        let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = send {
             // 乐观上屏：用户消息立刻进转录，不等内核回来
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.messages.push(state::Message { role: state::Role::User, text: text.clone() });
+                    let messages = std::sync::Arc::make_mut(&mut guard.messages);
+                    messages.push(state::Message { role: state::Role::User, text: text.clone() });
+                    guard.revision += 1;
                     guard.prompt_error = None;
                 }
             }
@@ -171,6 +255,20 @@ impl eframe::App for App {
             }
         }
         self.frames += 1;
+
+        if self.bench_frames > 0 {
+            // 前几帧要建字体 atlas 与排版缓存，不计入统计
+            if self.frames > 5 {
+                self.samples.push(draw_ms);
+            }
+            if self.frames as usize >= self.bench_frames {
+                self.report_bench();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            ctx.request_repaint();
+            return;
+        }
 
         let Some(path) = self.shot.clone() else { return };
         let waited = self.wait_events == 0
@@ -207,7 +305,8 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let args = parse_args();
     // shot 模式默认不连内核：金图基线是「没有内核」的那一帧
-    let live = args.live || args.shot.is_none();
+    // bench 模式不需要内核（要的是一帧的渲染成本）
+    let live = args.live || (args.shot.is_none() && args.bench == 0);
     let session_dir = args
         .session_dir
         .clone()
@@ -215,6 +314,28 @@ fn main() -> eframe::Result {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     let shared = state::UiState::shared(session_dir.clone());
+    if args.stress > 0 {
+        // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）
+        if let Ok(mut guard) = shared.lock() {
+            let mut messages = Vec::with_capacity(args.stress);
+            for i in 0..args.stress {
+                let text = if i % 7 == 3 {
+                    format!(
+                        "第 {i} 条：看这段代码\n```rust\nfn main() {{ println!(\"{i}\"); }}\n```\n结束"
+                    )
+                } else {
+                    format!("第 {i} 条消息：这是一段用于压测的模拟正文，长度接近真实回复，用来把排版与裁剪的压力压出来。")
+                };
+                messages.push(state::Message {
+                    role: if i % 2 == 0 { state::Role::User } else { state::Role::Assistant },
+                    text,
+                });
+            }
+            guard.messages = std::sync::Arc::new(messages);
+            guard.engine = state::Engine::Ready { model: "bench".into() };
+            guard.revision += 1;
+        }
+    }
     let mut handle = None;
     if live {
         let kernel = args.kernel.clone().unwrap_or_else(default_kernel);
@@ -278,6 +399,14 @@ fn main() -> eframe::Result {
                 started: Instant::now(),
                 live,
                 draft: String::new(),
+                view: transcript::View::default(),
+                render: if args.baseline_render {
+                    transcript::RenderOptions { cache: false, cull: false }
+                } else {
+                    transcript::RenderOptions::default()
+                },
+                samples: Vec::new(),
+                bench_frames: args.bench,
             }))
         }),
     )

@@ -44,9 +44,12 @@ pub struct Message {
 
 pub struct UiState {
     pub engine: Engine,
-    pub messages: Vec<Message>,
-    /// 正在流式输出的助手文本（还没落进 messages）
-    pub streaming: String,
+    /// Arc 而不是 Vec：每帧快照只拷指针（O(1)），否则消息一多，光是 clone 就吃掉帧预算
+    pub messages: Arc<Vec<Message>>,
+    /// 正在流式输出的助手文本（还没落进 messages）。同样用 Arc<str>，改一次拷一次
+    pub streaming: Arc<str>,
+    /// 消息/流式内容每变一次 +1，渲染侧用它判断缓存是否失效
+    pub revision: u64,
     pub events: usize,
     pub last_event: String,
     pub prompt_error: Option<String>,
@@ -58,8 +61,9 @@ impl UiState {
     pub fn new(session_dir: PathBuf) -> Self {
         Self {
             engine: Engine::Connecting,
-            messages: Vec::new(),
-            streaming: String::new(),
+            messages: Arc::new(Vec::new()),
+            streaming: Arc::from(""),
+            revision: 0,
             events: 0,
             last_event: String::new(),
             prompt_error: None,
@@ -77,6 +81,7 @@ impl UiState {
             engine: self.engine.clone(),
             messages: self.messages.clone(),
             streaming: self.streaming.clone(),
+            revision: self.revision,
             events: self.events,
             last_event: self.last_event.clone(),
             prompt_error: self.prompt_error.clone(),
@@ -89,8 +94,9 @@ pub type Shared = Arc<Mutex<UiState>>;
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub engine: Engine,
-    pub messages: Vec<Message>,
-    pub streaming: String,
+    pub messages: Arc<Vec<Message>>,
+    pub streaming: Arc<str>,
+    pub revision: u64,
     pub events: usize,
     pub last_event: String,
     pub prompt_error: Option<String>,
@@ -107,6 +113,11 @@ impl Snapshot {
 
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.streaming.trim().is_empty()
+    }
+
+    /// 消息数量：转录的虚拟化按它判断缓存是否过期（配合 revision）
+    pub fn message_count(&self) -> usize {
+        self.messages.len()
     }
 
     /// 状态行文案：与 Web 侧同一套语义（就绪 / 启动中 / 失败）。

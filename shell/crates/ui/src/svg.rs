@@ -6,40 +6,54 @@
 //! 覆盖 lucide 实际用到的子集：M m L l H h V v C c S s Q q T t A a Z z，
 //! 外加 probe-icons.js 产生的 CIRCLE / RECT / LINE 三个哨兵。所有 viewBox 都是 0 0 24 24。
 
+use std::sync::OnceLock;
+
 use eframe::egui::{self, pos2, Color32, Pos2, Stroke};
 
 use crate::icons::{Icon, ICONS};
 use crate::theme::{self, Theme};
 
+/// 折线化结果只算一次：39 个图标的 path 解析 + 贝塞尔/弧采样是纯几何计算，
+/// 每帧重算是纯浪费（原先每帧 ~2400 字符的解析 + 上千次采样）。
+static GEO: OnceLock<Vec<Vec<Vec<(f32, f32)>>>> = OnceLock::new();
+
+fn geo() -> &'static Vec<Vec<Vec<(f32, f32)>>> {
+    GEO.get_or_init(|| {
+        ICONS
+            .iter()
+            .map(|icon| icon.shapes.iter().flat_map(|shape| flatten(shape)).collect())
+            .collect()
+    })
+}
+
 pub fn draw_all(painter: &egui::Painter, t: &Theme) {
-    for icon in ICONS {
+    let cache = geo();
+    for (idx, icon) in ICONS.iter().enumerate() {
         let color = if icon.tok.is_empty() {
             Color32::from_rgb(icon.rgb[0], icon.rgb[1], icon.rgb[2])
         } else {
             let fallback = rpiforge_theme::Rgba::opaque(icon.rgb[0], icon.rgb[1], icon.rgb[2]);
             theme::color(t.palette.get(icon.tok).unwrap_or(fallback))
         };
-        draw_icon(painter, icon, color);
+        draw_icon(painter, &cache[idx], icon, color);
     }
 }
 
-fn draw_icon(painter: &egui::Painter, icon: &Icon, color: Color32) {
+fn draw_icon(painter: &egui::Painter, polys: &[Vec<(f32, f32)>], icon: &Icon, color: Color32) {
     let sx = icon.w / 24.0;
     let sy = icon.h / 24.0;
     let scale = sx.min(sy);
     let stroke = Stroke::new((icon.stroke * scale).max(0.6), color);
     let map = |x: f32, y: f32| pos2(icon.x + x * sx, icon.y + y * sy);
-    for shape in icon.shapes {
-        for poly in flatten(shape) {
-            let pts: Vec<Pos2> = poly.iter().map(|(x, y)| map(*x, *y)).collect();
-            match pts.len() {
-                0 => {}
-                1 => {
-                    painter.circle_filled(pts[0], stroke.width * 0.5, color);
-                }
-                _ => {
-                    painter.add(egui::Shape::line(pts, stroke));
-                }
+    for poly in polys {
+        let pts: Vec<Pos2> = poly.iter().map(|(x, y)| map(*x, *y)).collect();
+        match pts.len() {
+            0 => {}
+            1 => {
+                painter.circle_filled(pts[0], stroke.width * 0.5, color);
+            }
+            _ => {
+                painter.add(egui::Shape::line(pts, stroke));
             }
         }
     }

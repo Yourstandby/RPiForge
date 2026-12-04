@@ -9,7 +9,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rpiforge_core_rpc::{read_text_delta, LaunchOptions, RpcSession};
 use serde_json::{json, Value};
@@ -133,15 +133,19 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     guard.last_event = kind.clone();
 
     if let Some(delta) = read_text_delta(value) {
-        guard.streaming.push_str(&delta);
+        let mut text = guard.streaming.to_string();
+        text.push_str(&delta);
+        guard.streaming = text.into();
+        guard.revision += 1;
     }
 
     // message_end 带完整消息（权威）：content 是内容块数组，文本块拼起来，
     // 工具调用块单独成行——这样转录里能看出「模型调了哪个工具」。
     if kind == "message_end" {
         if let Some((role, text)) = extract_message(value) {
-            guard.streaming.clear();
-            guard.messages.push(Message { role, text });
+            guard.streaming = Arc::from("");
+            Arc::make_mut(&mut guard.messages).push(Message { role, text });
+            guard.revision += 1;
             return;
         }
     }
@@ -149,8 +153,10 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     // 兜底：如果内核没给 message_end（或给的是空的），用流式累计收一条
     let finished = kind == "turn_end" || kind == "agent_end" || kind == "agent_settled";
     if finished && !guard.streaming.trim().is_empty() {
-        let text = std::mem::take(&mut guard.streaming);
-        guard.messages.push(Message { role: Role::Assistant, text });
+        let text = guard.streaming.to_string();
+        guard.streaming = Arc::from("");
+        Arc::make_mut(&mut guard.messages).push(Message { role: Role::Assistant, text });
+        guard.revision += 1;
     }
 }
 

@@ -99,20 +99,35 @@ fn fill(painter: &egui::Painter, r: Rect, c: Color32) {
 
 /// 空会话画布的径向渐变：CSS 的 radial-gradient(ellipse at center, ...) 三档。
 /// 值不在 Palette 里（它们是渐变停靠点，不是令牌），来源是 tokens::RAW 的 empty-canvas。
+static CANVAS_MESH: std::sync::OnceLock<(egui::Mesh, egui::Mesh)> = std::sync::OnceLock::new();
+
+/// 渐变做成 Mesh 缓存：原先每帧 24×16=384 个 rect_filled（= 384 次 tessellation），
+/// 现在只建浅/深两份三角网格，之后每帧一次 mesh 绘制。
 fn empty_canvas(painter: &egui::Painter, r: Rect, mode: rpiforge_theme::Mode) {
-    let (inner, mid, outer) = match mode {
-        rpiforge_theme::Mode::Light => (
-            Color32::from_rgb(0xff, 0xff, 0xff),
-            Color32::from_rgb(0xf8, 0xfa, 0xfd),
-            Color32::from_rgb(0xee, 0xf3, 0xfb),
-        ),
-        rpiforge_theme::Mode::Dark => (
+    let (light, dark) =
+        CANVAS_MESH.get_or_init(|| (build_canvas_mesh(r, false), build_canvas_mesh(r, true)));
+    let mesh = match mode {
+        rpiforge_theme::Mode::Light => light,
+        rpiforge_theme::Mode::Dark => dark,
+    };
+    painter.add(egui::Shape::mesh(mesh.clone()));
+}
+
+fn build_canvas_mesh(r: Rect, dark: bool) -> egui::Mesh {
+    let (inner, mid, outer) = if dark {
+        (
             Color32::from_rgb(0x1b, 0x20, 0x28),
             Color32::from_rgb(0x17, 0x1a, 0x20),
             Color32::from_rgb(0x14, 0x16, 0x1a),
-        ),
+        )
+    } else {
+        (
+            Color32::from_rgb(0xff, 0xff, 0xff),
+            Color32::from_rgb(0xf8, 0xfa, 0xfd),
+            Color32::from_rgb(0xee, 0xf3, 0xfb),
+        )
     };
-    // 网格近似：24×16 个四边形，按归一化椭圆半径插值。够近，且比照抄 CSS 便宜。
+    let mut mesh = egui::Mesh::default();
     const NX: usize = 24;
     const NY: usize = 16;
     let cw = r.width() / NX as f32;
@@ -129,10 +144,14 @@ fn empty_canvas(painter: &egui::Painter, r: Rect, mode: rpiforge_theme::Mode) {
             } else {
                 lerp_color(mid, outer, (t - 0.55) / 0.45)
             };
-            let quad = Rect::from_min_size(pos2(r.left() + ix as f32 * cw, r.top() + iy as f32 * ch), vec2(cw + 0.5, ch + 0.5));
-            painter.rect_filled(quad, 0.0, c);
+            let quad = Rect::from_min_size(
+                pos2(r.left() + ix as f32 * cw, r.top() + iy as f32 * ch),
+                vec2(cw + 0.5, ch + 0.5),
+            );
+            mesh.add_colored_rect(quad, c);
         }
     }
+    mesh
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -147,6 +166,9 @@ pub fn draw(
     assets: &crate::assets::Assets,
     snap: &crate::state::Snapshot,
     draft: &mut String,
+    view: &mut crate::transcript::View,
+    scroll: crate::transcript::ScrollInput,
+    render: crate::transcript::RenderOptions,
 ) -> Option<String> {
     let p = t.palette;
     let mut send: Option<String> = None;
@@ -266,7 +288,7 @@ pub fn draw(
             empty_canvas(&painter, canvas, t.mode);
 
             // 空态与 Composer 各自成模块（路径独立，后续可并行改）
-            crate::transcript::draw(&painter, t, assets, canvas, snap);
+            crate::transcript::draw(&painter, t, assets, canvas, snap, view, scroll, render);
             // Composer 要拿 &mut Ui 放真正的输入框（IME 靠它），所以在这里消化掉发送动作
             send = crate::composer::draw(ui, &painter, t, snap, draft).send;
 
