@@ -634,7 +634,8 @@ pub fn draw(
                 .ctx()
                 .data(|d| d.get_temp(egui::Id::new("rpiforge-right-panel")))
                 .unwrap_or(0);
-            let git_data = if rail_active == 1 || panel_flag == 1 { git_data } else { None };
+            // 文件（1）与 Git（4）都用 git 数据；工具栏 Git 按钮也把它调出来
+            let git_data = if rail_active == 1 || rail_active == 4 || panel_flag == 1 { git_data } else { None };
             // rail 第 2 项 = 搜索面板：在仓库文件里过滤（输入框状态放 egui 临时数据）
             let searching = rail_active == 2;
             if searching {
@@ -695,7 +696,7 @@ pub fn draw(
                     summary,
                 ),
                 None if searching => {}
-                None if rail_active == 1 && panel_flag == 0 => {
+                None if (rail_active == 1 || rail_active == 4) && panel_flag == 0 => {
                     // Web 的空文件面板就是这一句，别自己加标题（金图会立刻指着它）
                     text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目")
                 }
@@ -704,14 +705,17 @@ pub fn draw(
                     text(&painter, right.left() + RAIL_W + 12.0, 66.0, 11.0, faint, "当前目录不是 git 仓库，没有可显示的改动");
                 }
                 None => {
-                    text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, &format!("面板 {}", rail_active));
-                    text(
+                    // 其余图标项各有自己的面板（任务 / 事件 / 历史 / 工具 / 进程 / 渲染 / 扩展 / 模型）
+                    crate::panel::draw(
+                        ui,
                         &painter,
-                        right.left() + RAIL_W + 12.0,
-                        66.0,
-                        11.0,
-                        faint,
-                        "还没做：先在文件面板里看改动，其它面板等下一轮",
+                        t,
+                        Rect::from_min_size(
+                            pos2(right.left() + RAIL_W, body_top),
+                            vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
+                        ),
+                        rail_active,
+                        snap,
                     );
                 }
             }

@@ -139,6 +139,8 @@ pub struct Control {
     pub compacting: bool,
     /// 一次性提示（例如「压缩已受理」），8 秒后自动过期，避免永久挂在状态行
     pub notice: Option<(String, Instant)>,
+    /// 最近 30 条事件类型（新的在前），事件面板用
+    pub recent_events: Arc<Vec<String>>,
     /// 完成提示音开关（壳侧偏好，不下发内核）
     pub sound: bool,
     /// 内核跑完一轮的次数（agent_settled），界面拿它和自己记住的值比来决定响不响
@@ -175,6 +177,7 @@ impl Default for Control {
             context: None,
             compacting: false,
             notice: None,
+            recent_events: Arc::new(Vec::new()),
             sound: false,
             beeps: 0,
             io_tier: crate::fileio::Tier::ReadOnly,

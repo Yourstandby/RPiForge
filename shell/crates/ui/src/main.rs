@@ -18,6 +18,7 @@ mod git;
 mod icons;
 mod journal;
 mod markdown;
+mod panel;
 mod rail;
 mod runtime;
 mod sessions;
@@ -320,6 +321,23 @@ impl eframe::App for App {
         ctx.set_pixels_per_point(2.0);
 
         // 会话列表：只在 live 模式下扫盘（shot 模式必须保持空，否则金图基线会漂）
+        // 右栏面板要的运行时信息（PID / 目录 / 转录统计）：每帧小结构体，别让它去猜
+        {
+            let (blocks, total_h) = self.view.stats();
+            let info = panel::PanelInfo {
+                pid: std::process::id(),
+                session_dir: self.session_dir.to_string_lossy().to_string(),
+                kernel: self
+                    .kernel
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "（shot 模式未连内核）".to_string()),
+                blocks,
+                total_h,
+                recent_events: Vec::new(),
+            };
+            ctx.data_mut(|d| d.insert_temp(panel::info_id(), info));
+        }
         // @ 引用补全要知道工作目录（composer 只拿到 painter，不从参数里再加一层）
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-cwd"), self.cwd.clone()));
         if self.live && (self.frames == 0 || self.frames % 120 == 0) {

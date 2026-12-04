@@ -453,6 +453,12 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     };
     guard.events += 1;
     guard.last_event = kind.clone();
+    {
+        // 环形缓冲：事件面板显示最近发生了什么（新的在前，最多 30 条）
+        let list = Arc::make_mut(&mut guard.control.recent_events);
+        list.insert(0, kind.clone());
+        list.truncate(30);
+    }
 
     if let Some(delta) = read_text_delta(value) {
         let mut text = guard.streaming.to_string();
