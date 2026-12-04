@@ -40,6 +40,16 @@ impl Role {
 pub struct Message {
     pub role: Role,
     pub text: String,
+    /// 这条消息里的工具调用（结构化存着，渲染时可以展开看完整参数）
+    pub calls: Vec<ToolCall>,
+}
+
+/// 一次工具调用：名字 + 原始参数（JSON 文本）。结果不在这里——内核把它作为
+/// 下一条 role=tool 的消息送回来，硬配对会把并行调用搞乱。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCall {
+    pub name: String,
+    pub args: String,
 }
 
 /// 内核回报的模型（provider + modelId + 展示名）。get_state 是唯一来源，界面不猜。
@@ -243,7 +253,7 @@ mod tests {
         let shared = UiState::shared(std::path::PathBuf::from("/tmp"));
         {
             let mut guard = shared.lock().unwrap();
-            guard.messages = Arc::new(vec![Message { role: Role::User, text: "旧".into() }]);
+            guard.messages = Arc::new(vec![Message { role: Role::User, text: "旧".into(), calls: Vec::new() }]);
             guard.streaming = Arc::from("写一半");
             guard.events = 9;
             guard.last_event = "message_update".into();
@@ -318,7 +328,12 @@ impl Snapshot {
                 // 上下文占用：Web 底部状态条有，原生之前完全没显示（压缩上下文看不到效果）
                 if let Some(context) = self.control.context {
                     if context.window > 0 {
-                        line.push_str(&format!(" · 上下文 {:.0}%", context.percent.max(0.0)));
+                        line.push_str(&format!(
+                            " · 上下文 {:.1}k/{}k（{:.0}%）",
+                            context.tokens as f64 / 1000.0,
+                            context.window / 1000,
+                            context.percent.max(0.0)
+                        ));
                     }
                 }
                 line

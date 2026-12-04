@@ -53,8 +53,8 @@ pub fn replay_messages(events_path: &Path) -> Vec<Message> {
             continue;
         };
         if value.get("type").and_then(|v| v.as_str()) == Some("message_end") {
-            if let Some((role, body)) = extract_message(&value) {
-                out.push(Message { role, text: body });
+            if let Some((role, body, calls)) = extract_message(&value) {
+                out.push(Message { role, text: body, calls });
             }
         }
     }

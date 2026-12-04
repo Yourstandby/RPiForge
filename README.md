@@ -61,11 +61,11 @@ cargo run -p rpiforge-ui -- --journal --session-dir .pi/native-session  # 这次
 
 | 面 | 内容 |
 | --- | --- |
-| 转录 | markdown（标题/列表/引用/粗体/行内代码）、代码高亮 8 类 token、代码块「复制」写系统剪贴板、虚拟化 + 排版缓存 |
+| 转录 | markdown（标题/列表/引用/粗体/行内代码）、代码高亮 8 类 token、代码块「复制」写系统剪贴板、工具调用结构化存储 + 点行展开参数、虚拟化 + 排版缓存 |
 | 控制面 | 模型（set_model）· 思考强度（get_available_thinking_levels / set_thinking_level）· 计划模式（set_active_tools 只读子集）· 压缩上下文（compact）· 协作分段控件（内核无此命令，按能力写缺口） |
 | 权限 | 文件 IO 三档：只读 / 可写 / 询问（询问档弹审批卡片，允许才执行）；外部工具同样走这条队列 |
 | 桌面工具 | 壳向内核注册并执行 `desktop_open_url` · `desktop_clipboard_read` · `desktop_clipboard_write` · `desktop_notify` |
-| 右栏 | Git 改动清单（status + numstat）→ 点行展开 diff，列表与 diff 独立滚动 |
+| 右栏 | Git 改动清单（status + numstat）→ 点行展开 diff，列表与 diff 独立滚动；工具条 Git 按钮在「文件 / Git」面板间切换 |
 | 会话 | 列表滚动 / 悬停删除 / 双击重命名（壳侧 `titles.json` 覆盖，不动内核会话文件）/ 带 `--resume` 切内核 |
 | 输入 | Enter 发送、Shift+Enter 换行、IME、多行向上长（≤4 行）、`@` 引用补全、拖拽文件 |
 | 可观测 | `journal/commands.jsonl` 记录壳下发命令；`--replay` 用实时同一条解析路径离线重建

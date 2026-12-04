@@ -221,7 +221,7 @@ fn scan(path: &Path) -> (usize, String) {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some((role, body)) = extract_message(&value) {
+        if let Some((role, body, _calls)) = extract_message(&value) {
             turns += 1;
             // 标题只取「真正的助手文字」：纯工具调用行（[调用 read]）不适合当标题
             if title.is_empty()
@@ -261,8 +261,8 @@ pub fn history(file: &Path) -> Vec<Message> {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if let Some((role, body)) = extract_message(&value) {
-            out.push(Message { role, text: body });
+        if let Some((role, body, calls)) = extract_message(&value) {
+            out.push(Message { role, text: body, calls });
         }
     }
     out

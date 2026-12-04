@@ -619,7 +619,12 @@ pub fn draw(
                 .data(|d| d.get_temp(egui::Id::new("rpiforge-git-summary")));
             // 面板内容必须跟选中项一致：只有「文件」这一项（默认选中）用 git 数据渲染，
             // 别的项还没做，就明说「还没做」，而不是把 Git 面板贴到每一项上。
-            let git_data = if rail_active == 1 { git_data } else { None };
+            // 面板选择：rail 的「文件」项默认看文件面板；点工具条 Git 按钮可切到 Git 面板
+            let panel_flag: u8 = ui
+                .ctx()
+                .data(|d| d.get_temp(egui::Id::new("rpiforge-right-panel")))
+                .unwrap_or(0);
+            let git_data = if rail_active == 1 || panel_flag == 1 { git_data } else { None };
             match git_data.as_ref() {
                 Some((summary, cwd)) => crate::git::draw_panel(
                     ui,
@@ -632,9 +637,13 @@ pub fn draw(
                     cwd,
                     summary,
                 ),
-                None if rail_active == 1 => {
-                    text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "文件");
-                    text(&painter, right.left() + RAIL_W + 12.0, 66.0, 11.0, faint, "这个目录还不是 git 仓库，没有可显示的改动");
+                None if rail_active == 1 && panel_flag == 0 => {
+                    // Web 的空文件面板就是这一句，别自己加标题（金图会立刻指着它）
+                    text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目")
+                }
+                None if panel_flag == 1 => {
+                    text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "Git");
+                    text(&painter, right.left() + RAIL_W + 12.0, 66.0, 11.0, faint, "当前目录不是 git 仓库，没有可显示的改动");
                 }
                 None => {
                     text_b(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, &format!("面板 {}", rail_active));

@@ -464,9 +464,9 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     // message_end 带完整消息（权威）：content 是内容块数组，文本块拼起来，
     // 工具调用块单独成行——这样转录里能看出「模型调了哪个工具」。
     if kind == "message_end" {
-        if let Some((role, text)) = extract_message(value) {
+        if let Some((role, text, calls)) = extract_message(value) {
             guard.streaming = Arc::from("");
-            Arc::make_mut(&mut guard.messages).push(Message { role, text });
+            Arc::make_mut(&mut guard.messages).push(Message { role, text, calls });
             guard.revision += 1;
             return;
         }
@@ -482,7 +482,7 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     if finished && !guard.streaming.trim().is_empty() {
         let text = guard.streaming.to_string();
         guard.streaming = Arc::from("");
-        Arc::make_mut(&mut guard.messages).push(Message { role: Role::Assistant, text });
+        Arc::make_mut(&mut guard.messages).push(Message { role: Role::Assistant, text, calls: Vec::new() });
         guard.revision += 1;
     }
 }
@@ -492,7 +492,45 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
 ///   {"type":"message_end","message":{"role":"assistant","content":[
 ///       {"type":"text","text":"smoke-done"},
 ///       {"type":"toolCall","name":"read","arguments":{...}}]}}
-pub(crate) fn extract_message(value: &Value) -> Option<(Role, String)> {
+#[cfg(test)]
+mod tests {
+    use super::extract_message;
+    use crate::state::Role;
+    use serde_json::json;
+
+    #[test]
+    fn 工具调用被结构化提取而不是拼进正文() {
+        let frame = json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "我先看下文件"},
+                    {"type": "toolCall", "name": "read", "arguments": {"path": "src/main.rs"}}
+                ]
+            }
+        });
+        let (role, text, calls) = extract_message(&frame).expect("要解析出来");
+        assert_eq!(role, Role::Assistant);
+        assert_eq!(text, "我先看下文件", "正文只放文本块，不再拼 [调用 x]");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read");
+        assert!(calls[0].args.contains("src/main.rs"), "参数要原样保留：{}", calls[0].args);
+    }
+
+    #[test]
+    fn 只有工具调用没有正文也算一条消息() {
+        let frame = json!({
+            "type": "message_end",
+            "message": {"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "arguments": {"cmd": "ls"}}]}
+        });
+        let (_, text, calls) = extract_message(&frame).expect("要解析出来");
+        assert!(text.trim().is_empty());
+        assert_eq!(calls.len(), 1);
+    }
+}
+
+pub(crate) fn extract_message(value: &Value) -> Option<(Role, String, Vec<crate::state::ToolCall>)> {
     let message = value.get("message")?;
     let role = match message.get("role").and_then(|r| r.as_str()).unwrap_or_default() {
         "user" => Role::User,
@@ -500,6 +538,7 @@ pub(crate) fn extract_message(value: &Value) -> Option<(Role, String)> {
         _ => Role::Tool,
     };
     let mut out = String::new();
+    let mut calls: Vec<crate::state::ToolCall> = Vec::new();
     match message.get("content") {
         Some(Value::String(text)) => out.push_str(text),
         Some(Value::Array(blocks)) => {
@@ -514,35 +553,20 @@ pub(crate) fn extract_message(value: &Value) -> Option<(Role, String)> {
                     }
                 } else if kind == "toolCall" {
                     let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("工具");
-                    if !out.is_empty() {
-                        out.push('\n');
-                    }
-                    // 参数一并带上：只写 [调用 read] 的话，用户根本看不出它读的是哪个文件
+                    // 结构化存起来，渲染时由转录区决定显示多少、能不能展开
                     let args = block
                         .get("arguments")
-                        .map(|value| {
-                            let text = value.to_string();
-                            if text.chars().count() > 96 {
-                                let head: String = text.chars().take(96).collect();
-                                format!("{head}…")
-                            } else {
-                                text
-                            }
-                        })
+                        .map(|value| value.to_string())
                         .unwrap_or_default();
-                    if args.is_empty() || args == "{}" || args == "null" {
-                        out.push_str(&format!("[调用 {name}]"));
-                    } else {
-                        out.push_str(&format!("[调用 {name}] {args}"));
-                    }
+                    calls.push(crate::state::ToolCall { name: name.to_string(), args });
                 }
             }
         }
         _ => {}
     }
-    if out.trim().is_empty() {
+    if out.trim().is_empty() && calls.is_empty() {
         None
     } else {
-        Some((role, out))
+        Some((role, out, calls))
     }
 }

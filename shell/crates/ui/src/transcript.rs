@@ -61,6 +61,8 @@ struct Item {
 enum Piece {
     Rich { y: f32, h: f32, items: Vec<Item> },
     Code { y: f32, h: f32, lang: String, body: String, lines: Vec<Item> },
+    /// 一次工具调用：默认一行摘要，点开看完整参数
+    Tool { y: f32, h: f32, name: String, expanded: bool, hit: Rect, items: Vec<Item> },
 }
 
 struct Block {
@@ -70,11 +72,18 @@ struct Block {
     pieces: Vec<Piece>,
 }
 
+/// 展开状态（块下标, 调用下标）的集合，影响缓存键
+fn expand_sum(expanded: &[(usize, usize)]) -> u64 {
+    expanded.iter().map(|(block, call)| (*block as u64) * 1000 + *call as u64 + 1).sum()
+}
+
 /// 转录视图状态：缓存 + 滚动位置。放在 App 里，跟着窗口活。
 pub struct View {
     blocks: Vec<Block>,
     total_h: f32,
-    key: Option<(u64, usize, i32)>,
+    key: Option<(u64, usize, i32, u64)>,
+    /// 哪些工具调用被点开了（块下标, 调用下标）
+    pub expanded_calls: Vec<(usize, usize)>,
     /// 是否跟随底部（新内容来时自动贴底）
     pub follow: bool,
     pub scroll: f32,
@@ -83,7 +92,15 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { blocks: Vec::new(), total_h: 0.0, key: None, follow: true, scroll: 0.0, viewport_h: 0.0 }
+        Self {
+            blocks: Vec::new(),
+            total_h: 0.0,
+            key: None,
+            expanded_calls: Vec::new(),
+            follow: true,
+            scroll: 0.0,
+            viewport_h: 0.0,
+        }
     }
 }
 
@@ -94,6 +111,28 @@ impl View {
 
     pub fn stats(&self) -> (usize, f32) {
         (self.blocks.len(), self.total_h)
+    }
+
+    /// 工具调用行的命中区：返回 (rect, 块下标, 调用下标)
+    fn tool_rows(&self, top: f32) -> Vec<(Rect, usize, usize)> {
+        let mut out = Vec::new();
+        for (block_index, block) in self.blocks.iter().enumerate() {
+            let mut call_index = 0;
+            for piece in &block.pieces {
+                if let Piece::Tool { y, h, .. } = piece {
+                    out.push((
+                        Rect::from_min_size(
+                            pos2(TEXT_X, top + block.y + y),
+                            vec2(TEXT_WRAP, *h),
+                        ),
+                        block_index,
+                        call_index,
+                    ));
+                    call_index += 1;
+                }
+            }
+        }
+        out
     }
 
     /// 代码块命中区（复制按钮）：块顶 + 片段内偏移，返回 (rect, 该块正文)
@@ -136,12 +175,26 @@ pub fn draw(
 
     let ink = theme::color(t.palette.ink);
     let faint = theme::color(t.palette.ink_faint);
-    let key = (snap.revision, snap.message_count(), TEXT_WRAP as i32);
+    let key = (
+        snap.revision,
+        snap.message_count(),
+        TEXT_WRAP as i32,
+        expand_sum(&view.expanded_calls),
+    );
     if !opts.cache || view.key != Some(key) {
         view.blocks.clear();
         let mut y = 0.0;
-        for message in snap.messages.iter() {
-            let block = layout_block(painter, t, y, message.role.label(), &message.text);
+        for (index, message) in snap.messages.iter().enumerate() {
+            let block = layout_block(
+                painter,
+                t,
+                y,
+                message.role.label(),
+                &message.text,
+                &message.calls,
+                index,
+                &view.expanded_calls,
+            );
             y = block.y + block.h;
             view.blocks.push(block);
         }
@@ -200,6 +253,24 @@ pub fn draw(
                 Piece::Code { y, lang, lines, .. } => {
                     paint_code(&clipped, t, TEXT_X, by0 + y, TEXT_WRAP, lang, lines);
                 }
+                Piece::Tool { y, name, expanded, hit, items, .. } => {
+                    let marker = if *expanded { "\u{25BE}" } else { "\u{25B8}" };
+                    clipped.text(
+                        pos2(TEXT_X + hit.left(), by0 + y + hit.top()),
+                        Align2::LEFT_TOP,
+                        marker,
+                        FontId::new(11.5, FontFamily::Proportional),
+                        faint,
+                    );
+                    let _ = name;
+                    for item in items {
+                        clipped.galley(
+                            pos2(TEXT_X + item.x, by0 + y + item.y),
+                            item.galley.clone(),
+                            item.color,
+                        );
+                    }
+                }
             }
         }
     }
@@ -236,6 +307,35 @@ pub fn draw(
     }
     let _ = copied_until;
 
+    // 工具调用行：点一行就展开/收起参数
+    for (rect, block_index, call_index) in view.tool_rows(top) {
+        if !canvas.contains(rect.center()) {
+            continue;
+        }
+        let response = ui.interact(
+            rect,
+            egui::Id::new(("rpiforge-tool", block_index, call_index)),
+            egui::Sense::click(),
+        );
+        if response.hovered() {
+            painter.rect_filled(
+                rect,
+                theme::corner(4.0),
+                theme::color(t.palette.bg_hover),
+            );
+        }
+        if response.clicked() {
+            let key = (block_index, call_index);
+            if let Some(index) = view.expanded_calls.iter().position(|item| item == &key) {
+                view.expanded_calls.remove(index);
+            } else {
+                view.expanded_calls.push(key);
+            }
+            // 展开状态变了要重排：把缓存键作废
+            view.key = None;
+        }
+    }
+
     // 流式文本：不缓存（每帧都变），保持纯文本排版，避免每帧跑一遍 markdown
     if !snap.streaming.trim().is_empty() {
         let y = top + view.total_h;
@@ -263,7 +363,16 @@ fn block_id(index: usize) -> usize {
 }
 
 /// 排版一条消息：markdown 解析 + 逐词 galley，全部算一次存起来。
-fn layout_block(painter: &egui::Painter, t: &Theme, y: f32, label: &str, body: &str) -> Block {
+fn layout_block(
+    painter: &egui::Painter,
+    t: &Theme,
+    y: f32,
+    label: &str,
+    body: &str,
+    calls: &[crate::state::ToolCall],
+    block_index: usize,
+    expanded: &[(usize, usize)],
+) -> Block {
     let mut pieces = Vec::new();
     let mut cursor = LABEL_SIZE + 6.0;
     for segment in split_fences(body) {
@@ -280,7 +389,68 @@ fn layout_block(painter: &egui::Painter, t: &Theme, y: f32, label: &str, body: &
             }
         }
     }
+    // 工具调用排在正文之后：默认一行摘要，点开看完整参数
+    for (call_index, call) in calls.iter().enumerate() {
+        let is_expanded = expanded.iter().any(|(b, c)| *b == block_index && *c == call_index);
+        let (items, h) = layout_tool(painter, t, call, is_expanded);
+        let hit = Rect::from_min_size(pos2(0.0, cursor), vec2(TEXT_WRAP, h));
+        pieces.push(Piece::Tool {
+            y: cursor,
+            h,
+            name: call.name.clone(),
+            expanded: is_expanded,
+            hit,
+            items,
+        });
+        cursor += h + 6.0;
+    }
     Block { y, h: cursor + BLOCK_GAP, label: label.to_string(), pieces }
+}
+
+/// 一次工具调用的排版：粗体「工具 name」+ 参数摘要（等宽）；展开时再加完整 JSON。
+fn layout_tool(
+    painter: &egui::Painter,
+    t: &Theme,
+    call: &crate::state::ToolCall,
+    expanded: bool,
+) -> (Vec<Item>, f32) {
+    let muted = theme::color(t.palette.ink_muted);
+    let faint = theme::color(t.palette.ink_faint);
+    let mut items: Vec<Item> = Vec::new();
+    let head = painter.layout_no_wrap(
+        format!("工具 {}", call.name),
+        FontId::new(11.5, bold_family()),
+        muted,
+    );
+    let head_w = head.size().x;
+    items.push(Item { x: 14.0, y: 0.0, galley: head, color: muted });
+    let empty = call.args.is_empty() || call.args == "{}" || call.args == "null";
+    let mut h = 16.0;
+    if !empty && !expanded {
+        let preview = truncate(&call.args, 72);
+        let galley = painter.layout_no_wrap(preview, FontId::new(11.5, FontFamily::Monospace), faint);
+        items.push(Item { x: 14.0 + head_w + 8.0, y: 1.0, galley, color: faint });
+    }
+    if expanded && !empty {
+        let galley = painter.layout(
+            call.args.clone(),
+            FontId::new(11.5, FontFamily::Monospace),
+            faint,
+            TEXT_WRAP - 42.0,
+        );
+        let height = galley.size().y;
+        items.push(Item { x: 28.0, y: h + 2.0, galley, color: faint });
+        h += height + 6.0;
+    }
+    (items, h)
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max).collect();
+    format!("{head}…")
 }
 
 /// markdown 块 → 绘制单元。返回 (items, 总高)。

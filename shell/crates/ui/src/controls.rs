@@ -346,6 +346,9 @@ pub fn shorten_path(path: &str) -> String {
 /// 视口右边界（toast 靠右摆用；与 shell::VIEWPORT 一致）
 const VIEWPORT_RIGHT: f32 = 1320.0;
 
+/// Git Diff 按钮（图标 442,585.8 14×14）⇒ 436..474（h28）：切右栏到 Git 面板
+pub const GIT_BTN: Rect = Rect { min: pos2(436.0, 578.0), max: pos2(474.0, 606.0) };
+
 /// 附件按钮：输入卡工具行第一颗（Web 里是附件/上传，原生改成「从仓库文件里挑一个」）
 pub const ATTACH_BTN: Rect = Rect { min: pos2(306.0, 528.75), max: pos2(334.0, 556.75) };
 
@@ -479,13 +482,25 @@ pub fn apply(
     }
     // 工具条按钮的悬停反馈：这些按钮在 Web 里是 hover:bg 的，原生之前完全没画，
     // 点了之后画面只有一小行状态行文字，观感就是「点了没反应」。
+    // Git 按钮：切右栏面板（0=跟随 rail 选中项，1=Git）
+    if ui.interact(GIT_BTN, egui::Id::new("rpiforge-git-btn"), egui::Sense::click()).clicked() {
+        let flag: u8 = ui
+            .ctx()
+            .data(|d| d.get_temp(egui::Id::new("rpiforge-right-panel")))
+            .unwrap_or(0);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-right-panel"), if flag == 1 { 0u8 } else { 1u8 }));
+    }
+
     // 附件按钮：悬停有底，点了弹出仓库文件列表（选一个就 @ 进草稿）
     let attach = ui.interact(ATTACH_BTN, egui::Id::new("rpiforge-attach"), egui::Sense::click());
     if attach.hovered() {
         painter.rect_filled(ATTACH_BTN, theme::corner(6.0), theme::color(p.bg_hover));
         attach.clone().on_hover_text("引用仓库里的文件");
     }
-    {
+    // 加号只在「引擎就绪」时画：Web 在未就绪那一帧这几个按钮是空的，
+    // 无条件画出来会让金图基线多一笔（一开始就是这么被门禁抓到的）
+    if snap.is_ready() {
         let center = ATTACH_BTN.center();
         painter.line_segment(
             [pos2(center.x - 5.0, center.y), pos2(center.x + 5.0, center.y)],
@@ -550,6 +565,7 @@ pub fn apply(
         (THINKING_BTN, format!("思考强度：{}", level_label(&snap.control.thinking))),
         (COMPACT_BTN, "压缩上下文".to_string()),
         (SOUND_BTN, if snap.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() }),
+        (GIT_BTN, "右栏切到 Git 改动与 diff".to_string()),
     ];
     for (rect, hint) in hints {
         let resp = ui.interact(rect, egui::Id::new(("rpiforge-hover", rect.left() as i32)), egui::Sense::hover());

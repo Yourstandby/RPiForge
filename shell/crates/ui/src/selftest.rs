@@ -29,6 +29,7 @@ pub fn run() -> Result<(), String> {
             guard.messages = Arc::new(vec![state::Message {
                 role: state::Role::Assistant,
                 text: "SELFTEXT\n```rust\nfn main() { println!(\"hi\"); }\n```".to_string(),
+                calls: vec![state::ToolCall { name: "read".to_string(), args: "{\"path\":\"a.txt\"}".to_string() }],
             }]);
             guard.revision += 1;
         }
@@ -36,9 +37,11 @@ pub fn run() -> Result<(), String> {
     let snap = shared.lock().map(|g| g.snapshot()).map_err(|_| "状态锁坏了".to_string())?;
 
     let sessions = vec![crate::sessions::SessionRow {
-        id: "selftest-session".to_string(),
+        // 不要用 selftest 前缀：那会被当测试会话折叠掉，点了自然没反应
+        id: "real-session".to_string(),
         file: PathBuf::from("selftest.jsonl"),
         title: "自检会话".to_string(),
+        // 3 轮 → 归到项目组，不被折叠
         turns: 3,
         modified: SystemTime::now(),
     }];
@@ -47,7 +50,8 @@ pub fn run() -> Result<(), String> {
 
     let targets: Vec<(&str, egui::Pos2)> = vec![
         ("侧栏：新建会话", pos2(100.0, 64.0)),
-        ("侧栏：会话行", pos2(100.0, 180.0)),
+        // 分组头占 24px，会话行从 y≈190 开始
+        ("侧栏：会话行", pos2(100.0, 200.0)),
         ("状态行：模型文本", pos2(400.0, 462.0)),
         ("工具条：权限档", pos2(300.0, 592.0)),
         ("工具条：计划模式", pos2(347.0, 592.0)),

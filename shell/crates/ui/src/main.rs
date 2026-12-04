@@ -423,7 +423,7 @@ impl eframe::App for App {
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
                     let messages = std::sync::Arc::make_mut(&mut guard.messages);
-                    messages.push(state::Message { role: state::Role::User, text: text.clone() });
+                    messages.push(state::Message { role: state::Role::User, text: text.clone(), calls: Vec::new() });
                     guard.revision += 1;
                     guard.prompt_error = None;
                 }
@@ -584,6 +584,7 @@ fn main() -> eframe::Result {
                 messages.push(state::Message {
                     role: if i % 2 == 0 { state::Role::User } else { state::Role::Assistant },
                     text,
+                    calls: Vec::new(),
                 });
             }
             guard.messages = std::sync::Arc::new(messages);
