@@ -20,6 +20,9 @@ step "2/5 Rust 单测（core-rpc 协议 + session-store 转录重建 + mock-llm�
 cargo test -q -p rpiforge-core-rpc -p rpiforge-session-store 2>&1 | grep 'test result'
 cargo build -q -p rpiforge-mock-llm
 
+step "2b/5 存储性能基线（可回放数字）"
+cargo run -q -p rpiforge-session-store --example bench 2>&1 | tail -6
+
 step "3/5 壳后端编译"
 cargo check -q -p rpiforge-shell 2>&1 | tail -3
 

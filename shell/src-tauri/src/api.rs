@@ -121,6 +121,9 @@ pub async fn handle(
     if route == "/api/models" {
         return ok(json!({ "providers": [], "models": [] }));
     }
+    if route == "/api/__wired" {
+        return ok(json!({ "routes": wired_routes() }));
+    }
 
     ApiResponse {
         status: 501,
@@ -159,22 +162,10 @@ fn sessions_page(state: &AppState, query: &str) -> Value {
     let total = metas.len();
     let mut sessions = Vec::new();
     for meta in metas.into_iter().skip(offset).take(limit) {
-        let transcript = store.transcript(&meta.session_id).ok();
-        let message_count = transcript
-            .as_ref()
-            .map(|transcript| transcript.turns.len())
-            .unwrap_or(0);
-        let first_message = transcript
-            .as_ref()
-            .and_then(|transcript| {
-                transcript.turns.iter().find_map(|turn| match turn {
-                    rpiforge_session_store::Turn::User { text, .. } => {
-                        Some(text.chars().take(160).collect::<String>())
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_default();
+        // 派生统计由写入侧在提交点算好，列表页直接读 meta：O(1)/会话，
+        // 不再为了两个字段把整份 events.jsonl 解析一遍。
+        let message_count = meta.message_count;
+        let first_message = meta.first_message.clone();
         sessions.push(json!({
             "path": meta.kernel_session_file.clone().unwrap_or_default(),
             "id": meta.session_id,
@@ -293,8 +284,8 @@ async fn agent_command(state: &AppState, session_id: &str, payload: &Value) -> A
     }
 }
 
-/// 便于测试与排障：列出已接路由。
-pub fn wired_routes() -> Vec<&'static str> {
+/// GET /api/__wired：列出已接路由。排障时先看这个，别靠猜。
+fn wired_routes() -> Vec<&'static str> {
     vec![
         "GET /api/health",
         "GET /api/sessions",

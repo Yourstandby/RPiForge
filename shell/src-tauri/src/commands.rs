@@ -16,15 +16,35 @@ use crate::state::{AppState, LiveSession};
 
 /// 壳发事件给前端的通道名。载荷是 `{ sessionId, seq, event }`。
 const EVENT_CHANNEL: &str = "agent:event";
-/// 兼容早期前端：同一份帧也发在 `rpi:event`。
-const LEGACY_CHANNEL: &str = "rpi:event";
 
 type JournalHandle = Arc<std::sync::Mutex<SessionJournal>>;
 
+/// 这些事件是「已确认的轮次」，必须立刻落盘；其余（增量帧）只进页缓存。
+fn is_durable(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "message_end" | "agent_settled" | "agent_end" | "turn_end" | "session_entry_committed"
+    )
+}
+
 fn append_to(journal: &Option<JournalHandle>, source: Source, payload: Value) -> Option<u64> {
+    let durable = payload
+        .get("type")
+        .and_then(Value::as_str)
+        .map(is_durable)
+        .unwrap_or(true);
+    append_to_with(journal, source, payload, durable)
+}
+
+fn append_to_with(
+    journal: &Option<JournalHandle>,
+    source: Source,
+    payload: Value,
+    durable: bool,
+) -> Option<u64> {
     let journal = journal.as_ref()?;
     let mut guard = journal.lock().expect("日志锁中毒");
-    match guard.append(source, payload) {
+    match guard.append_with(source, payload, durable) {
         Ok(seq) => Some(seq),
         Err(error) => {
             // 日志写失败不该打死会话：界面照样走，落盘能力降级。
@@ -164,6 +184,8 @@ pub(crate) async fn create_session(
             pi_baseline: info.pi_baseline.clone(),
             created_at: now_ms(),
             last_seq: 0,
+            message_count: 0,
+            first_message: String::new(),
         })
         .map_err(|error| format!("写会话元数据失败：{error}"))?;
     let journal: JournalHandle = Arc::new(std::sync::Mutex::new(
@@ -197,9 +219,12 @@ pub(crate) async fn create_session(
                         event.clone(),
                     )
                     .unwrap_or(0);
-                    let payload = json!({ "sessionId": forward_id, "seq": seq, "event": event });
-                    let _ = app_handle.emit(EVENT_CHANNEL, payload.clone());
-                    let _ = app_handle.emit(LEGACY_CHANNEL, payload);
+                    // 只发一条通道：早期同时发 agent:event 与 rpi:event，等于把每条帧
+                    // 序列化两遍；旧的自研界面已删除，legacy 通道没有消费者。
+                    let _ = app_handle.emit(
+                        EVENT_CHANNEL,
+                        json!({ "sessionId": forward_id, "seq": seq, "event": event }),
+                    );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     let _ = app_handle.emit(
@@ -340,8 +365,13 @@ pub fn list_sessions(state: State<'_, AppState>) -> Vec<SessionSummary> {
 #[tauri::command]
 pub fn close_session(state: State<'_, AppState>, session_id: String) -> bool {
     if let Some(journal) = state.journal(&session_id) {
-        let last_seq = journal.lock().expect("日志锁中毒").last_seq();
-        let _ = state.store().touch_last_seq(&session_id, last_seq);
+        let guard = journal.lock().expect("日志锁中毒");
+        let _ = state.store().touch_progress(
+            &session_id,
+            guard.last_seq(),
+            guard.message_count(),
+            Some(guard.first_message()),
+        );
     }
     state.remove(&session_id)
 }

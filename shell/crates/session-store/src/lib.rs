@@ -103,6 +103,26 @@ impl SessionStore {
         meta.last_seq = last_seq;
         self.write_meta(&meta)
     }
+
+    /// 更新派生统计（轮数 / 首条消息 / 最后序号）。写入侧在提交点调用，
+    /// 结果是 /api/sessions 直接读 meta，O(1)/会话，不再逐条解析 events.jsonl。
+    pub fn touch_progress(
+        &self,
+        session_id: &str,
+        last_seq: u64,
+        message_count: u64,
+        first_message: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let mut meta = self.read_meta(session_id)?;
+        meta.last_seq = meta.last_seq.max(last_seq);
+        meta.message_count = message_count;
+        if meta.first_message.is_empty() {
+            if let Some(text) = first_message {
+                meta.first_message = text.chars().take(160).collect();
+            }
+        }
+        self.write_meta(&meta)
+    }
 }
 
 
@@ -274,6 +294,8 @@ mod tests {
                     pi_baseline: "1.2.0".to_string(),
                     created_at: created,
                     last_seq: 0,
+                    message_count: 0,
+                    first_message: String::new(),
                 })
                 .unwrap();
         }
