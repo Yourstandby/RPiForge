@@ -16,8 +16,9 @@ use rpiforge_session_store::SessionStore;
 use tauri::Manager;
 
 pub fn run() {
+    let boot = std::time::Instant::now();
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
             // 会话落盘目录由壳自己给：内核缺省会写进用户的被操作项目，那是污染。
             let sessions = app.path().app_data_dir()?.join("sessions");
             std::fs::create_dir_all(&sessions)?;
@@ -25,6 +26,12 @@ pub fn run() {
             let journal_root = app.path().app_data_dir()?.join("journal");
             let store = Arc::new(SessionStore::new(journal_root)?);
             app.manage(state::AppState::new(store));
+            // 启动耗时基线：从进程进入到后端就绪。前端首帧由 UI 侧另记一条，
+            // 两边都进 rpiforge-debug.log，冷启动回归能直接对比。
+            crate::commands::debug_log(
+                app.handle().clone(),
+                format!("perf backend_ready {:.1}ms", boot.elapsed().as_secs_f64() * 1000.0),
+            );
 
             // 自动化验证用：设了 RPI_FORGE_AUTO_SETTINGS=1，就在启动 3 秒后把设置面板叫出来。
             // WebView2 不暴露 DOM ref，坐标点击不可靠——只能让应用自己开门。

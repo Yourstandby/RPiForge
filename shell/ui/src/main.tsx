@@ -123,3 +123,20 @@ setTimeout(() => {
     ].join(" "),
   }).catch(() => {});
 }, 2500);
+
+// 启动耗时埋点：模块求值 → 首帧 → 首次可交互（Workbench 挂载后 DOM 有内容）。
+{
+  const t0 = performance.now();
+  requestAnimationFrame(() => {
+    const firstFrame = performance.now() - t0;
+    setTimeout(() => {
+      const ready = performance.now() - t0;
+      void invoke("debug_log", {
+        line:
+          "perf ui_first_frame " + firstFrame.toFixed(1) + "ms " +
+          "ui_ready " + ready.toFixed(1) + "ms " +
+          "elements " + document.querySelectorAll("*").length,
+      }).catch(() => {});
+    }, 1200);
+  });
+}
