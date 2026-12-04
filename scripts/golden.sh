@@ -7,6 +7,7 @@
 #   sh scripts/golden.sh selfcheck     只跑自检：浅色 vs 深色必须判红
 #   sh scripts/golden.sh show <b64>    把 .png.b64 解成临时 PNG 打开
 #   sh scripts/golden.sh info <b64>    看某张图的尺寸
+#   sh scripts/golden.sh compare-native [light|dark]  原生一帧 vs Web 基线 + 最差区块
 #
 # 门禁的意义：视觉一致性从「我觉得像」变成「SSIM 0.973 ≥ 0.97」。
 # 没有基线时 check 会失败并提示跑 update —— 绝不默认放行。
@@ -67,7 +68,21 @@ case "$action" in
       --actual "$actual" \
       --report "$report"
     ;;
-  info)
+  # 原生对照：抓原生一帧 → 与 Web 基线比 → 打出最差区块
+  # 这是「复刻进度」的唯一数字来源：ssim 越高越像，hotspots 告诉你下一步改哪。
+  compare-native)
+    mode="$2"
+    [ -z "$mode" ] && mode=light
+    mf=shell/ui/goldens/selfcheck.json
+    [ "$mode" = "dark" ] && mf=shell/ui/goldens/selfcheck-dark.json
+    cargo run -q -p rpiforge-ui -- --shot build/golden/native/shell-$mode --theme "$mode"
+    rm -rf build/golden/cross
+    mkdir -p build/golden/cross/golden build/golden/cross/actual
+    cp "shell/ui/goldens/web/shell-$mode.png.b64" build/golden/cross/golden/
+    cp "build/golden/native/shell-$mode.png.b64" build/golden/cross/actual/
+    cargo run -q -p rpiforge-golden -- compare --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --report build/golden/cross/report || true
+    cargo run -q -p rpiforge-golden -- hotspots --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --cols 16 --rows 12 --top 10
+    ;;  info)
     if [ -z "$2" ]; then echo "用法：scripts/golden.sh info <png|png.b64>"; exit 2; fi
     cargo run -q -p rpiforge-golden -- info "$2"
     ;;

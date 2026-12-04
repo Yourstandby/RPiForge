@@ -97,6 +97,8 @@ function domWalk() {
       pad: cs.paddingTop + " " + cs.paddingRight + " " + cs.paddingBottom + " " + cs.paddingLeft,
       sh: cs.boxShadow === "none" ? "" : cs.boxShadow.slice(0, 60),
       txt: el.childElementCount === 0 ? (el.textContent || "").trim().slice(0, 70) : "",
+      src: el.getAttribute && el.tagName === "IMG" ? (el.getAttribute("src") || "").slice(0, 120) : "",
+      ph: el.getAttribute ? (el.getAttribute("placeholder") || "").slice(0, 60) : "",
     });
     for (const c of el.children) walk(c, depth + 1);
   };

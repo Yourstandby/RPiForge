@@ -51,6 +51,19 @@ fn text_center(painter: &egui::Painter, cx: f32, y: f32, size: f32, color: Color
     );
 }
 
+fn bold_family() -> FontFamily {
+    FontFamily::Name(std::sync::Arc::from(crate::fonts::BOLD_FAMILY))
+}
+
+/// fw>=600 用真粗体字族（egui 不会合成粗体）。
+fn text_b(painter: &egui::Painter, x: f32, y: f32, size: f32, color: Color32, s: &str) {
+    painter.text(pos2(x, y), Align2::LEFT_TOP, s, FontId::new(size, bold_family()), color);
+}
+
+fn text_center_b(painter: &egui::Painter, cx: f32, y: f32, size: f32, color: Color32, s: &str) {
+    painter.text(pos2(cx, y), Align2::CENTER_TOP, s, FontId::new(size, bold_family()), color);
+}
+
 fn fill(painter: &egui::Painter, r: Rect, c: Color32) {
     painter.rect_filled(r, 0.0, c);
 }
@@ -119,7 +132,15 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
                 [pos2(0.0, TITLEBAR_H - 0.5), pos2(VIEWPORT[0], TITLEBAR_H - 0.5)],
                 egui::Stroke::new(1.0, soft_line),
             );
-            text(&painter, 50.0, 9.0, 12.0, ink_soft, "PiForge");
+            // 图标 22×22 @(20,7)：Web 引的是 /logo.svg，但仓库里没有这个文件
+            // （shell/ui/public/ 整目录缺失，TitleBar.tsx:27 与 ChatSurface.tsx:2251 都指向它），
+            // 浏览器实际画的是一个破图占位符。原生侧不虚构 logo，
+            // 这块差异因此留空——补上 logo.svg 后两边会同时变好（见 scripts/export-logo.mjs）。
+            text_b(&painter, 50.0, 9.0, 12.0, ink_soft, "PiForge");
+            // 右上角 24×24 按钮（DOM: button 111,6 24x24 br6）+ 5×5 强调色小圆点
+            let tb_btn = Rect::from_min_size(pos2(111.0, 6.0), vec2(24.0, 24.0));
+            painter.rect_filled(tb_btn, theme::corner(6.0), theme::color(p.bg_hover));
+            painter.circle_filled(pos2(130.5, 10.5), 2.5, theme::color(p.accent));
 
             // ---- 左：会话侧栏 260×844 @y36 ----
             let body_top = TITLEBAR_H;
@@ -129,7 +150,36 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
                 [pos2(SIDEBAR_W - 0.5, body_top), pos2(SIDEBAR_W - 0.5, VIEWPORT[1])],
                 egui::Stroke::new(1.0, line),
             );
-            text(&painter, 12.0, 136.0, 11.0, faint, "项目");
+            // 新建会话按钮 (10,46) 199×36 r8：白底 + 1px 边 + 1px 阴影
+            let nb = Rect::from_min_size(pos2(10.0, 46.0), vec2(199.0, 36.0));
+            painter.rect_filled(nb, theme::corner(8.0), theme::color(p.bg_elevated));
+            painter.rect_stroke(nb, theme::corner(8.0), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
+            // 加号图标 (72,57) 14×14
+            let (ix, iy) = (79.0, 64.0);
+            painter.line_segment([pos2(ix - 4.0, iy), pos2(ix + 4.0, iy)], egui::Stroke::new(1.0, ink));
+            painter.line_segment([pos2(ix, iy - 4.0), pos2(ix, iy + 4.0)], egui::Stroke::new(1.0, ink));
+            text_b(&painter, 92.0, 56.0, 14.0, ink, "新建会话");
+            // 右侧 32×32 图标按钮 (217,48)，里面是 16×16 图形
+            painter.rect_stroke(
+                Rect::from_min_size(pos2(225.0, 56.0), vec2(16.0, 16.0)),
+                theme::corner(3.0),
+                egui::Stroke::new(1.0, faint),
+                egui::StrokeKind::Inside,
+            );
+            // 搜索行 (10,90) 239×30：放大镜 (18,98) 14×14 + 输入框起点 x38
+            painter.circle_stroke(pos2(25.0, 105.0), 5.0, egui::Stroke::new(1.0, faint));
+            painter.line_segment([pos2(29.0, 109.0), pos2(32.5, 112.0)], egui::Stroke::new(1.0, faint));
+            text(&painter, 38.0, 98.0, 12.5, faint, "搜索项目和会话…");
+            text_b(&painter, 12.0, 136.0, 11.0, faint, "项目");
+            // 段标题右侧两个 20×24 小按钮 (126,132) (150,132)
+            for x in [126.0, 150.0] {
+                painter.rect_stroke(
+                    Rect::from_min_size(pos2(x + 2.0, 138.0), vec2(16.0, 12.0)),
+                    theme::corner(3.0),
+                    egui::Stroke::new(1.0, soft_line),
+                    egui::StrokeKind::Inside,
+                );
+            }
             // 空侧栏提示框：DOM 量到 (8,168) 243×38
             let empty_proj = Rect::from_min_size(pos2(8.0, 168.0), vec2(243.0, 38.0));
             painter.rect_stroke(
@@ -162,14 +212,49 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme) {
             );
             empty_canvas(&painter, canvas, t.mode);
 
-            // 空态文案 + Composer
+            // 空态文案：DOM 量到 p @(494,413) 117×20 fs13，居中于 292..813
             let block_cx = canvas.center().x;
             text_center(&painter, block_cx, 413.0, 13.0, faint, "今天想构建点什么？");
-            text_center(&painter, block_cx, 458.0, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
-            let card = Rect::from_min_size(pos2(292.0, 486.75), vec2(521.0, 80.0));
+
+            // 状态行 (292,457) 475×22：danger 图标 13×13 @(296,459) + 说明文字左对齐 @x559
+            let danger = theme::color(p.danger);
+            painter.circle_stroke(pos2(302.5, 465.5), 5.5, egui::Stroke::new(1.0, danger));
+            painter.line_segment([pos2(302.5, 462.0), pos2(302.5, 466.0)], egui::Stroke::new(1.0, danger));
+            painter.circle_filled(pos2(302.5, 469.0), 0.7, danger);
+            text(&painter, 559.0, 458.0, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
+
+            // 输入卡 (292,487) 521×80 r16 白底 + 1px 边
+            let card = Rect::from_min_size(pos2(292.0, 487.0), vec2(521.0, 80.0));
             painter.rect_filled(card, theme::corner(16.0), theme::color(p.bg_elevated));
             painter.rect_stroke(card, theme::corner(16.0), egui::Stroke::new(1.0, soft_line), egui::StrokeKind::Inside);
-            text_center(&painter, block_cx, 535.0, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
+            // textarea 占位文本（DOM: textarea @302,497 501×28 fs15，px-2 pt-1）
+            text(&painter, 310.0, 501.0, 15.0, faint, "问点什么，或者描述你想构建的东西…（@ 引用文件）");
+            // 卡内工具行 (302,529) 501×28：两个 28×28 图标按钮 + 提示文字 @x370
+            for x in [306.0f32, 338.0] {
+                painter.rect_stroke(
+                    Rect::from_min_size(pos2(x, 529.0), vec2(28.0, 28.0)),
+                    theme::corner(6.0),
+                    egui::Stroke::new(1.0, soft_line),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            text(&painter, 370.0, 535.0, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
+            // 右侧：28×28 按钮 @739 + 圆形发送键（禁用底色 #e9e9e5）@771
+            painter.rect_stroke(
+                Rect::from_min_size(pos2(739.0, 529.0), vec2(28.0, 28.0)),
+                theme::corner(6.0),
+                egui::Stroke::new(1.0, soft_line),
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(pos2(785.0, 543.0), 14.0, Color32::from_rgb(0xe9, 0xe9, 0xe5));
+
+            // 底部工具条 (292,575) 521×36：6 个 h28 按钮，文字色 ink-muted
+            let muted = theme::color(p.ink_muted);
+            for (x, w) in [(294.0f32, 40.0f32), (336.0, 25.0), (363.0, 40.0), (405.0, 28.0), (435.0, 28.0), (465.0, 28.0)] {
+                let r = Rect::from_min_size(pos2(x, 579.0), vec2(w, 28.0));
+                painter.rect_stroke(r, theme::corner(6.0), egui::Stroke::new(1.0, soft_line), egui::StrokeKind::Inside);
+            }
+            let _ = muted;
 
             // ---- 右：面板 475×844 @x845 ----
             let right = Rect::from_min_size(pos2(VIEWPORT[0] - RIGHT_W, body_top), vec2(RIGHT_W, VIEWPORT[1] - body_top));

@@ -1,0 +1,6 @@
+{
+  "$comment": "原生对照用：只有 shell-dark 一个场景，阈值与主 manifest 相同。",
+  "viewport": { "width": 1320, "height": 880, "dpr": 2 },
+  "thresholds": { "ssim": 0.97, "bad_pixel_ratio": 0.02, "mean_delta": 0.006, "bad_pixel_luma": 12 },
+  "scenes": [{ "name": "shell-dark" }]
+}

@@ -320,9 +320,11 @@ fn main() -> ExitCode {
     match argv.first().map(String::as_str) {
         Some("info") => info(argv.get(1)),
         Some("compare") => compare(&argv[1..]),
+        Some("hotspots") => hotspots(&argv[1..]),
         _ => {
             eprintln!("用法：rpiforge-golden compare --manifest <json> --golden <dir> --actual <dir> --report <dir>");
             eprintln!("      rpiforge-golden info <png>");
+            eprintln!("      rpiforge-golden hotspots --manifest <json> --golden <dir> --actual <dir> [--cols 16] [--rows 12]");
             ExitCode::from(2)
         }
     }
@@ -343,6 +345,127 @@ fn info(path: Option<&String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn parse_kv(argv: &[String]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut i = 0;
+    while i + 1 < argv.len() {
+        out.insert(argv[i].trim_start_matches("--").to_string(), argv[i + 1].clone());
+        i += 2;
+    }
+    out
+}
+
+/// 逐块差异：把画面切成 cols×rows 个格子，按平均通道差排序。
+///
+/// 为什么需要它：SSIM 只给一个总数，人眼（或看不见图的人）没法知道该改哪。
+/// 这里每格同时给「web 平均色」和「原生平均色」——两者一比，缺元素/错颜色/错位置
+/// 直接指向具体令牌和坐标，改起来不用猜。
+fn hotspots(argv: &[String]) -> ExitCode {
+    let opt = parse_kv(argv);
+    let (Some(manifest), Some(golden_dir), Some(actual_dir)) =
+        (opt.get("manifest"), opt.get("golden"), opt.get("actual"))
+    else {
+        eprintln!("hotspots 需要 --manifest --golden --actual [--cols 16] [--rows 12] [--top 24]");
+        return ExitCode::from(2);
+    };
+    let cols: usize = opt.get("cols").and_then(|s| s.parse().ok()).unwrap_or(16);
+    let rows: usize = opt.get("rows").and_then(|s| s.parse().ok()).unwrap_or(12);
+    let top: usize = opt.get("top").and_then(|s| s.parse().ok()).unwrap_or(24);
+    let text = match fs::read_to_string(manifest) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("读不到 manifest: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let manifest: Manifest = match serde_json::from_str(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("manifest 解析失败: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dpr = manifest.viewport.dpr;
+
+    for scene in &manifest.scenes {
+        let golden_path = find_image(Path::new(golden_dir), &scene.name);
+        let actual_path = find_image(Path::new(actual_dir), &scene.name);
+        let (g, a) = match (load(&golden_path), load(&actual_path)) {
+            (Ok(g), Ok(a)) => (g, a),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if (g.w, g.h) != (a.w, a.h) {
+            eprintln!("尺寸不一致：web {}x{} vs 原生 {}x{}", g.w, g.h, a.w, a.h);
+            return ExitCode::FAILURE;
+        }
+
+        let cw = g.w / cols;
+        let ch = g.h / rows;
+        let mut cells: Vec<(usize, usize, f64, [f64; 3], [f64; 3])> = Vec::new();
+        let mut grid: Vec<Vec<char>> = vec![vec![' '; cols]; rows];
+        for row in 0..rows {
+            for col in 0..cols {
+                let (mut gs, mut as_) = ([0f64; 3], [0f64; 3]);
+                let mut delta = 0f64;
+                let mut n = 0f64;
+                for y in row * ch..(row + 1) * ch {
+                    for x in col * cw..(col + 1) * cw {
+                        let i = y * g.w + x;
+                        let (p, q) = (g.rgba[i], a.rgba[i]);
+                        for c in 0..3 {
+                            gs[c] += p[c] as f64;
+                            as_[c] += q[c] as f64;
+                            delta += p[c].abs_diff(q[c]) as f64;
+                        }
+                        n += 1.0;
+                    }
+                }
+                let mean_delta = delta / (n * 3.0 * 255.0);
+                let gmean = [gs[0] / n, gs[1] / n, gs[2] / n];
+                let amean = [as_[0] / n, as_[1] / n, as_[2] / n];
+                grid[row][col] = match mean_delta {
+                    d if d < 0.005 => '.',
+                    d if d < 0.01 => '-',
+                    d if d < 0.02 => '+',
+                    d if d < 0.04 => '*',
+                    d if d < 0.08 => '#',
+                    _ => '@',
+                };
+                cells.push((col, row, mean_delta, gmean, amean));
+            }
+        }
+
+        println!("场景 {} —— 逐块平均通道差（每格 {}×{} css px）", scene.name, cw as f64 / dpr, ch as f64 / dpr);
+        println!("图例 . <0.5%  - <1%  + <2%  * <4%  # <8%  @ >=8%");
+        for row in 0..rows {
+            let y0 = (row * ch) as f64 / dpr;
+            let line: String = grid[row].iter().collect();
+            println!("y{:>5.0} |{}|", y0, line);
+        }
+        println!("       x0 |{}|", (0..cols).map(|c| format!("{}", (c as f64 * cw as f64 / dpr) as i64 % 10)).collect::<String>());
+
+        cells.sort_by(|x, y| y.2.partial_cmp(&x.2).unwrap_or(std::cmp::Ordering::Equal));
+        println!();
+        println!("最差 {} 块：", top);
+        for (col, row, d, gm, am) in cells.iter().take(top) {
+            println!(
+                "  css x{:>5.0}..{:>5.0} y{:>5.0}..{:>5.0}  Δ{:>6.2}%   web rgb({:>3.0},{:>3.0},{:>3.0})  原生 rgb({:>3.0},{:>3.0},{:>3.0})",
+                *col as f64 * cw as f64 / dpr,
+                (*col + 1) as f64 * cw as f64 / dpr,
+                *row as f64 * ch as f64 / dpr,
+                (*row + 1) as f64 * ch as f64 / dpr,
+                d * 100.0,
+                gm[0], gm[1], gm[2],
+                am[0], am[1], am[2],
+            );
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn compare(argv: &[String]) -> ExitCode {

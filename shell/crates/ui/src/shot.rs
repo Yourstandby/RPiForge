@@ -21,6 +21,31 @@ fn b64(bytes: &[u8]) -> String {
     out
 }
 
+/// base64 → 字节（字体资产走这条路径，见 fonts.rs）。
+pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for b in text.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// 把 ColorImage 写成 <path>.b64（PNG 的 base64）。返回 (宽, 高, 字节数)。
 pub fn write_png_b64(path: &Path, image: &egui::ColorImage) -> Result<(usize, usize, usize), String> {
     let size = image.size();
