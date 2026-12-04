@@ -11,6 +11,7 @@
 mod assets;
 mod composer;
 mod controls;
+mod desktop;
 mod fileio;
 mod fonts;
 mod git;
@@ -411,6 +412,11 @@ impl eframe::App for App {
         }
         if let Some(index) = outcome.rail {
             self.rail_active = index;
+        }
+        if let Some((id, title)) = outcome.rename {
+            if crate::sessions::save_title(&self.session_dir, &id, &title).is_ok() {
+                self.refresh_sessions();
+            }
         }
         if let Some(file) = outcome.delete {
             if std::fs::remove_file(&file).is_ok() {

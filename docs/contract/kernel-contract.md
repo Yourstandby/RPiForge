@@ -43,6 +43,13 @@
 原生壳没有浏览器/桌面等宿主实现，「允许」等于要壳自己执行该工具，所以先只做拒绝，
 不让内核等到超时。frame 形状来自 rpc/external_tools.rs::respond（requestId + result/error/cancelled 三选一）。
 
+外部工具的壳侧能力（2026-12 起原生外壳）：用 `configure_external_tools` 注册四个桌面工具
+（desktop_open_url / desktop_clipboard_read / desktop_clipboard_write / desktop_notify），
+内核接受后会把它们并进 activeTools（探针实测回包里有这四个名字）。
+请求 `external_tool_request` 的执行结果按 `validate_result` 的形状回包：
+`{"result":{"content":[{"type":"text","text":…}]}}`；失败回 `{"error":"…"}`；拒绝回 `{"cancelled":true}`。
+只读档一律拒绝，可写档直接执行，询问档先入审批队列。
+
 控制面（2026-12 起原生壳已用上）：`set_model` · `get_available_thinking_levels` ·
 `set_thinking_level` · `get_available_models`，形状由 `core-rpc` 的控制面探针固化
 （`cargo run -p rpiforge-core-rpc --example controls`，实机回读模型与档位）。

@@ -8,6 +8,7 @@
 //! 需要壳主动写。原生外壳目前只被动收事件，没写壳日志；直接读内核会话文件更短、也不用改内核。
 //! 等原生侧开始写壳日志（离线可重建）时，再切到 store 的 fold。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -57,6 +58,35 @@ pub fn matches(filter: &str, row: &SessionRow) -> bool {
     needle.is_empty() || row.title.to_lowercase().contains(&needle)
 }
 
+/// 重命名落盘位置：**壳自己的**标题覆盖表，不碰内核写的会话文件。
+/// 键是会话 id（内核文件名的主干：时间戳_uuid），值是用户起的名字。
+pub fn titles_path(session_dir: &Path) -> PathBuf {
+    session_dir.join("titles.json")
+}
+
+pub fn load_titles(session_dir: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(titles_path(session_dir))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// 写一条覆盖。空标题 = 撤销覆盖（回到内核内容推导出来的标题）。
+pub fn save_title(session_dir: &Path, id: &str, title: &str) -> std::io::Result<()> {
+    let mut titles = load_titles(session_dir);
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        titles.remove(id);
+    } else {
+        titles.insert(id.to_string(), trimmed.to_string());
+    }
+    if let Some(parent) = titles_path(session_dir).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(&titles).unwrap_or_else(|_| "{}".to_string());
+    std::fs::write(titles_path(session_dir), text)
+}
+
 fn is_session_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     name.ends_with(".jsonl") && !name.ends_with(".progress.jsonl")
@@ -101,6 +131,15 @@ pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
         }
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    // 用户改过的标题优先（壳侧覆盖，不动内核文件）
+    let titles = load_titles(session_dir);
+    for row in &mut out {
+        if let Some(title) = titles.get(&row.id) {
+            if !title.trim().is_empty() {
+                row.title = title.clone();
+            }
+        }
+    }
     out
 }
 

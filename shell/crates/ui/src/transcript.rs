@@ -367,12 +367,16 @@ fn split_words(text: &str) -> Vec<String> {
 
 fn layout_code(painter: &egui::Painter, t: &Theme, lang: &str, body: &str) -> (Vec<Item>, f32) {
     let p = t.palette;
+    // token 配色：正文 / 关键字 / 字符串 / 注释 / 数字 / 类型 / 函数 / 属性
     let colors = (
         theme::color(p.ink),
         theme::color(p.accent_strong),
-        theme::color(p.ink_muted),
+        theme::color(p.success),
         theme::color(p.ink_faint),
         theme::color(p.danger),
+        theme::color(p.info),
+        theme::color(p.accent),
+        theme::color(p.ink_muted),
     );
     let line_h = CODE_SIZE * 1.45;
     let mut items: Vec<Item> = Vec::new();
@@ -386,6 +390,9 @@ fn layout_code(painter: &egui::Painter, t: &Theme, lang: &str, body: &str) -> (V
                 md::TokenKind::Str => colors.2,
                 md::TokenKind::Comment => colors.3,
                 md::TokenKind::Number => colors.4,
+                md::TokenKind::Type => colors.5,
+                md::TokenKind::Function => colors.6,
+                md::TokenKind::Attribute => colors.7,
             };
             let galley = painter.layout_no_wrap(
                 token.text.clone(),

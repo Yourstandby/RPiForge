@@ -156,6 +156,12 @@ pub enum TokenKind {
     Str,
     Comment,
     Number,
+    /// 类型 / 常量名（大写开头）
+    Type,
+    /// 函数调用（标识符后面紧跟左括号）
+    Function,
+    /// 属性 / 宏 / 装饰器（Rust 的 #[..]、宏名，Python 的 @decorator）
+    Attribute,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,23 +196,123 @@ fn keywords(lang: &str) -> &'static [&'static str] {
     }
 }
 
-/// 按行切 token：注释、字符串、数字、关键字。够用即可，不做完整词法。
+/// 跨行状态：Python 的三引号字符串会跨行，得记住还没闭合
+#[derive(Default)]
+struct LexState {
+    triple: Option<char>,
+}
+
+/// 按行切 token：注释、字符串（含跨行三引号 / Rust 原始字符串）、数字、
+/// 关键字、类型、函数调用、属性与宏。语汇表按语言给，规则本身是通用的。
 pub fn highlight(body: &str, lang: &str) -> Vec<Vec<Token>> {
     let words = keywords(lang);
     let hash_comment = matches!(
         lang,
         "python" | "py" | "sh" | "bash" | "shell" | "zsh" | "toml" | "yaml" | "yml"
     );
-    body.lines().map(|line| tokenize_line(line, words, hash_comment)).collect()
+    let rust_like = matches!(lang, "rust" | "rs");
+    let python_like = matches!(lang, "python" | "py");
+    let mut state = LexState::default();
+    body.lines()
+        .map(|line| tokenize_line(line, words, hash_comment, rust_like, python_like, &mut state))
+        .collect()
 }
 
-fn tokenize_line(line: &str, words: &[&str], hash_comment: bool) -> Vec<Token> {
+fn tokenize_line(
+    line: &str,
+    words: &[&str],
+    hash_comment: bool,
+    rust_like: bool,
+    python_like: bool,
+    state: &mut LexState,
+) -> Vec<Token> {
     let chars: Vec<char> = line.chars().collect();
-    let mut out: Vec<Token> = Vec::new();
+    // 上一行的三引号还没闭合：这一整行都是字符串，直到闭合处
+    if let Some(quote) = state.triple {
+        let closing = [quote, quote, quote];
+        match chars.windows(3).position(|window| window == closing) {
+            Some(index) => {
+                let end = index + 3;
+                let mut out = vec![Token { kind: TokenKind::Str, text: chars[..end].iter().collect() }];
+                state.triple = None;
+                return finish(out, &chars[end..], words, hash_comment, rust_like, python_like, state);
+            }
+            None => {
+                return vec![Token { kind: TokenKind::Str, text: line.to_string() }];
+            }
+        }
+    }
+    finish(Vec::new(), &chars, words, hash_comment, rust_like, python_like, state)
+}
+
+fn finish(
+    mut out: Vec<Token>,
+    chars: &[char],
+    words: &[&str],
+    hash_comment: bool,
+    rust_like: bool,
+    python_like: bool,
+    state: &mut LexState,
+) -> Vec<Token> {
     let mut plain = String::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        // Python 三引号：可以在本行结束，也可以跨行（记进 state）
+        if i + 2 < chars.len() && chars[i + 1] == c && chars[i + 2] == c && (c == '"' || c == '\'') {
+            if !plain.is_empty() {
+                out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+            }
+            let closing = [c, c, c];
+            match chars[i + 3..].windows(3).position(|window| window == closing) {
+                Some(index) => {
+                    let end = i + 3 + index + 3;
+                    out.push(Token { kind: TokenKind::Str, text: chars[i..end].iter().collect() });
+                    i = end;
+                }
+                None => {
+                    out.push(Token { kind: TokenKind::Str, text: chars[i..].iter().collect() });
+                    state.triple = Some(c);
+                    return out;
+                }
+            }
+            continue;
+        }
+        // Rust 原始字符串 r"..."
+        if rust_like && c == 'r' && chars.get(i + 1) == Some(&'"') {
+            if let Some(offset) = chars[i + 2..].iter().position(|ch| *ch == '"') {
+                let end = i + 2 + offset + 1;
+                if !plain.is_empty() {
+                    out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+                }
+                out.push(Token { kind: TokenKind::Str, text: chars[i..end].iter().collect() });
+                i = end;
+                continue;
+            }
+        }
+        // 属性 / 宏 / 装饰器
+        if (rust_like && c == '#' && matches!(chars.get(i + 1), Some('[') | Some('!')))
+            || (python_like && c == '@' && chars.get(i + 1).map(|ch| ch.is_alphabetic()).unwrap_or(false))
+        {
+            let mut j = i + 1;
+            while j < chars.len() {
+                let ch = chars[j];
+                if ch == ']' {
+                    j += 1;
+                    break;
+                }
+                if !(ch.is_alphanumeric() || "_![]:().,".contains(ch)) {
+                    break;
+                }
+                j += 1;
+            }
+            if !plain.is_empty() {
+                out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+            }
+            out.push(Token { kind: TokenKind::Attribute, text: chars[i..j].iter().collect() });
+            i = j;
+            continue;
+        }
         if (c == '/' && chars.get(i + 1) == Some(&'/')) || (hash_comment && c == '#') {
             if !plain.is_empty() {
                 out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
@@ -253,13 +359,26 @@ fn tokenize_line(line: &str, words: &[&str], hash_comment: bool) -> Vec<Token> {
                 j += 1;
             }
             let word: String = chars[i..j].iter().collect();
-            if words.contains(&word.as_str()) {
-                if !plain.is_empty() {
-                    out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
-                }
-                out.push(Token { kind: TokenKind::Keyword, text: word });
+            let after = chars.get(j).copied();
+            let kind = if words.contains(&word.as_str()) {
+                Some(TokenKind::Keyword)
+            } else if after == Some('(') {
+                Some(TokenKind::Function)
+            } else if rust_like && after == Some('!') {
+                Some(TokenKind::Attribute)
+            } else if word.chars().next().map(|ch| ch.is_uppercase()).unwrap_or(false) {
+                Some(TokenKind::Type)
             } else {
-                plain.push_str(&word);
+                None
+            };
+            match kind {
+                Some(kind) => {
+                    if !plain.is_empty() {
+                        out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+                    }
+                    out.push(Token { kind, text: word });
+                }
+                None => plain.push_str(&word),
             }
             i = j;
             continue;
@@ -313,6 +432,24 @@ mod tests {
         let runs = inline("**没闭合 和 \u{60}也没闭合");
         assert!(runs.iter().all(|run| run.style == Style::Plain));
         assert!(runs[0].text.contains("**没闭合"));
+    }
+
+    #[test]
+    fn 类型函数与属性都能区分() {
+        let lines = highlight("#[derive(Debug)]\npub fn render(x: Window) {}", "rust");
+        let kinds: Vec<TokenKind> = lines.iter().flatten().map(|t| t.kind).collect();
+        assert!(kinds.contains(&TokenKind::Attribute), "#[derive] 是属性");
+        assert!(kinds.contains(&TokenKind::Type), "Window 是大写类型");
+        assert!(kinds.contains(&TokenKind::Function), "render( 是函数");
+        let python = highlight("@dataclass\nclass Foo:\n    pass", "python");
+        assert!(python[0].iter().any(|t| t.kind == TokenKind::Attribute));
+    }
+
+    #[test]
+    fn 跨行三引号整段算字符串() {
+        let lines = highlight("s = \"\"\"第一行\n第二行\n\"\"\" + x", "python");
+        assert!(lines[0].iter().any(|t| t.kind == TokenKind::Str));
+        assert!(lines[1].iter().all(|t| t.kind == TokenKind::Str), "中间行整行都是字符串");
     }
 
     #[test]

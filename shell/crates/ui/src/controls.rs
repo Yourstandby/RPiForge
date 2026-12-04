@@ -308,6 +308,15 @@ pub fn capability_error(command: &str) -> String {
 /// 把一条 file_io_request 变成「等人批准」的队列项。摘要要能让人一眼看出读还是写、哪个文件。
 pub fn pending_io(value: &Value) -> Option<crate::state::PendingIo> {
     let id = value.get("requestId").and_then(|v| v.as_str())?.to_string();
+    // 桌面工具请求走同一条审批队列，摘要用工具名
+    if crate::desktop::is_request(value) {
+        let name = value.get("toolName").and_then(|v| v.as_str()).unwrap_or("桌面工具");
+        return Some(crate::state::PendingIo {
+            id,
+            summary: format!("调用 {name}"),
+            request: std::sync::Arc::new(value.clone()),
+        });
+    }
     let operation = value.get("operation").and_then(|v| v.as_str()).unwrap_or_default();
     let path = value.get("path").and_then(|v| v.as_str()).unwrap_or_default();
     let verb = match operation {
@@ -708,6 +717,9 @@ mod io_menu_tests {
         assert!(pending.summary.contains("读取") && pending.summary.ends_with("src/main.rs"));
         let write = json!({"type":"file_io_request","requestId":"w9","operation":"write_text_file","path":"a.txt","content":"x"});
         assert!(pending_io(&write).unwrap().summary.contains("写入"));
+        // 桌面工具请求也进同一条审批队列
+        let tool = json!({"type":"external_tool_request","requestId":"t1","toolName":"desktop_open_url","arguments":{"url":"https://x"}});
+        assert!(pending_io(&tool).unwrap().summary.contains("desktop_open_url"));
         assert!(pending_io(&json!({"type":"file_io_request"})).is_none());
     }
 }

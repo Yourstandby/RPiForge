@@ -200,6 +200,7 @@ pub fn draw(
     let mut composer_abort = false;
     let mut switch: Option<String> = None;
     let mut delete: Option<std::path::PathBuf> = None;
+    let mut rename: Option<(String, String)> = None;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -311,8 +312,44 @@ pub fn draw(
                     } else if resp.hovered() {
                         clipped.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
                     }
+                    // 重命名：双击行进入内联编辑，回车提交 / Esc 取消
+                    let renaming: Option<String> =
+                        ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-renaming")));
+                    if renaming.as_deref() == Some(row.id.as_str()) {
+                        let mut buffer: String = ui
+                            .ctx()
+                            .data(|d| d.get_temp(egui::Id::new("rpiforge-rename-buf")))
+                            .unwrap_or_else(|| row.title.clone());
+                        let edit_rect = Rect::from_min_size(pos2(12.0, row_y + 4.0), vec2(212.0, 26.0));
+                        let response = ui.put(
+                            edit_rect,
+                            egui::TextEdit::singleline(&mut buffer)
+                                .font(egui::FontId::new(12.0, egui::FontFamily::Proportional))
+                                .text_color(ink)
+                                .margin(egui::Margin::symmetric(2, 4)),
+                        );
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-rename-buf"), buffer.clone()));
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) || (response.lost_focus() && !buffer.trim().is_empty()) {
+                            rename = Some((row.id.clone(), buffer.trim().to_string()));
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new("rpiforge-renaming"), Option::<String>::None)
+                            });
+                        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new("rpiforge-renaming"), Option::<String>::None)
+                            });
+                        }
+                        row_y += row_h;
+                        continue;
+                    }
                     text_b(&clipped, 14.0, row_y + 5.0, 12.0, ink, &row.title);
                     text(&clipped, 14.0, row_y + 21.0, 10.5, faint, &row.subtitle());
+                    if resp.double_clicked() {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("rpiforge-renaming"), Some(row.id.clone()));
+                            d.insert_temp(egui::Id::new("rpiforge-rename-buf"), row.title.clone());
+                        });
+                    }
                     if resp.clicked() && active != Some(row.id.as_str()) {
                         switch = Some(row.id.clone());
                     }
@@ -489,6 +526,7 @@ pub fn draw(
         rail,
         abort: composer_abort,
         delete,
+        rename,
     }
 }
 
@@ -507,4 +545,6 @@ pub struct ShellOutcome {
     pub abort: bool,
     /// 删掉某个历史会话文件（侧栏行上的叉号）
     pub delete: Option<std::path::PathBuf>,
+    /// 重命名会话：(id, 新标题)。落盘到壳侧 titles.json，不动内核会话文件
+    pub rename: Option<(String, String)>,
 }

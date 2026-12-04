@@ -172,6 +172,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => failures.push(format!("set_active_tools 失败：{error}")),
     }
 
+    // ---- 外部工具声明：壳注册的桌面工具必须被内核接受（schema 校验很严）----
+    let mut tools: Vec<Value> = Vec::new();
+    for name in ["desktop_open_url", "desktop_clipboard_read", "desktop_clipboard_write", "desktop_notify"] {
+        tools.push(json!({
+            "name": name,
+            "description": "desktop integration tool provided by the shell",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }));
+    }
+    match session.call(json!({ "type": "configure_external_tools", "tools": tools })).await {
+        Ok(value) => println!("configure_external_tools 回包: {}", serde_json::to_string(&value).unwrap_or_default()),
+        Err(error) => failures.push(format!("configure_external_tools 被拒绝：{error}")),
+    }
+
     match session.call(json!({ "type": "compact" })).await {
         Ok(value) => println!("compact 回包: {}", serde_json::to_string(&value).unwrap_or_default()),
         Err(error) => println!("compact 被拒绝（占位 key 无真模型，形状仍已核对）：{error}"),

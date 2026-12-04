@@ -144,6 +144,12 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
         .map(|guard| guard.control.io_tier)
         .unwrap_or(crate::fileio::Tier::ReadOnly);
     let _ = session.call(crate::fileio::configure_frame(tier)).await;
+    // 桌面集成的外部工具（打开链接 / 剪贴板 / 提示）：声明一次，内核才会派过来
+    if session.supports_command("configure_external_tools") {
+        let frame = crate::desktop::configure_frame();
+        crate::journal::append_command(&config.session_dir, &frame);
+        let _ = session.call(frame).await;
+    }
     // 模型 / 思考档位 / 可用集合全部走内核回读：界面只显示后端真值
     read_back(&session, &state).await;
 
@@ -165,15 +171,12 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         .lock()
                         .map(|guard| guard.control.io_tier)
                         .unwrap_or(crate::fileio::Tier::ReadOnly);
-                    if value.get("type").and_then(|v| v.as_str()) == Some("file_io_request")
-                        && tier.needs_approval()
-                    {
-                        // 询问档：不自动应答，入队等用户点。内核那边会一直等（它自己带超时）
-                        if let (Some(id), Some(pending)) = (
-                            value.get("requestId").and_then(|v| v.as_str()),
-                            crate::controls::pending_io(&value),
-                        ) {
-                            let _ = id;
+                    let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+                    let is_io = kind == "file_io_request";
+                    let is_tool = crate::desktop::is_request(&value);
+                    if (is_io || is_tool) && tier.needs_approval() {
+                        // 询问档：不自动应答，入队等用户点（内核那边带自己的超时）
+                        if let Some(pending) = crate::controls::pending_io(&value) {
                             if let Ok(mut guard) = state.lock() {
                                 let list = std::sync::Arc::make_mut(&mut guard.control.pending_io);
                                 if !list.iter().any(|item| item.id == pending.id) {
@@ -181,13 +184,20 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                 }
                             }
                         }
-                    } else if let Some(reply) = crate::fileio::reply(&value, tier) {
-                        let _ = session.call(reply).await;
-                    }
-                    if let Some(reply) = crate::controls::deny_frame(&value) {
-                        let _ = session.call(reply).await;
-                        if let Ok(mut guard) = state.lock() {
-                            guard.control.error = Some(crate::controls::denied_notice(&value));
+                    } else if is_io {
+                        if let Some(reply) = crate::fileio::reply(&value, tier) {
+                            let _ = session.call(reply).await;
+                        }
+                    } else if is_tool {
+                        // 只读档不执行桌面动作；可写档直接做，并把结果按内核的形状回包
+                        if tier.write_enabled() {
+                            let reply = crate::desktop::reply_for(&value);
+                            let _ = session.call(reply).await;
+                        } else if let Some(reply) = crate::controls::deny_frame(&value) {
+                            let _ = session.call(reply).await;
+                            if let Ok(mut guard) = state.lock() {
+                                guard.control.error = Some("只读档不执行桌面工具".to_string());
+                            }
                         }
                     }
                     apply_event(&state, &value);
@@ -342,9 +352,13 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     });
                     if let Some(pending) = request {
                         let reply = if allow {
-                            crate::fileio::reply(&pending.request, crate::fileio::Tier::Write)
+                            if crate::desktop::is_request(&pending.request) {
+                                Some(crate::desktop::reply_for(&pending.request))
+                            } else {
+                                crate::fileio::reply(&pending.request, crate::fileio::Tier::Write)
+                            }
                         } else {
-                            Some(crate::fileio::denied(&pending.id, "用户拒绝了这次文件访问"))
+                            Some(crate::fileio::denied(&pending.id, "用户拒绝了这次访问"))
                         };
                         if let Some(reply) = reply {
                             let _ = session.call(reply).await;
