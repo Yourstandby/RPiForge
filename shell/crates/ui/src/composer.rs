@@ -70,7 +70,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // ---- 输入卡 ----
     // 输入卡（DOM）：rounded-2xl bg-white + shadow-[0_2px_12px_rgba(17,17,17,0.05)] + ring-1
     // 注意 Web 侧**没有边框**，观感上的「边」就是那个 ring —— 所以这里先阴影、再白底、再 1px 环
-    let card = Rect::from_min_size(pos2(292.0, 487.0), vec2(521.0, 80.0));
+    // 多行输入：Web 侧输入卡是向上长的（底部锚定）。这里同语义——只把卡顶边上移，
+    // 工具行 / 发送键 / 底部工具条的位置一动不动，所以空草稿那一帧与金图基线完全一致。
+    let lines = draft.lines().count().max(1).min(4) as f32;
+    let extra = (lines - 1.0) * 18.0;
+    let card = Rect::from_min_size(pos2(292.0, 487.0 - extra), vec2(521.0, 80.0 + extra));
     crate::shell::soft_shadow(painter, card, 16.0, 2.0, 8.0, 2);
     painter.rect_filled(card, theme::corner(16.0), theme::color(p.bg_elevated));
     painter.rect_stroke(
@@ -81,7 +85,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     );
 
     // ---- 真正的输入框（IME 靠它）----
-    let (x, y, w, h) = INPUT;
+    let (x, y, w, h) = (INPUT.0, INPUT.1 - extra, INPUT.2, INPUT.3 + extra);
     let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
     let ink = theme::color(p.ink);
     let response = ui.put(
@@ -97,7 +101,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     let focused = response.has_focus();
     if draft.is_empty() && !focused {
         // 空且未聚焦：与金图基线一致的那行占位文字
-        text(painter, 310.0, 501.0, 15.0, faint, PLACEHOLDER);
+        text(painter, 310.0, 501.0 - extra, 15.0, faint, PLACEHOLDER);
     }
 
     // ---- 深色下工具条按钮的底 ----
@@ -178,7 +182,87 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // 图标由 icons.rs 画；标签文字（Agent 模式 / 计划模式 / 思考强度）在 Web 里是 svg 旁边的
     // 11px 文本，DOM 里没有独立 text 节点（在 button 内部），所以这里不画。
 
+    // ---- @ 引用补全：草稿最后一段以 @ 开头时，列出仓库里匹配的文件 ----
+    if let Some(query) = at_query(draft) {
+        let cwd: Option<std::path::PathBuf> =
+            ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-cwd")));
+        if let Some(cwd) = cwd {
+            let files = crate::git::list_files(&cwd);
+            let matches: Vec<String> = files
+                .into_iter()
+                .filter(|file| query.is_empty() || file.to_lowercase().contains(&query))
+                .take(6)
+                .collect();
+            if !matches.is_empty() {
+                let row_h = 22.0;
+                let popup = Rect::from_min_size(
+                    pos2(304.0, 499.0 - extra - matches.len() as f32 * row_h - 14.0),
+                    vec2(320.0, matches.len() as f32 * row_h + 8.0),
+                );
+                painter.rect_filled(popup, theme::corner(8.0), theme::color(p.bg_elevated));
+                painter.rect_stroke(
+                    popup,
+                    theme::corner(8.0),
+                    egui::Stroke::new(1.0, theme::color(p.border)),
+                    egui::StrokeKind::Inside,
+                );
+                for (index, file) in matches.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        pos2(popup.left() + 4.0, popup.top() + 4.0 + index as f32 * row_h),
+                        vec2(popup.width() - 8.0, row_h),
+                    );
+                    let resp = ui.interact(row, egui::Id::new(("rpiforge-at", index)), egui::Sense::click());
+                    if resp.hovered() {
+                        painter.rect_filled(row, theme::corner(6.0), theme::color(p.bg_selected));
+                    }
+                    text(painter, row.left() + 8.0, row.top() + 4.0, 11.5, theme::color(p.ink_muted), file);
+                    if resp.clicked() {
+                        replace_at(draft, file);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 拖拽文件进来 = 引用路径（Web 侧同一习惯）----
+    let dropped: Vec<String> = ui.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|file| file.path().to_string_lossy().to_string())
+            .collect()
+    });
+    for path in dropped {
+        if !draft.is_empty() && !draft.ends_with(' ') {
+            draft.push(' ');
+        }
+        draft.push('@');
+        draft.push_str(&path);
+        draft.push(' ');
+    }
+
     ComposerOutcome { send, focused, abort }
+}
+
+/// 草稿最后一个以 @ 开头的片段（不含 @，转小写用于匹配）。没有就 None。
+/// 规则：@ 必须出现在行首或空白之后，否则邮箱地址会误触发。
+pub fn at_query(draft: &str) -> Option<String> {
+    let tail = draft.rsplit(char::is_whitespace).next().unwrap_or("");
+    if !tail.starts_with('@') || tail.len() < 1 {
+        return None;
+    }
+    Some(tail[1..].to_lowercase())
+}
+
+/// 用选中的文件替换掉草稿里那个 @ 片段，并补一个空格便于继续输入。
+pub fn replace_at(draft: &mut String, file: &str) {
+    let keep = match draft.rfind(|c: char| c.is_whitespace()) {
+        Some(index) => index + 1,
+        None => 0,
+    };
+    draft.truncate(keep);
+    draft.push_str(file);
+    draft.push(' ');
 }
 
 /// Enter 发送的判定（抽成纯函数是为了能单测：IME 组字/修饰键/空文本/引擎未就绪都不发）。
@@ -188,7 +272,27 @@ pub fn should_send(enter: bool, shift: bool, draft: &str, ready: bool, focused: 
 
 #[cfg(test)]
 mod tests {
-    use super::should_send;
+    use super::{at_query, replace_at, should_send};
+
+    #[test]
+    fn at_引用只在空白后触发() {
+        assert_eq!(at_query("@src"), Some("src".to_string()));
+        assert_eq!(at_query("看看 @src/main"), Some("src/main".to_string()));
+        assert_eq!(at_query("@"), Some(String::new()));
+        // 邮箱不算引用
+        assert!(at_query("mail me@host.com").is_none());
+        assert!(at_query("普通文本").is_none());
+    }
+
+    #[test]
+    fn 选中文件会替换掉_at_片段() {
+        let mut draft = "看看 @sr".to_string();
+        replace_at(&mut draft, "src/main.rs");
+        assert_eq!(draft, "看看 src/main.rs ");
+        let mut only = "@".to_string();
+        replace_at(&mut only, "a.txt");
+        assert_eq!(only, "a.txt ");
+    }
 
     #[test]
     fn enter_发送需要同时满足五个条件() {

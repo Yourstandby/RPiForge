@@ -200,7 +200,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
             },
             cmd = cmd_rx.recv() => match cmd {
                 Some(KernelCommand::Prompt(text)) => {
-                    let result = session.call(json!({ "type": "prompt", "message": text })).await;
+                    let frame = json!({ "type": "prompt", "message": text });
+                    crate::journal::append_command(&config.session_dir, &frame);
+                    let result = session.call(frame).await;
                     // 用户消息由界面乐观上屏（main.rs），这里只记错误，避免重复一条
                     if let Ok(mut guard) = state.lock() {
                         guard.prompt_error = result.err().map(|e| e.to_string());
@@ -208,7 +210,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                 }
                 // Web 侧发送键在「运行中」变成停止键，对应内核的 abort
                 Some(KernelCommand::Abort) => {
-                    let result = session.call(json!({ "type": "abort" })).await;
+                    let frame = json!({ "type": "abort" });
+                    crate::journal::append_command(&config.session_dir, &frame);
+                    let result = session.call(frame).await;
                     if let Ok(mut guard) = state.lock() {
                         guard.prompt_error = result.err().map(|e| e.to_string());
                         guard.last_event = "abort".to_string();
@@ -221,6 +225,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         set_control_error(&state, crate::controls::capability_error("set_thinking_level"));
                     } else {
                         let frame = crate::controls::set_thinking_frame(&level);
+                        crate::journal::append_command(&config.session_dir, &frame);
                         match session.call(frame).await {
                             Ok(_) => read_back(&session, &state).await,
                             Err(error) => set_control_error(&state, error.to_string()),
@@ -232,6 +237,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         set_control_error(&state, crate::controls::capability_error("set_model"));
                     } else {
                         let frame = crate::controls::set_model_frame(provider.as_deref(), &model_id);
+                        crate::journal::append_command(&config.session_dir, &frame);
                         match session.call(frame).await {
                             Ok(_) => read_back(&session, &state).await,
                             Err(error) => set_control_error(&state, error.to_string()),
@@ -257,6 +263,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                             set_control_error(&state, "内核没报工具集，无法切计划模式".to_string());
                         } else {
                             let frame = crate::controls::active_tools_frame(&tools);
+                            crate::journal::append_command(&config.session_dir, &frame);
                             match session.call(frame).await {
                                 Ok(_) => read_back(&session, &state).await,
                                 Err(error) => set_control_error(&state, error.to_string()),
@@ -274,7 +281,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                             guard.control.error = None;
                             guard.control.notice = None;
                         }
-                        let result = session.call(crate::controls::compact_frame()).await;
+                        let frame = crate::controls::compact_frame();
+                        crate::journal::append_command(&config.session_dir, &frame);
+                        let result = session.call(frame).await;
                         match result {
                             Ok(value) => {
                                 let accepted = value
@@ -305,7 +314,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     if !session.supports_command("configure_file_io") {
                         set_control_error(&state, crate::controls::capability_error("configure_file_io"));
                     } else {
-                        let result = session.call(crate::fileio::configure_frame(tier)).await;
+                        let frame = crate::fileio::configure_frame(tier);
+                        crate::journal::append_command(&config.session_dir, &frame);
+                        let result = session.call(frame).await;
                         match result {
                             Ok(_) => {
                                 if let Ok(mut guard) = state.lock() {

@@ -259,6 +259,11 @@ fn main() -> std::process::ExitCode {
     for row in extra.iter().take(10) {
         println!("多  {:<40} {}  web {:.1}% / 原生 {:.1}%", truncate(&row.label, 40), row.rect, row.web * 100.0, row.native * 100.0);
     }
+    // --fail-missing：门禁用。缺元素 > 0 就红（多画不红：它可能是有意的原生增强）
+    if opt.contains_key("fail-missing") && !missing.is_empty() {
+        eprintln!("parity: {} 个元素 Web 有、原生没画", missing.len());
+        return std::process::ExitCode::FAILURE;
+    }
     if let Some(out) = opt.get("out") {
         if let Err(e) = std::fs::write(out, &report) {
             eprintln!("报告写不出去：{e}");

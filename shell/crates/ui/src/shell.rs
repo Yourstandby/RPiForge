@@ -199,6 +199,7 @@ pub fn draw(
     let mut rail = None;
     let mut composer_abort = false;
     let mut switch: Option<String> = None;
+    let mut delete: Option<std::path::PathBuf> = None;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -282,23 +283,51 @@ pub fn draw(
                 );
                 text_center(&painter, empty_proj.center().x, empty_proj.top() + 12.0, 12.0, faint, "添加文件夹，开始新的会话");
             } else {
-                // 会话列表：行高 36，从 y166 往下排，最多 18 行（超出留给以后的滚动）
-                let mut row_y = 166.0;
-                for row in sessions.iter().take(18) {
+                // 会话列表：行高 36，滚轮滚动（超出视口就裁掉），悬停行显示删除按钮
+                let list_rect = Rect::from_min_size(pos2(8.0, 166.0), vec2(243.0, VIEWPORT[1] - 166.0 - 10.0));
+                let scroll_key = egui::Id::new("rpiforge-session-scroll");
+                let mut list_scroll = ui.ctx().data(|d| d.get_temp::<f32>(scroll_key)).unwrap_or(0.0);
+                if ui.input(|i| i.pointer.hover_pos()).map(|pos| list_rect.contains(pos)).unwrap_or(false) {
+                    let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                    list_scroll = (list_scroll - wheel).max(0.0);
+                }
+                let row_h = 36.0;
+                let max_scroll = (sessions.len() as f32 * row_h - list_rect.height()).max(0.0);
+                list_scroll = list_scroll.min(max_scroll);
+                let clipped = painter.with_clip_rect(list_rect);
+                let mut row_y = 166.0 - list_scroll;
+                for row in sessions.iter() {
                     let rect = Rect::from_min_size(pos2(8.0, row_y), vec2(243.0, 34.0));
+                    if rect.bottom() < list_rect.top() {
+                        row_y += row_h;
+                        continue;
+                    }
+                    if rect.top() > list_rect.bottom() {
+                        break;
+                    }
                     let resp = ui.interact(rect, egui::Id::new(("session", row.id.as_str())), egui::Sense::click());
                     if active == Some(row.id.as_str()) {
-                        painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_selected));
+                        clipped.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_selected));
                     } else if resp.hovered() {
-                        painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
+                        clipped.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
                     }
-                    text_b(&painter, 14.0, row_y + 5.0, 12.0, ink, &row.title);
-                    text(&painter, 14.0, row_y + 21.0, 10.5, faint, &row.subtitle());
+                    text_b(&clipped, 14.0, row_y + 5.0, 12.0, ink, &row.title);
+                    text(&clipped, 14.0, row_y + 21.0, 10.5, faint, &row.subtitle());
                     if resp.clicked() && active != Some(row.id.as_str()) {
                         switch = Some(row.id.clone());
                     }
-                    row_y += 36.0;
+                    // 删除：悬停才出现（叉号），点了从磁盘删掉这个内核会话文件
+                    if resp.hovered() {
+                        let del = Rect::from_min_size(pos2(rect.right() - 26.0, row_y + 8.0), vec2(18.0, 18.0));
+                        clipped.line_segment([del.left_top() + vec2(4.0, 4.0), del.right_bottom() - vec2(4.0, 4.0)], egui::Stroke::new(1.2, faint));
+                        clipped.line_segment([pos2(del.right() - 4.0, del.top() + 4.0), pos2(del.left() + 4.0, del.bottom() - 4.0)], egui::Stroke::new(1.2, faint));
+                        if ui.interact(del, egui::Id::new(("session-del", row.id.as_str())), egui::Sense::click()).clicked() {
+                            delete = Some(row.file.clone());
+                        }
+                    }
+                    row_y += row_h;
                 }
+                ui.ctx().data_mut(|d| d.insert_temp(scroll_key, list_scroll));
             }
 
             // ---- 中：标签栏 + 画布，x 260..845 ----
@@ -459,6 +488,7 @@ pub fn draw(
         new_session,
         rail,
         abort: composer_abort,
+        delete,
     }
 }
 
@@ -475,4 +505,6 @@ pub struct ShellOutcome {
     pub rail: Option<usize>,
     /// 运行中点了停止键
     pub abort: bool,
+    /// 删掉某个历史会话文件（侧栏行上的叉号）
+    pub delete: Option<std::path::PathBuf>,
 }

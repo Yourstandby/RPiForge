@@ -105,6 +105,15 @@ pub fn merge(status: Vec<(char, String)>, numstat: Vec<(String, i64, i64)>) -> V
     files
 }
 
+/// 仓库文件列表（@ 引用补全用）：git ls-files，取不到就空。
+/// 只取前 4000 个，避免在超大仓库里把内存吃光。
+pub fn list_files(cwd: &Path) -> Vec<String> {
+    let Some(text) = run_git(cwd, &["ls-files"]) else {
+        return Vec::new();
+    };
+    text.lines().take(4000).map(|line| line.trim().to_string()).filter(|line| !line.is_empty()).collect()
+}
+
 /// 一条 diff 行：'+' 新增 / '-' 删除 / ' ' 上下文 / '@' hunk 头
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {

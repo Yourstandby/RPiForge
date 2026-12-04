@@ -15,6 +15,7 @@ mod fileio;
 mod fonts;
 mod git;
 mod icons;
+mod journal;
 mod markdown;
 mod rail;
 mod runtime;
@@ -51,6 +52,10 @@ struct Args {
     baseline_render: bool,
     /// 只打印扫描到的会话（排障用，不开窗口）
     list_sessions: bool,
+    /// 离线重放某个事件日志，打印重建出的转录（排障用，不开窗口）
+    replay: Option<PathBuf>,
+    /// 打印本次会话的命令日志统计（排障用，不开窗口）
+    journal: bool,
 }
 
 fn parse_args() -> Args {
@@ -67,6 +72,8 @@ fn parse_args() -> Args {
         bench: 0,
         baseline_render: false,
         list_sessions: false,
+        replay: None,
+        journal: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -111,6 +118,14 @@ fn parse_args() -> Args {
             }
             "--list-sessions" => {
                 args.list_sessions = true;
+                i += 1;
+            }
+            "--replay" => {
+                args.replay = value.map(PathBuf::from);
+                i += 2;
+            }
+            "--journal" => {
+                args.journal = true;
                 i += 1;
             }
             "--baseline-render" => {
@@ -296,6 +311,8 @@ impl eframe::App for App {
         ctx.set_pixels_per_point(2.0);
 
         // 会话列表：只在 live 模式下扫盘（shot 模式必须保持空，否则金图基线会漂）
+        // @ 引用补全要知道工作目录（composer 只拿到 painter，不从参数里再加一层）
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-cwd"), self.cwd.clone()));
         if self.live && (self.frames == 0 || self.frames % 120 == 0) {
             self.refresh_sessions();
             // 右栏 git 面板：每 120 帧读一次（fork git 在 Windows 上 ~30ms，不能每帧做）
@@ -395,6 +412,12 @@ impl eframe::App for App {
         if let Some(index) = outcome.rail {
             self.rail_active = index;
         }
+        if let Some(file) = outcome.delete {
+            if std::fs::remove_file(&file).is_ok() {
+                self.active = None;
+                self.refresh_sessions();
+            }
+        }
         if outcome.abort {
             if let Some(handle) = &self.handle {
                 handle.abort();
@@ -466,6 +489,22 @@ fn main() -> eframe::Result {
         for row in rows.iter().take(20) {
             println!("  {:<46} {:>3} 条  {}", row.id, row.turns, row.title);
         }
+        return Ok(());
+    }
+
+    // 离线重放：不需要窗口，也不需要内核——纯粹读壳侧日志
+    if let Some(path) = &args.replay {
+        let messages = journal::replay_messages(path);
+        let (user, assistant, tool) = journal::role_counts(&messages);
+        println!("重放 {}：{} 条（你 {} / Pi {} / 工具 {}）", path.display(), messages.len(), user, assistant, tool);
+        for message in messages.iter().take(10) {
+            let head: String = message.text.chars().take(60).collect();
+            println!("  [{}] {head}", message.role.label());
+        }
+        return Ok(());
+    }
+    if args.journal {
+        println!("命令日志：{}", journal::summarize(&session_dir));
         return Ok(());
     }
 
