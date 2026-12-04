@@ -30,6 +30,7 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 | `composer.rs` | 状态行 + 输入卡 + 卡内工具行 + 底部工具条；连接态决定禁用/可用样式 |
 | `controls.rs` | 控制面：模型菜单（set_model）+ 思考强度菜单（set_thinking_level）+ 分段控件；值以内核回读为准 |
 | `rail.rs` | 右侧图标栏的选中态（bg-selected 底 + 2×24 强调色指示条） |
+| `git.rs` | 右栏 Git 面板后端：跑 git 取 status/numstat、解析、画改动清单（live 每 120 帧刷新） |
 | `icons.rs` | **生成文件**：Web 侧 39 个 svg 的位置/描边/颜色/path（scripts/export-icons.mjs） |
 | `svg.rs` | SVG path 折线化渲染（M/L/H/V/C/S/Q/T/A/Z + CIRCLE/RECT/LINE 哨兵） |
 | `theme.rs` | 令牌 → egui 类型的唯一转换点，原生侧不写颜色字面量 |
@@ -166,6 +167,21 @@ stem `"consola"`——只要渲染代码块（唯一的等宽文本）就 panic�
 等内核加了命令，runtime 在 ready 帧就能看到（supports_command），提示会自动消失，
 这一段代码不用改。
 
+同一套「接线」方式也用在了工具条剩下的三颗：
+
+- **计划模式**（336..358）：不发「模式」这种内核没有的概念，切的是真实工具集
+  （set_active_tools → get_state.activeTools 回读）。选中态 = 回读到的 activeTools 正好是
+  只读子集；空集不算（那是没回读到，不是只读）。选中底色画在图标之前，否则会盖住图标。
+- **压缩上下文**（406..444）：compact → 按回包 accepted 判受理 → 回读 get_state.context。
+  未受理时不写「已压缩」，只写内核给的原话。
+- **完成提示音**（466..504）：壳侧偏好（不下发内核）。触发靠 agent_settled 计数，
+  比对在绘制线程做——响铃不占内核线程。
+
+右栏 Git 面板（git.rs）是壳自己跑 git（内核没有 git 概念）：status --porcelain=v1 取短码、
+diff --numstat 取增删行数，按路径合并后画「分支 + 状态码 + 路径 + +x -y」。
+live 模式每 120 帧刷新一次（fork git 在 Windows 上 ~30ms，绝不能每帧做）；
+shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。面板暂不做滚动、点行不展开 diff。
+
 性能与视觉：菜单关着时每帧只有 4 次命中测试、零分配；打开时才按项数走一遍。
 金图基线（shot 模式不连内核）**逐字节未变**（浅色/深色都比过），控制面没有污染基线那一帧。
 
@@ -185,6 +201,10 @@ stem `"consola"`——只要渲染代码块（唯一的等宽文本）就 panic�
 | 右栏图标 | 切换右侧面板 | 命中区按 DOM 网格（顶部 32×32 @851.5,40；项 36×36，间距 38）；选中态 = bg-selected 底 + 2×24 指示条 |
 | 发送键 | 有内容可发；运行中变「停止」 | Enter/点击发送；`snap.running()` 时变停止键，点击或 Esc 发 `{"type":"abort"}` |
 | 滚轮 / Home / End | 转录滚动 | 虚拟化滚动，跟随底部可开关 |
+| 计划模式 | 只读分析、不落改动 | 切真实工具集：read/docs 与内核声明取交集 → set_active_tools → 回读 activeTools 确认 |
+| 压缩上下文 | 摘要旧对话 | 发 compact，按 accepted 判受理，再回读 get_state.context |
+| 完成提示音 | 一轮结束响一声 | agent_settled 计数 → 绘制线程比对后 MessageBeep（开关在工具条最后一颗按钮） |
+| 外部工具请求 | 壳裁决 | 立刻回 cancelled（原生壳没有宿主实现），原因写状态行，不让内核干等 |
 
 每个交互的判定逻辑都抽成了纯函数并单测（`should_send` / `sessions::matches` /
 `rail::rect_at` / `state::reset_for_new_session`），不靠手点验证。
@@ -193,8 +213,10 @@ stem `"consola"`——只要渲染代码块（唯一的等宽文本）就 panic�
 
 - 分段控件「单 Agent / 协作」：交互与状态已接（标签级，见上节），但内核没有协作命令，
   切到「协作」只在状态行写缺口，不会真的多开 agent
-- 工具栏其余 5 个按钮（权限/Agent 模式 / 计划模式 / 压缩上下文 / Git Diff / 提示音）：
-  内核侧要么没有命令（权限裁决走 external_tool_request / file_io_response 帧），
-  要么需要 git 面板与音频，都还没接
+- 权限/Agent 模式（盾牌 + chevron）：内核没有「审批策略」命令，Web 侧这一项裁决的是
+  external_tool_request / file_io_request **帧**，而「允许」意味着壳自己得执行那个工具——
+  原生壳没有浏览器/桌面等宿主实现，先只做拒绝应答（已接），三档策略等有了工具实现再做
+- file_io_request（内核请壳代读/代写文件）：形状已摸到（operation + path + maxBytes/content），
+  但还没有实现，「不声明就不问」——configure_file_io 没开，内核不会发这类帧
 - 右栏选中的面板内容：原生侧只有「暂无项目」，文件/Git 面板未实现
 - 附件、图片生成、派发到别处（@ 引用、拖拽）：需要文件对话框与多机协作

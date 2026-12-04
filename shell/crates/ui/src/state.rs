@@ -98,6 +98,10 @@ pub struct Control {
     pub compacting: bool,
     /// 一次性提示（例如「压缩已受理」），8 秒后自动过期，避免永久挂在状态行
     pub notice: Option<(String, Instant)>,
+    /// 完成提示音开关（壳侧偏好，不下发内核）
+    pub sound: bool,
+    /// 内核跑完一轮的次数（agent_settled），界面拿它和自己记住的值比来决定响不响
+    pub beeps: u64,
 }
 
 impl Default for Control {
@@ -117,6 +121,8 @@ impl Default for Control {
             context: None,
             compacting: false,
             notice: None,
+            sound: false,
+            beeps: 0,
         }
     }
 }

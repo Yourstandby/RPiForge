@@ -47,6 +47,8 @@ pub const THINKING_BTN: Rect = Rect { min: pos2(363.0, 578.0), max: pos2(403.0, 
 pub const PLAN_BTN: Rect = Rect { min: pos2(336.0, 578.0), max: pos2(358.0, 606.0) };
 /// 压缩上下文按钮：图标 412,585.8 14×14（FileMinus + CIRCLE），⇒ 406..444（h28）
 pub const COMPACT_BTN: Rect = Rect { min: pos2(406.0, 578.0), max: pos2(444.0, 606.0) };
+/// 提示音按钮：图标 472,585.8 14×14（Volume2）⇒ 466..504（h28）
+pub const SOUND_BTN: Rect = Rect { min: pos2(466.0, 578.0), max: pos2(504.0, 606.0) };
 /// 计划模式只读白名单：读文件与文档查询。bash / powershell / edit / write / durable 都会写。
 pub const READ_ONLY_TOOLS: [&str; 2] = ["read", "docs"];
 
@@ -258,6 +260,42 @@ pub fn compact_frame() -> Value {
     json!({ "type": "compact" })
 }
 
+/// 外部工具请求的拒绝应答。内核在等客户端执行工具，原生壳没有这些宿主实现，
+/// 就立刻回 cancelled（形状见 rpc/external_tools.rs::respond：requestId + 三选一）。
+pub fn deny_frame(value: &Value) -> Option<Value> {
+    if value.get("type").and_then(|v| v.as_str()) != Some("external_tool_request") {
+        return None;
+    }
+    let id = value.get("requestId").and_then(|v| v.as_str())?;
+    Some(json!({ "type": "external_tool_response", "requestId": id, "cancelled": true }))
+}
+
+/// 拒绝时写进状态行的一句话（带工具名，用户才看得出拒绝的是什么）。
+pub fn denied_notice(value: &Value) -> String {
+    let name = value.get("toolName").and_then(|v| v.as_str()).unwrap_or("外部工具");
+    format!("已拒绝 {name}：原生壳没有该工具的宿主实现")
+}
+
+/// 完成提示音。Windows 走 MessageBeep（跟随系统「默认提示音」设置），不引额外依赖；
+/// 其他平台退化成终端响铃（GUI 下无声，但不会崩）。
+pub fn beep() {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBeep(kind: u32) -> i32;
+        }
+        // 0xFFFFFFFF = MB_SIMPLE
+        unsafe {
+            MessageBeep(0xFFFF_FFFF);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        print!("");
+    }
+}
+
 /// 内核没声明某条命令时的统一错误文案（runtime 用它写状态行）。
 pub fn capability_error(command: &str) -> String {
     format!("内核未声明 {command}")
@@ -395,6 +433,22 @@ pub fn apply(
     {
         if let Some(handle) = handle {
             handle.compact();
+        }
+    }
+
+    // ---- 工具条：完成提示音（壳侧偏好，不下发内核）----
+    if ui
+        .interact(SOUND_BTN, egui::Id::new("rpiforge-sound-btn"), egui::Sense::click())
+        .clicked()
+    {
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.sound = !guard.control.sound;
+                guard.control.notice = Some((
+                    if guard.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() },
+                    std::time::Instant::now(),
+                ));
+            }
         }
     }
 
@@ -657,6 +711,20 @@ mod tests {
             active_tools_frame(&["read".to_string(), "docs".to_string()]),
             json!({"type": "set_active_tools", "tools": ["read", "docs"]})
         );
+    }
+
+    #[test]
+    fn 外部工具请求会被立刻拒绝而不是干等() {
+        let request = json!({"type":"external_tool_request","requestId":"r1","toolName":"browser","arguments":{}});
+        assert_eq!(
+            deny_frame(&request),
+            Some(json!({"type":"external_tool_response","requestId":"r1","cancelled":true}))
+        );
+        assert!(denied_notice(&request).contains("browser"));
+        // 别的帧一律不碰
+        assert!(deny_frame(&json!({"type":"message_update"})).is_none());
+        // 缺 requestId 的坏帧不能瞎回
+        assert!(deny_frame(&json!({"type":"external_tool_request"})).is_none());
     }
 
     #[test]

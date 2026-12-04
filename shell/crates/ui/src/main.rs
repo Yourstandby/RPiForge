@@ -12,6 +12,7 @@ mod assets;
 mod composer;
 mod controls;
 mod fonts;
+mod git;
 mod icons;
 mod rail;
 mod runtime;
@@ -169,6 +170,8 @@ struct App {
     render: transcript::RenderOptions,
     samples: Vec<f32>,
     bench_frames: usize,
+    /// 上次已经响过的轮次计数（0 = 还没响过）
+    last_beep: u64,
 }
 
 impl App {
@@ -293,6 +296,10 @@ impl eframe::App for App {
         // 会话列表：只在 live 模式下扫盘（shot 模式必须保持空，否则金图基线会漂）
         if self.live && (self.frames == 0 || self.frames % 120 == 0) {
             self.refresh_sessions();
+            // 右栏 git 面板：每 120 帧读一次（fork git 在 Windows 上 ~30ms，不能每帧做）
+            if let Some(summary) = git::summary(&self.cwd) {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-git-summary"), summary));
+            }
         }
 
         // 事件线程写、这里读：每帧拷一份快照，绘制不持锁
@@ -301,6 +308,12 @@ impl eframe::App for App {
                 self.snap = guard.snapshot();
             }
             ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        // 完成提示音：内核跑完一轮（agent_settled）且开关打开。判断放在绘制线程，
+        // 事件线程只加计数——响铃不该占内核线程的时间。
+        if self.snap.control.sound && self.snap.control.beeps > self.last_beep {
+            self.last_beep = self.snap.control.beeps;
+            controls::beep();
         }
 
         if self.frames == 0 || (self.frames < 4) {
@@ -561,6 +574,7 @@ fn main() -> eframe::Result {
                     transcript::RenderOptions::default()
                 },
                 samples: Vec::new(),
+                last_beep: 0,
                 bench_frames: args.bench,
             }))
         }),

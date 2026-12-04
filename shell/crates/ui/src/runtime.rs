@@ -140,6 +140,14 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     if let Some(log) = events_log.as_mut() {
                         let _ = writeln!(log, "{value}");
                     }
+                    // 外部工具请求：内核在等客户端执行工具。原生壳没有这些宿主实现，
+                    // 就按契约立刻回 cancelled（而不是让内核干等到超时），并把原因写进状态行。
+                    if let Some(reply) = crate::controls::deny_frame(&value) {
+                        let _ = session.call(reply).await;
+                        if let Ok(mut guard) = state.lock() {
+                            guard.control.error = Some(crate::controls::denied_notice(&value));
+                        }
+                    }
                     apply_event(&state, &value);
                 }
                 // 通道关闭 = 内核进程退出
@@ -349,6 +357,11 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
             guard.revision += 1;
             return;
         }
+    }
+
+    // 一轮跑完（agent_settled）计数 +1：完成提示音靠它触发，不在绘制线程里判断事件
+    if kind == "agent_settled" {
+        guard.control.beeps += 1;
     }
 
     // 兜底：如果内核没给 message_end（或给的是空的），用流式累计收一条

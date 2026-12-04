@@ -38,6 +38,11 @@
 - 包命令：`list_package_commands` `invoke_package_command` `execute_command`
 - 资源：`get_resource_state` `get_stats`
 
+外部工具帧的壳侧策略（原生外壳）：收到 external_tool_request 立刻回
+{"type":"external_tool_response","requestId":…,"cancelled":true}，并写状态行说明原因——
+原生壳没有浏览器/桌面等宿主实现，「允许」等于要壳自己执行该工具，所以先只做拒绝，
+不让内核等到超时。frame 形状来自 rpc/external_tools.rs::respond（requestId + result/error/cancelled 三选一）。
+
 控制面（2026-12 起原生壳已用上）：`set_model` · `get_available_thinking_levels` ·
 `set_thinking_level` · `get_available_models`，形状由 `core-rpc` 的控制面探针固化
 （`cargo run -p rpiforge-core-rpc --example controls`，实机回读模型与档位）。

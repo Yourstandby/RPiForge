@@ -416,7 +416,23 @@ pub fn draw(
                 [pos2(right.left() + RAIL_W + 0.5, body_top), pos2(right.left() + RAIL_W + 0.5, VIEWPORT[1])],
                 egui::Stroke::new(1.0, soft_line),
             );
-            text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目");
+            // 右栏内容：有 git 数据就画改动清单（只有 live 模式会去读 git，
+            // shot 模式读不到 → 仍画「暂无项目」，金图基线不变）
+            let git_summary: Option<crate::git::Summary> = ui
+                .ctx()
+                .data(|d| d.get_temp(egui::Id::new("rpiforge-git-summary")));
+            match git_summary.as_ref() {
+                Some(summary) => crate::git::draw_panel(
+                    &painter,
+                    t,
+                    Rect::from_min_size(
+                        pos2(right.left() + RAIL_W, body_top),
+                        vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
+                    ),
+                    summary,
+                ),
+                None => text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目"),
+            }
 
             // 右栏选中态层（任务 rail：背景 + 指示条）
             crate::rail::draw(&painter, t, rail_active);
