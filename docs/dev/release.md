@@ -22,6 +22,10 @@
 
 产物路径：`target/release/rpiforge-ui.exe`（Windows）。
 
+**必须先 `. scripts/dev-env.sh`**：本机环境里有一个全局 `CARGO_TARGET_DIR` 指向别的项目，
+不先 source 的话 cargo 照样打印 `Finished release`，但产物落在仓库外，
+`target/release` 里看不到新 exe。本次演练第一次就是这么「成功」的（踩坑记录）。
+
 release profile 的三个选择（见根 Cargo.toml）：
 
 - `lto = "fat"` + `codegen-units = 1`：体积与运行速度都要，不换 `opt-level="z"`；
@@ -48,3 +52,15 @@ submodule 指针与壳是分开的两件事，回滚只要移指针：
     sh scripts/verify-all.sh
 
 壳侧的回滚就是 `git revert`（每个功能一个提交，没有大杂烩提交）。
+
+## 演练记录（本次实跑）
+
+| 项目 | 结果 |
+| --- | --- |
+| `scripts/verify-all.sh --fast` | 6 步全绿：内核零改动 v0.36.0 · workspace 单测 · 原生 0.9760/0.9723 · parity 双主题缺元素 0 · controls 探针 · smoke 探针 |
+| `cargo build --release -p rpiforge-ui` | 4 分 11 秒（LTO fat + codegen-units=1 + strip） |
+| 产物自检 | `target/release/rpiforge-ui.exe --journal --session-dir .pi/native-session` 正常输出 |
+| `scripts/upgrade-core.sh v0.36.0`（同 tag 演练） | 拉 tag → checkout → 契约校验全绿（指针/干净/无本地提交/基线 1.2.0/命令齐全）→ 指针未变、仓库仍干净 |
+
+升级演练只做「同 tag 往返」，是因为跨 tag 会真的把指针移到上游新版本，
+必须有人读 CHANGELOG 并决定是否适配——那是发布动作，不是门禁。
