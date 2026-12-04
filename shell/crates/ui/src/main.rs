@@ -8,9 +8,12 @@
 //! 1320×880 CSS 像素 @dpr2 —— 与 shell/ui/goldens/manifest.json 的视口契约同一套数字。
 
 mod assets;
+mod composer;
 mod fonts;
 mod icons;
+mod rail;
 mod svg;
+mod transcript;
 mod shell;
 mod shot;
 mod theme;

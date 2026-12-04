@@ -24,7 +24,7 @@ const TABS_H: f32 = 36.0;
 const RAW_TABS_BG: Color32 = Color32::from_rgb(0xf7, 0xf7, 0xf9);
 const RAW_COLLAB_FG: Color32 = Color32::from_rgb(0x8b, 0x93, 0xa1);
 
-fn text(
+pub(crate) fn text(
     painter: &egui::Painter,
     x: f32,
     y: f32,
@@ -41,7 +41,7 @@ fn text(
     );
 }
 
-fn text_center(painter: &egui::Painter, cx: f32, y: f32, size: f32, color: Color32, s: &str) {
+pub(crate) fn text_center(painter: &egui::Painter, cx: f32, y: f32, size: f32, color: Color32, s: &str) {
     painter.text(
         pos2(cx, y),
         Align2::CENTER_TOP,
@@ -56,7 +56,7 @@ fn bold_family() -> FontFamily {
 }
 
 /// fw>=600 用真粗体字族（egui 不会合成粗体）。
-fn text_b(painter: &egui::Painter, x: f32, y: f32, size: f32, color: Color32, s: &str) {
+pub(crate) fn text_b(painter: &egui::Painter, x: f32, y: f32, size: f32, color: Color32, s: &str) {
     painter.text(pos2(x, y), Align2::LEFT_TOP, s, FontId::new(size, bold_family()), color);
 }
 
@@ -229,63 +229,10 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
             );
             empty_canvas(&painter, canvas, t.mode);
 
-            // 空态文案：DOM 量到 p @(494,413) 117×20 fs13，居中于 292..813
-            let block_cx = canvas.center().x;
-            // 空态 hero：DOM 量到 img @(521,341) 64×64，src=/logo.svg
-            if let Some(logo) = &assets.logo {
-                painter.image(
-                    logo.id(),
-                    Rect::from_min_size(pos2(521.0, 341.0), vec2(64.0, 64.0)),
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            text_center(&painter, block_cx, 413.0, 13.0, faint, "今天想构建点什么？");
+            // 空态与 Composer 各自成模块（路径独立，后续可并行改）
+            crate::transcript::draw_empty(&painter, t, assets, canvas);
+            crate::composer::draw(&painter, t);
 
-            // 状态行 (292,457) 475×22：danger 图标 13×13 @(296,459) + 说明文字左对齐 @x559
-            let danger = theme::color(p.danger);
-            painter.circle_stroke(pos2(302.5, 465.5), 5.5, egui::Stroke::new(1.0, danger));
-            painter.line_segment([pos2(302.5, 462.0), pos2(302.5, 466.0)], egui::Stroke::new(1.0, danger));
-            painter.circle_filled(pos2(302.5, 469.0), 0.7, danger);
-            // 状态行主文（DOM: span @315,457 448×18 fs12 danger 色）
-            // y 用墨迹探针校准：LEFT_TOP 落笔后的实际墨迹比 web 高 1.5px（web 墨迹顶 460.0）
-            text(&painter, 315.0, 458.5, 12.0, danger, "后台引擎启动中（界面已就绪，可先看会话）");
-            text(&painter, 559.0, 459.5, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
-
-            // 输入卡 (292,487) 521×80 r16 白底 + 1px 边
-            let card = Rect::from_min_size(pos2(292.0, 487.0), vec2(521.0, 80.0));
-            painter.rect_filled(card, theme::corner(16.0), theme::color(p.bg_elevated));
-            painter.rect_stroke(card, theme::corner(16.0), egui::Stroke::new(1.0, soft_line), egui::StrokeKind::Inside);
-            // textarea 占位文本（DOM: textarea @302,497 501×28 fs15，px-2 pt-1）
-            text(&painter, 310.0, 501.0, 15.0, faint, "问点什么，或者描述你想构建的东西…（@ 引用文件）");
-            // 卡内工具行 (302,529) 501×28：两个 28×28 图标按钮 + 提示文字 @x370
-            for x in [306.0f32, 338.0] {
-                painter.rect_stroke(
-                    Rect::from_min_size(pos2(x, 529.0), vec2(28.0, 28.0)),
-                    theme::corner(6.0),
-                    egui::Stroke::new(1.0, soft_line),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            // 试过按墨迹探针 +1.5 对齐 web（墨迹顶 537.5），SSIM 反而 -0.0005：
-            // 11px 小字的行内位置对 SSIM 的影响小于 AA 差异，保持原值。
-            text(&painter, 370.0, 535.0, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
-            // 右侧：28×28 按钮 @739 + 圆形发送键（禁用底色 #e9e9e5）@771
-            painter.rect_stroke(
-                Rect::from_min_size(pos2(739.0, 529.0), vec2(28.0, 28.0)),
-                theme::corner(6.0),
-                egui::Stroke::new(1.0, soft_line),
-                egui::StrokeKind::Inside,
-            );
-            painter.circle_filled(pos2(785.0, 543.0), 14.0, Color32::from_rgb(0xe9, 0xe9, 0xe5));
-
-            // 底部工具条 (292,575) 521×36：6 个 h28 按钮，文字色 ink-muted
-            let muted = theme::color(p.ink_muted);
-            for (x, w) in [(294.0f32, 40.0f32), (336.0, 25.0), (363.0, 40.0), (405.0, 28.0), (435.0, 28.0), (465.0, 28.0)] {
-                let r = Rect::from_min_size(pos2(x, 579.0), vec2(w, 28.0));
-                painter.rect_stroke(r, theme::corner(6.0), egui::Stroke::new(1.0, soft_line), egui::StrokeKind::Inside);
-            }
-            let _ = muted;
 
             // ---- 右：面板 475×844 @x845 ----
             let right = Rect::from_min_size(pos2(VIEWPORT[0] - RIGHT_W, body_top), vec2(RIGHT_W, VIEWPORT[1] - body_top));
@@ -300,6 +247,9 @@ pub fn draw(ui: &mut egui::Ui, t: &Theme, assets: &crate::assets::Assets) {
                 egui::Stroke::new(1.0, soft_line),
             );
             text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目");
+
+            // 右栏选中态层（任务 rail：背景 + 指示条）
+            crate::rail::draw(&painter, t);
 
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
             crate::svg::draw_all(&painter, t);
