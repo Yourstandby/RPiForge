@@ -552,7 +552,12 @@ fn main() -> eframe::Result {
         println!("重放 {}：{} 条（你 {} / Pi {} / 工具 {}）", path.display(), messages.len(), user, assistant, tool);
         for message in messages.iter().take(10) {
             let head: String = message.text.chars().take(60).collect();
-            println!("  [{}] {head}", message.role.label());
+            let calls: String = message
+                .calls
+                .iter()
+                .map(|call| format!(" [调用 {} {}]", call.name, call.args))
+                .collect();
+            println!("  [{}] {head}{calls}", message.role.label());
         }
         return Ok(());
     }
