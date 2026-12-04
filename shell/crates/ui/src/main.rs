@@ -408,7 +408,14 @@ impl eframe::App for App {
         );
         // 控制面（模型 / 思考强度 / 分段控件）画在最后：弹层要盖住图标与转录
         let control_theme = theme::Theme::new(self.mode);
-        controls::apply(ui, &control_theme, &self.snap, self.shared.as_ref(), self.handle.as_ref());
+        controls::apply(
+            ui,
+            &control_theme,
+            &self.snap,
+            self.shared.as_ref(),
+            self.handle.as_ref(),
+            Some(&mut self.draft),
+        );
 
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = outcome.send {
@@ -434,13 +441,32 @@ impl eframe::App for App {
         if let Some(index) = outcome.rail {
             self.rail_active = index;
         }
+        // 改名/删除都要有回执：静悄悄成功也是「没反馈」
         if let Some((id, title)) = outcome.rename {
-            if crate::sessions::save_title(&self.session_dir, &id, &title).is_ok() {
+            let saved = crate::sessions::save_title(&self.session_dir, &id, &title).is_ok();
+            if let Some(shared) = &self.shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notice = Some((
+                        if saved { format!("已重命名为「{title}」") } else { "重命名失败".to_string() },
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+            if saved {
                 self.refresh_sessions();
             }
         }
         if let Some(file) = outcome.delete {
-            if std::fs::remove_file(&file).is_ok() {
+            let removed = std::fs::remove_file(&file).is_ok();
+            if let Some(shared) = &self.shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notice = Some((
+                        if removed { "已删除该会话".to_string() } else { "删除失败（文件被占用？）".to_string() },
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+            if removed {
                 self.active = None;
                 self.refresh_sessions();
             }

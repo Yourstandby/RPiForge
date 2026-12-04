@@ -315,7 +315,21 @@ fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32) -> 
             }
             md::Block::Quote(runs) => (runs.clone(), BODY_SIZE, 12.0, false, muted, 6.0),
         };
-        let (line_items, h) = layout_runs(painter, &runs, TEXT_WRAP, size, indent, y + top, force_bold, color, accent);
+        // 工具调用行：等宽 + 灰字，和正文区分开（参数是 JSON，比例字体看着很乱）
+        let joined: String = runs.iter().map(|run| run.text.as_str()).collect();
+        let is_tool = joined.trim_start().starts_with("[调用");
+        let (line_items, h) = layout_runs(
+            painter,
+            &runs,
+            TEXT_WRAP,
+            if is_tool { size - 0.5 } else { size },
+            indent,
+            y + top,
+            force_bold,
+            if is_tool { theme::color(p.ink_muted) } else { color },
+            accent,
+            is_tool,
+        );
         items.extend(line_items);
         y += h + gap;
     }
@@ -333,17 +347,22 @@ fn layout_runs(
     force_bold: bool,
     color: Color32,
     code_color: Color32,
+    mono: bool,
 ) -> (Vec<Item>, f32) {
     let mut items: Vec<Item> = Vec::new();
     let line_h = size * 1.55;
     let mut x = indent;
     let mut y = 0.0f32;
     for run in runs {
-        let (font, run_color) = match run.style {
-            md::Style::Code => (FontId::new(size - 0.5, FontFamily::Monospace), code_color),
-            md::Style::Bold => (FontId::new(size, bold_family()), color),
-            md::Style::Plain if force_bold => (FontId::new(size, bold_family()), color),
-            md::Style::Plain => (FontId::new(size, FontFamily::Proportional), color),
+        let (font, run_color) = if mono {
+            (FontId::new(size, FontFamily::Monospace), color)
+        } else {
+            match run.style {
+                md::Style::Code => (FontId::new(size - 0.5, FontFamily::Monospace), code_color),
+                md::Style::Bold => (FontId::new(size, bold_family()), color),
+                md::Style::Plain if force_bold => (FontId::new(size, bold_family()), color),
+                md::Style::Plain => (FontId::new(size, FontFamily::Proportional), color),
+            }
         };
         for word in split_words(&run.text) {
             let galley = painter.layout_no_wrap(word.clone(), font.clone(), run_color);

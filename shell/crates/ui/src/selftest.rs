@@ -103,7 +103,7 @@ pub fn run() -> Result<(), String> {
                     &mut local_filter,
                     1,
                 ));
-                crate::controls::apply(ui, &theme, &snap, Some(&shared), None);
+                crate::controls::apply(ui, &theme, &snap, Some(&shared), None, Some(&mut local_draft));
             });
             // 无窗口模式：纹理增量没有上传目标，显式清掉（否则 epaint 会在 drop 时 panic）
             output.textures_delta.clear();

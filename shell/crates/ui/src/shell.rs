@@ -656,10 +656,26 @@ pub fn draw(
             // 工具条选中态（计划模式）：底色必须画在图标之前，否则会把图标盖掉。
             // Web 的 active 样式是 bg-[#E8EFFB] + ring，这里用 accent-soft 令牌近似底色。
             if snap.control.plan_mode {
+                // Web 的 active 是 bg-[#E8EFFB] + ring-1 ring-[#C9DCFB]；原生补上环，
+                // 再加一条 2px 强调色底条——只靠一层淡底色基本看不出「已开启」
                 painter.rect_filled(
                     crate::controls::PLAN_BTN,
                     theme::corner(6.0),
                     theme::color(p.accent_soft),
+                );
+                painter.rect_stroke(
+                    crate::controls::PLAN_BTN,
+                    theme::corner(6.0),
+                    egui::Stroke::new(1.0, theme::color(p.accent)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        pos2(crate::controls::PLAN_BTN.left() + 3.0, crate::controls::PLAN_BTN.bottom() - 4.0),
+                        vec2(crate::controls::PLAN_BTN.width() - 6.0, 2.0),
+                    ),
+                    theme::corner(1.0),
+                    theme::color(p.accent_strong),
                 );
             }
 

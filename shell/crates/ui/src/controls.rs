@@ -65,6 +65,8 @@ pub enum Open {
     Model,
     /// 文件 IO 权限档位（盾牌按钮）
     Io,
+    /// 附件按钮：从仓库文件里挑一个插进草稿（@ 引用）
+    Files,
 }
 
 fn open_id() -> egui::Id {
@@ -344,6 +346,12 @@ pub fn shorten_path(path: &str) -> String {
 /// 视口右边界（toast 靠右摆用；与 shell::VIEWPORT 一致）
 const VIEWPORT_RIGHT: f32 = 1320.0;
 
+/// 附件按钮：输入卡工具行第一颗（Web 里是附件/上传，原生改成「从仓库文件里挑一个」）
+pub const ATTACH_BTN: Rect = Rect { min: pos2(306.0, 528.75), max: pos2(334.0, 556.75) };
+
+/// 快捷键帮助卡片
+pub const HELP_CARD: Rect = Rect { min: pos2(410.0, 280.0), max: pos2(910.0, 600.0) };
+
 /// 审批卡片的位置：画布顶部一条，不压住转录首行也不用挤进输入卡
 pub const APPROVAL_RECT: Rect = Rect { min: pos2(292.0, 96.0), max: pos2(813.0, 140.0) };
 
@@ -440,6 +448,7 @@ pub fn apply(
     snap: &Snapshot,
     shared: Option<&Shared>,
     handle: Option<&RuntimeHandle>,
+    draft: Option<&mut String>,
 ) {
     let painter = ui.painter().clone();
     let p = t.palette;
@@ -470,6 +479,71 @@ pub fn apply(
     }
     // 工具条按钮的悬停反馈：这些按钮在 Web 里是 hover:bg 的，原生之前完全没画，
     // 点了之后画面只有一小行状态行文字，观感就是「点了没反应」。
+    // 附件按钮：悬停有底，点了弹出仓库文件列表（选一个就 @ 进草稿）
+    let attach = ui.interact(ATTACH_BTN, egui::Id::new("rpiforge-attach"), egui::Sense::click());
+    if attach.hovered() {
+        painter.rect_filled(ATTACH_BTN, theme::corner(6.0), theme::color(p.bg_hover));
+        attach.clone().on_hover_text("引用仓库里的文件");
+    }
+    {
+        let center = ATTACH_BTN.center();
+        painter.line_segment(
+            [pos2(center.x - 5.0, center.y), pos2(center.x + 5.0, center.y)],
+            egui::Stroke::new(1.4, theme::color(p.ink_faint)),
+        );
+        painter.line_segment(
+            [pos2(center.x, center.y - 5.0), pos2(center.x, center.y + 5.0)],
+            egui::Stroke::new(1.4, theme::color(p.ink_faint)),
+        );
+    }
+    if attach.clicked() {
+        open = if open == Open::Files { Open::None } else { Open::Files };
+        just_opened = open != Open::None;
+    }
+    // F1 快捷键帮助（F1 或 Esc 关闭）
+    let help_open: bool = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::new("rpiforge-help")))
+        .unwrap_or(false);
+    if ui.input(|i| i.key_pressed(egui::Key::F1)) {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-help"), !help_open));
+    }
+    let help_open: bool = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::new("rpiforge-help")))
+        .unwrap_or(false);
+    if help_open {
+        let card = HELP_CARD;
+        crate::shell::soft_shadow(&painter, card, 14.0, 8.0, 18.0, 2);
+        painter.rect_filled(card, theme::corner(14.0), theme::color(p.bg_elevated));
+        painter.rect_stroke(
+            card,
+            theme::corner(14.0),
+            egui::Stroke::new(1.0, theme::color(p.border)),
+            egui::StrokeKind::Inside,
+        );
+        text(&painter, card.left() + 18.0, card.top() + 14.0, 14.0, theme::color(p.ink), "快捷键");
+        let rows = [
+            ("Enter", "发送（Shift+Enter 换行）"),
+            ("Esc", "停止当前这一轮"),
+            ("@", "引用仓库文件（补全）"),
+            ("拖拽文件", "追加 @路径"),
+            ("Home / End", "转录跳到顶部 / 底部"),
+            ("滚轮", "转录、会话列表、右栏都可滚"),
+            ("双击会话", "重命名（回车保存 / Esc 取消）"),
+            ("F1", "打开 / 关闭这张卡片"),
+        ];
+        let mut y = card.top() + 44.0;
+        for (key, what) in rows {
+            text(&painter, card.left() + 18.0, y, 12.0, theme::color(p.accent_strong), key);
+            text(&painter, card.left() + 120.0, y, 12.0, theme::color(p.ink_muted), what);
+            y += 22.0;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.input(|i| i.pointer.any_click() && !card.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or(pos2(-9.0, -9.0)))) {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-help"), false));
+        }
+    }
+
     let hints = [
         (SHIELD_BTN, format!("文件权限：{}（点击切换）", snap.control.io_tier.label())),
         (PLAN_BTN, if snap.control.plan_mode { "计划模式：开（只读工具）".to_string() } else { "计划模式：关".to_string() }),
@@ -615,6 +689,20 @@ pub fn apply(
         Open::Thinking => (thinking_items(snap), THINKING_BTN),
         Open::Model => (model_items(snap), MODEL_ANCHOR),
         Open::Io => (io_items(snap), SHIELD_BTN),
+        Open::Files => {
+            let cwd: Option<std::path::PathBuf> =
+                ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-cwd")));
+            let files = cwd.map(|cwd| crate::git::list_files(&cwd)).unwrap_or_default();
+            let mut items: Vec<Item> = files
+                .iter()
+                .take(10)
+                .map(|path| Item::row(path.clone(), path.clone(), false))
+                .collect();
+            if items.is_empty() {
+                items.push(Item::header("仓库里没有可引用的文件"));
+            }
+            (items, ATTACH_BTN)
+        }
         Open::None => (Vec::new(), THINKING_BTN),
     };
     if !items.iter().any(|item| !item.header) {
@@ -679,7 +767,7 @@ pub fn apply(
     }
 
     if let Some(key) = picked {
-        dispatch(open, &key, snap, shared, handle);
+        dispatch(open, &key, snap, shared, handle, draft);
         open = Open::None;
     } else if outside && !just_opened {
         open = Open::None;
@@ -697,8 +785,25 @@ fn set_collab(shared: Option<&Shared>, collab: bool, supported: bool) {
     }
 }
 
-fn dispatch(open: Open, key: &str, snap: &Snapshot, shared: Option<&Shared>, handle: Option<&RuntimeHandle>) {
+fn dispatch(
+    open: Open,
+    key: &str,
+    snap: &Snapshot,
+    shared: Option<&Shared>,
+    handle: Option<&RuntimeHandle>,
+    draft: Option<&mut String>,
+) {
     match open {
+        Open::Files => {
+            if let Some(draft) = draft {
+                if !draft.is_empty() && !draft.ends_with(' ') {
+                    draft.push(' ');
+                }
+                draft.push('@');
+                draft.push_str(key);
+                draft.push(' ');
+            }
+        }
         Open::Thinking => {
             if let Some(handle) = handle {
                 handle.set_thinking(key.to_string());

@@ -517,7 +517,24 @@ pub(crate) fn extract_message(value: &Value) -> Option<(Role, String)> {
                     if !out.is_empty() {
                         out.push('\n');
                     }
-                    out.push_str(&format!("[调用 {name}]"));
+                    // 参数一并带上：只写 [调用 read] 的话，用户根本看不出它读的是哪个文件
+                    let args = block
+                        .get("arguments")
+                        .map(|value| {
+                            let text = value.to_string();
+                            if text.chars().count() > 96 {
+                                let head: String = text.chars().take(96).collect();
+                                format!("{head}…")
+                            } else {
+                                text
+                            }
+                        })
+                        .unwrap_or_default();
+                    if args.is_empty() || args == "{}" || args == "null" {
+                        out.push_str(&format!("[调用 {name}]"));
+                    } else {
+                        out.push_str(&format!("[调用 {name}] {args}"));
+                    }
                 }
             }
         }
