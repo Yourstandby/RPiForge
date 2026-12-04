@@ -2,34 +2,72 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./app/globals.css";
 import "katex/dist/katex.min.css";
-import { installElectronBridge, installFetchBridge } from "./rpiforge/bridge";
+import { invoke } from "@tauri-apps/api/core";
+import { installBridges } from "./rpiforge/bridge";
 import { Workbench } from "./components/Workbench";
 import { I18nProvider } from "./components/I18nProvider";
 import { ThemeBoot } from "./components/ThemeBoot";
+import { ErrorBoundary, reportFatal } from "./rpiforge/diagnostics";
 
 /**
  * 与 PiForge 的 app/layout.tsx 等价：
  * 1. React 之前先按 localStorage 的 pi-theme 写 <html data-theme>，防首屏闪白
  * 2. 装上 Electron / fetch 两座桥（Tauri 实现），组件源码一行不改
  * 3. 外层套 I18nProvider + ThemeBoot，与 PiForge 的 provider 顺序一致
+ *
+ * diagnostics 是移植期加的：窗口白屏时，错误必须能出现在「窗口标题」和页面上，
+ * 否则在 WebView 里既没控制台也看不到堆栈，排障只能靠猜。
  */
 const THEME_BOOT = `(function(){try{var p=localStorage.getItem("pi-theme");if(p!=="light"&&p!=="dark")p="system";var d=p==="dark"||(p==="system"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=document.documentElement;r.dataset.theme=d?"dark":"light";r.style.colorScheme=d?"dark":"light";}catch(e){}})();`;
 
 try {
-  // eslint-disable-next-line no-eval
   (0, eval)(THEME_BOOT);
 } catch {
   // 主题脚本失败不该阻断启动
 }
 
-installElectronBridge();
-installFetchBridge();
+installBridges();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeBoot />
-    <I18nProvider>
-      <Workbench />
-    </I18nProvider>
+    <ErrorBoundary>
+      <ThemeBoot />
+      <I18nProvider>
+        <Workbench />
+      </I18nProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );
+
+// 兜底：写一行便于远程确认「React 到底挂载了没有」。
+document.documentElement.dataset.rpiforgeMounted = "1";
+reportFatal;
+
+// ---- 移植期自检：把首屏真实状态写进文件，供外部读 ----
+setTimeout(() => {
+  void (async () => {
+    try {
+      const root = document.getElementById("root");
+      const describe = (node: Element | null, depth: number): string => {
+        if (!node || depth < 0) return "";
+        const rect = node.getBoundingClientRect();
+        const kids = [...node.children].slice(0, 6).map((child) => describe(child, depth - 1)).filter(Boolean);
+        return `${node.tagName.toLowerCase()}${node.id ? "#" + node.id : ""}${node.className && typeof node.className === "string" ? "." + node.className.split(/\s+/).slice(0, 3).join(".") : ""}[${Math.round(rect.width)}x${Math.round(rect.height)}]${kids.length ? "{" + kids.join(",") + "}" : ""}`;
+      };
+      const payload = [
+        `mounted=${document.documentElement.dataset.rpiforgeMounted ?? "?"} title=${document.title}`,
+        `elements=${document.querySelectorAll("*").length} body=${document.body.scrollWidth}x${document.body.scrollHeight} innerText=${document.body.innerText.length}`,
+        `tree=${describe(root, 3)}`,
+        `text=${document.body.innerText.replace(/\s+/g, " ").slice(0, 600)}`,
+      ].join("\n");
+      await invoke("debug_log", { line: `--- ${new Date().toISOString()} ---\n${payload}` });
+    } catch (error) {
+      try {
+        await invoke("debug_log", { line: `诊断自身失败：${String(error)}` });
+      } catch {
+        /* 桥都没了就只能算了 */
+      }
+    }
+  })();
+}, 3000);
+

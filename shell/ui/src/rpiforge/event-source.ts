@@ -1,0 +1,112 @@
+/**
+ * EventSource 垫片：PiForge 的聊天流是 `new EventSource("/api/agent/:id/events")`。
+ * WebView 里的相对 URL 打到 `tauri://localhost`，没有服务端，所以整条流必须换个通道：
+ * Rust 侧把内核事件按 seq 广播成 Tauri 事件 `agent:event`，这里还原成标准的
+ * EventSource 语义（onopen / onmessage / onerror / close / lastEventId）。
+ */
+import { listen } from "@tauri-apps/api/event";
+
+interface Envelope {
+  sessionId: string;
+  seq: number;
+  event: Record<string, unknown>;
+}
+
+function sessionIdOf(url: string): string | null {
+  const match = /\/api\/agent\/([^/?#]+)\/events/.exec(url);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function lastEventIdOf(url: string): number {
+  const match = /[?&]lastEventId=(\d+)/.exec(url);
+  return match ? Number(match[1]) : 0;
+}
+
+class BridgedEventSource extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+
+  readonly url: string;
+  readonly withCredentials = false;
+  readyState = BridgedEventSource.CONNECTING;
+  onopen: ((this: EventSource, event: Event) => unknown) | null = null;
+  onmessage: ((this: EventSource, event: MessageEvent) => unknown) | null = null;
+  onerror: ((this: EventSource, event: Event) => unknown) | null = null;
+
+  private readonly sessionId: string | null;
+  private lastSeq: number;
+  private closed = false;
+  private unlisten: (() => void) | null = null;
+
+  constructor(url: string | URL) {
+    super();
+    this.url = String(url);
+    this.sessionId = sessionIdOf(this.url);
+    this.lastSeq = lastEventIdOf(this.url);
+    void this.connect();
+  }
+
+  private async connect(): Promise<void> {
+    if (this.sessionId === null) {
+      // 不是 agent 事件流：直接报错，让调用方走重连逻辑（与浏览器行为一致）。
+      queueMicrotask(() => this.fail());
+      return;
+    }
+    try {
+      this.unlisten = await listen<Envelope>("agent:event", (payload) => {
+        const { sessionId, seq, event } = payload.payload;
+        if (sessionId !== this.sessionId) return;
+        if (seq > 0 && seq <= this.lastSeq) return;
+        if (seq > 0) this.lastSeq = seq;
+
+        if (this.readyState === BridgedEventSource.CONNECTING) {
+          this.readyState = BridgedEventSource.OPEN;
+          const open = new Event("open");
+          this.dispatchEvent(open);
+          this.onopen?.call(this as unknown as EventSource, open);
+        }
+
+        const message = new MessageEvent("message", {
+          data: JSON.stringify(event),
+          lastEventId: String(this.lastSeq),
+          origin: "tauri://localhost",
+        });
+        this.dispatchEvent(message);
+        this.onmessage?.call(this as unknown as EventSource, message);
+      });
+      // 内核事件是持久的广播；onopen 要在下一个微任务里发，避免构造函数内同步回调。
+      queueMicrotask(() => {
+        if (this.closed || this.readyState !== BridgedEventSource.CONNECTING) return;
+        this.readyState = BridgedEventSource.OPEN;
+        const open = new Event("open");
+        this.dispatchEvent(open);
+        this.onopen?.call(this as unknown as EventSource, open);
+      });
+    } catch (error) {
+      console.warn("EventSource 桥接失败：", error);
+      this.fail();
+    }
+  }
+
+  private fail(): void {
+    if (this.closed) return;
+    this.readyState = BridgedEventSource.CLOSED;
+    const event = new Event("error");
+    this.dispatchEvent(event);
+    this.onerror?.call(this as unknown as EventSource, event);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = BridgedEventSource.CLOSED;
+    this.unlisten?.();
+    this.unlisten = null;
+  }
+}
+
+export function installEventSourceBridge(): void {
+  if (typeof window === "undefined") return;
+  if (!("EventSource" in window)) return;
+  (window as unknown as { EventSource: unknown }).EventSource = BridgedEventSource as unknown;
+}

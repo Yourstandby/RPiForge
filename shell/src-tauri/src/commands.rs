@@ -14,21 +14,25 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::{AppState, LiveSession};
 
-/// 会话日志的写入串行化：一条会话一个 `Arc<Mutex<SessionJournal>>`。
+/// 壳发事件给前端的通道名。载荷是 `{ sessionId, seq, event }`。
+const EVENT_CHANNEL: &str = "agent:event";
+/// 兼容早期前端：同一份帧也发在 `rpi:event`。
+const LEGACY_CHANNEL: &str = "rpi:event";
+
 type JournalHandle = Arc<std::sync::Mutex<SessionJournal>>;
 
-fn append_to(journal: &Option<JournalHandle>, source: Source, payload: Value) {
-    if let Some(journal) = journal {
-        let mut guard = journal.lock().expect("日志锁中毒");
-        if let Err(error) = guard.append(source, payload) {
+fn append_to(journal: &Option<JournalHandle>, source: Source, payload: Value) -> Option<u64> {
+    let journal = journal.as_ref()?;
+    let mut guard = journal.lock().expect("日志锁中毒");
+    match guard.append(source, payload) {
+        Ok(seq) => Some(seq),
+        Err(error) => {
             // 日志写失败不该打死会话：界面照样走，落盘能力降级。
             eprintln!("warning: 写会话日志失败：{error}");
+            None
         }
     }
 }
-
-/// 壳发事件给前端的通道名。载荷是 `{ sessionId, event }`。
-const EVENT_CHANNEL: &str = "rpi:event";
 
 #[derive(Debug, Serialize)]
 pub struct CoreStatus {
@@ -47,8 +51,20 @@ pub struct SessionInfo {
     pub supported_events: Vec<String>,
 }
 
-/// 内核二进制优先级：环境变量 → PATH 里的 `rpi`。
-/// 开发态指 `core/pi-rust/target/release/rpi`；发布态由打包器放进资源目录。
+#[derive(Debug, Serialize)]
+pub struct SessionSummary {
+    pub session_id: String,
+    pub cwd: String,
+    pub session_dir: String,
+}
+
+/// API 面的返回：status + 已序列化的 body。PiForge 的 fetch 垫片据此合成 Response。
+#[derive(Debug, Serialize)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
 fn core_binary() -> PathBuf {
     for key in ["PI_RPI_BINARY", "RPI_BINARY_PATH"] {
         if let Ok(value) = std::env::var(key) {
@@ -78,11 +94,7 @@ fn now_ms() -> i64 {
 }
 
 fn new_session_id() -> String {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|value| value.as_millis())
-        .unwrap_or(0);
-    format!("s{stamp}")
+    format!("s{}", now_ms())
 }
 
 fn rpc_of(state: &AppState, session_id: &str) -> Result<Arc<RpcSession>, String> {
@@ -101,73 +113,24 @@ fn require(rpc: &RpcSession, command: &str) -> Result<(), String> {
     ))
 }
 
-/// PiForge UI 里的 133 个 fetch 都打 `/api/...`。这里按 (method, path) 分派。
-///
-/// 现在的状态：结构化「未接」错误（501 + 路由名），不是假装成功。UI 的 ErrorNotice
-/// 会把它显示出来，于是「哪些路由还没通」在界面上就是可见的待办清单，而不是空白页。
-#[derive(Debug, Serialize)]
-pub struct ApiResponse {
-    pub status: u16,
-    pub body: Value,
-}
-
-#[tauri::command]
-pub fn api_request(method: String, path: String, body: Option<String>) -> ApiResponse {
-    let method = method.to_uppercase();
-    let route = path.split('?').next().unwrap_or(&path).to_string();
-    eprintln!("api_request {method} {route} body={}", body.as_deref().unwrap_or(""));
-
-    // 已经能回答的路由：健康检查与会话列表（会话列表直接来自壳自己的日志）。
-    if method == "GET" && route == "/api/health" {
-        return ApiResponse {
-            status: 200,
-            body: json!({ "ok": true, "engine": "rpi", "bridged": true }),
-        };
-    }
-
-    ApiResponse {
-        status: 501,
-        body: json!({
-            "error": format!("未接的路由：{method} {route}"),
-            "code": "unimplemented",
-            "bridge": "rpiforge",
-            "hint": "在 src-tauri/src/api.rs 里按 PiForge 的 agent-host 路由补齐"
-        }),
-    }
-}
-
-/// PiForge 的渲染进程通过 preload 暴露的 `window.electronAPI` 访问主进程。
-/// UI 侧被 Proxy 接管后，所有方法名都会到这里。没实现的一律明确报错。
-#[tauri::command]
-pub fn electron_call(method: String, args: Vec<Value>) -> Result<Value, String> {
-    eprintln!("electron_call {method} args={args:?}");
-    Err(format!(
-        "electronAPI.{method} 尚未在 Rust 侧实现（Tauri 桥接中）。参数：{args:?}"
-    ))
-}
-
-#[tauri::command]
-pub fn core_status(state: State<'_, AppState>) -> CoreStatus {
-    CoreStatus {
-        binary: core_binary().display().to_string(),
-        pi_baseline: rpiforge_core_rpc::PI_BASELINE.to_string(),
-        session_count: state.ids().len(),
-    }
-}
-
-#[tauri::command]
-pub async fn start_session(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    cwd: String,
+/// 起一条会话：开日志、写 meta、spawn 内核、挂事件转发。命令与 API 两条路共用。
+pub(crate) async fn create_session(
+    app: &AppHandle,
+    state: &AppState,
+    cwd: Option<String>,
     session_id: Option<String>,
     provider: Option<String>,
     model: Option<String>,
 ) -> Result<SessionInfo, String> {
-    let session_dir = default_session_dir(&app)?;
+    let session_dir = default_session_dir(app)?;
     let id = session_id.unwrap_or_else(new_session_id);
+    let cwd = cwd
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| state.default_cwd())
+        .ok_or_else(|| "没有可用工作目录".to_string())?;
+
     let mut options = LaunchOptions::new(&session_dir, &cwd).with_session_id(&id);
-    // 显式选模型：不选就让内核按它自己的默认值走（凭据也从内核的配置来）。
     if let Some(provider) = provider.filter(|value| !value.trim().is_empty()) {
         options = options.with_extra_args(["--provider".to_string(), provider]);
     }
@@ -179,8 +142,8 @@ pub async fn start_session(
         .await
         .map_err(|error| format!("起内核失败：{error}"))?;
     let rpc = Arc::new(rpc);
-
     let handshake = rpc.handshake().clone();
+
     let info = SessionInfo {
         session_id: id.clone(),
         cwd: cwd.clone(),
@@ -192,17 +155,16 @@ pub async fn start_session(
 
     // 会话日志：先落 meta 再落事件，冷启动时列表页与转录都只依赖这两个文件。
     let store = state.store();
-    let meta = SessionMeta {
-        session_id: id.clone(),
-        cwd: cwd.clone(),
-        session_dir: session_dir.display().to_string(),
-        kernel_session_file: None,
-        pi_baseline: info.pi_baseline.clone(),
-        created_at: now_ms(),
-        last_seq: 0,
-    };
     store
-        .write_meta(&meta)
+        .write_meta(&SessionMeta {
+            session_id: id.clone(),
+            cwd: cwd.clone(),
+            session_dir: session_dir.display().to_string(),
+            kernel_session_file: None,
+            pi_baseline: info.pi_baseline.clone(),
+            created_at: now_ms(),
+            last_seq: 0,
+        })
         .map_err(|error| format!("写会话元数据失败：{error}"))?;
     let journal: JournalHandle = Arc::new(std::sync::Mutex::new(
         store
@@ -220,7 +182,7 @@ pub async fn start_session(
         },
     );
 
-    // 一条会话一个转发任务：内核事件原样送到前端，壳不改写字段。
+    // 一条会话一个转发任务：先落盘（拿到 seq）再推前端。
     let mut events = rpc.subscribe();
     let app_handle = app.clone();
     let forward_id = id.clone();
@@ -229,18 +191,22 @@ pub async fn start_session(
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    // 先落盘再推前端：界面看到的东西一定能从磁盘重建。
-                    append_to(&Some(Arc::clone(&forward_journal)), Source::Kernel, event.clone());
-                    let _ = app_handle.emit(
-                        EVENT_CHANNEL,
-                        json!({ "sessionId": forward_id, "event": event }),
-                    );
+                    let seq = append_to(
+                        &Some(Arc::clone(&forward_journal)),
+                        Source::Kernel,
+                        event.clone(),
+                    )
+                    .unwrap_or(0);
+                    let payload = json!({ "sessionId": forward_id, "seq": seq, "event": event });
+                    let _ = app_handle.emit(EVENT_CHANNEL, payload.clone());
+                    let _ = app_handle.emit(LEGACY_CHANNEL, payload);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     let _ = app_handle.emit(
                         EVENT_CHANNEL,
                         json!({
                             "sessionId": forward_id,
+                            "seq": 0,
                             "event": { "type": "shell_lagged", "skipped": skipped }
                         }),
                     );
@@ -253,11 +219,106 @@ pub async fn start_session(
     Ok(info)
 }
 
-#[derive(Debug, Serialize)]
-pub struct SessionSummary {
-    pub session_id: String,
-    pub cwd: String,
-    pub session_dir: String,
+/// 发一条 prompt：把用户意图记进日志（内核不回显用户消息），再交给内核。
+pub(crate) async fn prompt_session(
+    state: &AppState,
+    session_id: &str,
+    text: String,
+) -> Result<Value, String> {
+    let rpc = rpc_of(state, session_id)?;
+    require(&rpc, "prompt")?;
+    append_to(
+        &state.journal(session_id),
+        Source::Shell,
+        json!({ "type": "prompt", "text": text }),
+    );
+    rpc.call(json!({ "type": "prompt", "message": text }))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn start_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cwd: String,
+    session_id: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+) -> Result<SessionInfo, String> {
+    create_session(&app, &state, Some(cwd), session_id, provider, model).await
+}
+
+// async 命令必须返回 Result（Tauri 的宏限制），所以 API 面统一包一层 Ok。
+#[tauri::command]
+pub async fn api_request(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    method: String,
+    path: String,
+    body: Option<String>,
+) -> Result<ApiResponse, String> {
+    Ok(crate::api::handle(&app, &state, &method.to_uppercase(), &path, body).await)
+}
+
+/// 移植期的诊断出口：WebView 里没有控制台，UI 把关键状态写进文件，人再去读。
+#[tauri::command]
+pub fn debug_log(app: AppHandle, line: String) {
+    let path = app
+        .path()
+        .app_data_dir()
+        .map(|dir| dir.join("rpiforge-debug.log"))
+        .unwrap_or_else(|_| PathBuf::from("rpiforge-debug.log"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// PiForge 的渲染进程通过 preload 暴露的 `window.electronAPI` 访问主进程。
+/// UI 侧被 Proxy 接管后，所有方法名都会到这里。
+#[tauri::command]
+pub fn electron_call(method: String, args: Vec<Value>) -> Result<Value, String> {
+    eprintln!("electron_call {method} args={args:?}");
+    match method.as_str() {
+        "getHostState" | "hostState" => Ok(json!({
+            "state": "ready",
+            "label": format!("rpi {} · {}", rpiforge_core_rpc::PI_BASELINE, core_binary().display()),
+            "blocking": false
+        })),
+        "browserGetState" => Ok(json!({
+            "url": "", "title": "", "loading": false,
+            "canGoBack": false, "canGoForward": false, "visible": false
+        })),
+        "appVersion" | "getAppVersion" => Ok(json!("0.1.0")),
+        // 内置浏览器面板在 RPiForge 里没有对应物（Electron <webview> 的能力）。
+        m if m.starts_with("browser") => Ok(json!({
+            "url": "", "title": "", "loading": false,
+            "canGoBack": false, "canGoForward": false, "visible": false
+        })),
+        // 纯「通知宿主」的方法：没有实现也不该让 UI 抛未捕获拒绝。
+        // 列白名单而不是一律成功，未列出的仍报错，不掩盖真正的缺口。
+        "setTheme" | "setStreamingThrottle" | "setUiZoom" | "setZoom" | "setNativeTheme"
+        | "focusWindow" | "minimize" | "setTitle" | "setDockBadge" | "openExternal"
+        | "onUpdateSnapshot" | "checkForUpdates" | "downloadUpdate" | "installUpdate" => {
+            Ok(Value::Null)
+        }
+        _ => Err(format!(
+            "electronAPI.{method} 尚未在 Rust 侧实现（Tauri 桥接中）。参数：{args:?}"
+        )),
+    }
+}
+
+#[tauri::command]
+pub fn core_status(state: State<'_, AppState>) -> CoreStatus {
+    CoreStatus {
+        binary: core_binary().display().to_string(),
+        pi_baseline: rpiforge_core_rpc::PI_BASELINE.to_string(),
+        session_count: state.ids().len(),
+    }
 }
 
 #[tauri::command]
@@ -266,11 +327,11 @@ pub fn list_sessions(state: State<'_, AppState>) -> Vec<SessionSummary> {
         .ids()
         .into_iter()
         .filter_map(|id| {
-            let entry = state.snapshot(&id)?;
+            let (cwd, session_dir) = state.snapshot(&id)?;
             Some(SessionSummary {
                 session_id: id,
-                cwd: entry.0,
-                session_dir: entry.1,
+                cwd,
+                session_dir,
             })
         })
         .collect()
@@ -278,12 +339,10 @@ pub fn list_sessions(state: State<'_, AppState>) -> Vec<SessionSummary> {
 
 #[tauri::command]
 pub fn close_session(state: State<'_, AppState>, session_id: String) -> bool {
-    // 会话关掉前把最后序号写进 meta：列表页不用为了显示进度去读整个 events.jsonl。
     if let Some(journal) = state.journal(&session_id) {
         let last_seq = journal.lock().expect("日志锁中毒").last_seq();
         let _ = state.store().touch_last_seq(&session_id, last_seq);
     }
-    // 句柄从表里摘掉后，最后一个 Arc 放下时子进程随之被 kill_on_drop 收走。
     state.remove(&session_id)
 }
 
@@ -310,18 +369,7 @@ pub async fn send_prompt(
     session_id: String,
     text: String,
 ) -> Result<Value, String> {
-    let rpc = rpc_of(&state, &session_id)?;
-    require(&rpc, "prompt")?;
-    // 内核不回显用户消息（实测），所以用户轮只能由壳记进日志，否则历史里没有提问。
-    append_to(
-        &state.journal(&session_id),
-        Source::Shell,
-        json!({ "type": "prompt", "text": text }),
-    );
-    // 上游 PromptPayload 认 message / content / prompt 三个字符串键，用 message。
-    rpc.call(json!({ "type": "prompt", "message": text }))
-        .await
-        .map_err(|error| error.to_string())
+    prompt_session(&state, &session_id, text).await
 }
 
 #[tauri::command]
@@ -358,8 +406,7 @@ pub async fn set_model(
     rpc.call(command).await.map_err(|error| error.to_string())
 }
 
-/// 兜底：内核有 40 多条命令，壳不打算一条条包成类型化命令。
-/// 前端要用的冷门命令走这里，能力判定仍然以 ready 帧为准。
+/// 兜底：内核有 50+ 条命令，壳不打算一条条包成类型化命令。
 #[tauri::command]
 pub async fn rpc_call(
     state: State<'_, AppState>,
@@ -378,5 +425,3 @@ pub async fn rpc_call(
     require(&rpc, &name)?;
     rpc.call(command).await.map_err(|error| error.to_string())
 }
-
-

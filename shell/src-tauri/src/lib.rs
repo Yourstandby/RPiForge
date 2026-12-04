@@ -4,6 +4,8 @@
 //! 它在 `core/pi-rust` 里，作为一个子进程跑，壳只跟它交换 JSONL 帧。
 //! 理由见 `docs/decisions/0002-tauri-shell.md` 与 `0003-no-compromise-gates.md`。
 
+mod api;
+mod clock;
 mod commands;
 mod state;
 
@@ -37,6 +39,7 @@ pub fn run() {
             commands::list_history,
             commands::api_request,
             commands::electron_call,
+            commands::debug_log,
             commands::load_transcript,
         ])
         .run(tauri::generate_context!())

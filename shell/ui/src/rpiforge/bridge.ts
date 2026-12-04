@@ -10,6 +10,7 @@
  * 这样 78 条 HTTP 路由可以在 Rust 里一条条点亮，UI 侧零改动。
  */
 import { invoke } from "@tauri-apps/api/core";
+import { installEventSourceBridge } from "./event-source";
 
 interface ApiResponse {
   status: number;
@@ -26,10 +27,31 @@ export function installElectronBridge(): void {
       get(_target, property) {
         if (typeof property === "symbol") return undefined;
         if (property === "then" || property === "toJSON") return undefined;
-        return (...args: unknown[]) => invoke("electron_call", { method: String(property), args });
+        const name = String(property);
+
+        // 订阅类方法（onHostState / onBrowserState / …）PiForge 期望**同步**返回退订函数：
+        // 直接返回 invoke 的 Promise 会让 `unsubscribe?.()` 抛 "is not a function"，
+        // 而那句话发生在 effect cleanup 里，整棵 React 树会被错误边界清空（白屏）。
+        if (/^on[A-Z]/.test(name) || /^subscribe/.test(name)) {
+          return (_callback?: unknown) => {
+            void invoke("electron_call", { method: name, args: [] }).catch((error) => {
+              console.warn(`electronAPI.${name} 订阅未实现：`, error);
+            });
+            return () => {};
+          };
+        }
+
+        return (...args: unknown[]) => invoke("electron_call", { method: name, args });
       },
     },
   );
+}
+
+/** 三座桥一起装：electronAPI、fetch、EventSource。入口只调这一个。 */
+export function installBridges(): void {
+  installElectronBridge();
+  installFetchBridge();
+  installEventSourceBridge();
 }
 
 export function installFetchBridge(): void {

@@ -88,6 +88,18 @@ impl AppState {
             .map(Arc::clone)
     }
 
+    /// 当前可用工作目录：最近一条会话的 cwd；没有就退回进程 cwd。
+    pub fn default_cwd(&self) -> Option<String> {
+        let recent = self
+            .sessions
+            .lock()
+            .expect("会话表锁中毒")
+            .values()
+            .next()
+            .map(|entry| entry.cwd.clone());
+        recent.or_else(|| std::env::current_dir().ok().map(|dir| dir.display().to_string()))
+    }
+
     /// 只读快照：cwd 与落盘目录，给前端列表用。
     pub fn snapshot(&self, id: &str) -> Option<(String, String)> {
         self.sessions

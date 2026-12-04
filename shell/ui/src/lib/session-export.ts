@@ -5,7 +5,7 @@ import type {
   TextContent,
   ImageContent,
 } from "./types.ts";
-import type { ExportOptions } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/export-html/index.js";
+import type { ExportOptions } from "../rpiforge/session-export-stub.js";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { getPackageDir, type SessionManager } from "@earendil-works/pi-coding-agent";
@@ -124,7 +124,10 @@ export async function exportSessionToHtml(
   // Pi does not expose HTML export from its public entry. Resolve it inside
   // the installed external package so Next does not bundle Pi's workers/WASM.
   const exporterUrl = pathToFileURL(join(getPackageDir(), "dist/core/export-html/index.js")).href;
-  const { exportFromFile, exportSessionToHtml: piExportSessionToHtml } = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ exporterUrl) as typeof import("../node_modules/@earendil-works/pi-coding-agent/dist/core/export-html/index.js");
+  const { exportFromFile, exportSessionToHtml: piExportSessionToHtml } = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ exporterUrl) as {
+    exportFromFile: (file: string, options?: HtmlExportOptions) => Promise<string>;
+    exportSessionToHtml: (session: SessionManager, unused?: unknown, options?: HtmlExportOptions) => Promise<string>;
+  };
   if (typeof input === "string") {
     return exportFromFile(input, options);
   }
