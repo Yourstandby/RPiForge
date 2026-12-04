@@ -32,6 +32,7 @@ backdrop-filter、字体 fallback 链在原生框架里没有等价物）。能�
     sh scripts/golden.sh capture   # 抓当前构筑到 build/golden/actual
     sh scripts/golden.sh update    # 抓图并刷新基线（提交前必须人眼看过差异）
     sh scripts/golden.sh check     # 抓图 + 比对，超阈值就红（verify-all 第 7 步）
+    sh scripts/golden.sh selfcheck        # 自检：浅色基线 vs 深色基线必须判红
     sh scripts/golden.sh show <x.png.b64>   # 把基线解成临时 PNG 打开
 
 视口契约写在 shell/ui/goldens/manifest.json：1320×880 CSS 像素、dpr 2 → 截图必须是 2640×1760。
@@ -47,6 +48,9 @@ backdrop-filter、字体 fallback 链在原生框架里没有等价物）。能�
 浅色基线 vs 深色实际 → ssim 0.2319、平均差 83.9%、脏像素 99.94%（应红，红了才对）。
 
 放宽阈值不是不行，但必须写在提交信息里说明为什么。默认值就是「肉眼看不出」的门槛。
+
+所以 check 每次先跑 selfcheck：拿浅色基线当 golden、深色基线当 actual，比对必须判红。
+如果有人把阈值放宽到「什么都放过」，selfcheck 会先红——门禁自己也要有门禁。
 
 ### 抓取怎么做的（为什么不装 Playwright）
 
