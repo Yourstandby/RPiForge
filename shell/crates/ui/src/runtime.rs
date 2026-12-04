@@ -38,6 +38,10 @@ pub enum KernelCommand {
     SetModel { provider: Option<String>, model_id: String },
     /// 切思考强度（内核 set_thinking_level）
     SetThinking(String),
+    /// 计划模式：只读工具集 <-> 全量工具集（内核 set_active_tools）
+    SetPlanMode(bool),
+    /// 压缩上下文（内核 compact）
+    Compact,
 }
 
 #[derive(Clone)]
@@ -60,6 +64,14 @@ impl RuntimeHandle {
 
     pub fn set_thinking(&self, level: String) {
         let _ = self.tx.send(KernelCommand::SetThinking(level));
+    }
+
+    pub fn set_plan_mode(&self, on: bool) {
+        let _ = self.tx.send(KernelCommand::SetPlanMode(on));
+    }
+
+    pub fn compact(&self) {
+        let _ = self.tx.send(KernelCommand::Compact);
     }
 }
 
@@ -176,6 +188,68 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         }
                     }
                 }
+                // 计划模式：不发「模式」这种内核没有的概念，直接切真实工具集，
+                // 再用 get_state.activeTools 回读确认（界面显示的选中态只看回读）
+                Some(KernelCommand::SetPlanMode(on)) => {
+                    if !session.supports_command("set_active_tools") {
+                        set_control_error(&state, crate::controls::capability_error("set_active_tools"));
+                    } else {
+                        let all = state
+                            .lock()
+                            .map(|guard| guard.control.all_tools.clone())
+                            .unwrap_or_else(|_| Arc::new(Vec::new()));
+                        let tools = if on {
+                            crate::controls::read_only_tools(&all)
+                        } else {
+                            (*all).clone()
+                        };
+                        if tools.is_empty() {
+                            set_control_error(&state, "内核没报工具集，无法切计划模式".to_string());
+                        } else {
+                            let frame = crate::controls::active_tools_frame(&tools);
+                            match session.call(frame).await {
+                                Ok(_) => read_back(&session, &state).await,
+                                Err(error) => set_control_error(&state, error.to_string()),
+                            }
+                        }
+                    }
+                }
+                // 压缩上下文：内核回 accepted 才算受理；压缩前后的上下文占用靠 get_state 回读
+                Some(KernelCommand::Compact) => {
+                    if !session.supports_command("compact") {
+                        set_control_error(&state, crate::controls::capability_error("compact"));
+                    } else {
+                        if let Ok(mut guard) = state.lock() {
+                            guard.control.compacting = true;
+                            guard.control.error = None;
+                            guard.control.notice = None;
+                        }
+                        let result = session.call(crate::controls::compact_frame()).await;
+                        match result {
+                            Ok(value) => {
+                                let accepted = value
+                                    .get("accepted")
+                                    .or_else(|| value.get("data").and_then(|d| d.get("accepted")))
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(true);
+                                read_back(&session, &state).await;
+                                if let Ok(mut guard) = state.lock() {
+                                    guard.control.compacting = false;
+                                    guard.control.notice = Some((
+                                        if accepted { "压缩已受理".to_string() } else { "压缩被内核拒绝".to_string() },
+                                        std::time::Instant::now(),
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                if let Ok(mut guard) = state.lock() {
+                                    guard.control.compacting = false;
+                                }
+                                set_control_error(&state, error.to_string());
+                            }
+                        }
+                    }
+                }
                 None => return,
             },
         }
@@ -187,11 +261,23 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
 async fn read_back(session: &RpcSession, state: &Shared) {
     let mut model = None;
     let mut thinking = String::new();
+    let mut context = None;
+    let mut active_tools: Vec<String> = Vec::new();
     if let Ok(value) = session.call(json!({ "type": "get_state" })).await {
         let (info, level) = crate::controls::parse_get_state(&value);
         model = info;
         thinking = level;
+        let data = value.get("data").unwrap_or(&value);
+        context = crate::controls::parse_context(data);
+        active_tools = crate::controls::parse_tool_list(data.get("activeTools"));
     }
+    let all_tools = match session.call(json!({ "type": "get_available_tools" })).await {
+        Ok(value) => {
+            let data = value.get("data").unwrap_or(&value);
+            crate::controls::parse_tool_list(data.get("tools").or(Some(data)))
+        }
+        Err(_) => Vec::new(),
+    };
     let levels = match session.call(json!({ "type": "get_available_thinking_levels" })).await {
         Ok(value) => crate::controls::parse_available_levels(&value),
         Err(_) => Vec::new(),
@@ -214,6 +300,13 @@ async fn read_back(session: &RpcSession, state: &Shared) {
         if !models.is_empty() {
             guard.control.models = Arc::new(models);
         }
+        guard.control.context = context;
+        if !all_tools.is_empty() {
+            guard.control.all_tools = Arc::new(all_tools);
+        }
+        // 计划模式的选中态只看内核回读：等于只读子集才算开着
+        guard.control.plan_mode = crate::controls::plan_mode_active(&active_tools);
+        guard.control.active_tools = Arc::new(active_tools);
         guard.control.pending = None;
     }
 }

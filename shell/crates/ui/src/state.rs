@@ -58,6 +58,14 @@ pub struct ModelOption {
     pub name: String,
 }
 
+/// 内核回报的上下文占用（get_state.context）。压缩前后的唯一可观测量。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContextInfo {
+    pub tokens: u64,
+    pub window: u64,
+    pub percent: f32,
+}
+
 /// 控制面状态：模型、思考强度、分段控件。
 ///
 /// 两条铁律：
@@ -79,6 +87,17 @@ pub struct Control {
     /// 正在下发的控制命令名，等 get_state 回读后清掉
     pub pending: Option<String>,
     pub error: Option<String>,
+    /// 内核声明的全部工具（计划模式退出时按它还原，不从界面猜）
+    pub all_tools: Arc<Vec<String>>,
+    /// 内核回读的当前生效工具（get_state.activeTools）
+    pub active_tools: Arc<Vec<String>>,
+    /// 计划模式 = 当前生效工具正好是只读子集（判定看内核回读，不看本地开关）
+    pub plan_mode: bool,
+    pub context: Option<ContextInfo>,
+    /// 压缩请求已受理、还没看到上下文变化
+    pub compacting: bool,
+    /// 一次性提示（例如「压缩已受理」），8 秒后自动过期，避免永久挂在状态行
+    pub notice: Option<(String, Instant)>,
 }
 
 impl Default for Control {
@@ -92,18 +111,32 @@ impl Default for Control {
             collab_supported: false,
             pending: None,
             error: None,
+            all_tools: Arc::new(Vec::new()),
+            active_tools: Arc::new(Vec::new()),
+            plan_mode: false,
+            context: None,
+            compacting: false,
+            notice: None,
         }
     }
 }
 
 impl Control {
-    /// 状态行右侧的附注：出错 > 正在切换。都空就不画，基线画面不变。
+    /// 状态行右侧的附注：出错 > 正在切换 > 正在压缩 > 一次性提示。都空就不画，基线画面不变。
     pub fn note(&self) -> Option<&str> {
         if let Some(error) = &self.error {
             return Some(error.as_str());
         }
         if self.pending.is_some() {
             return Some("正在切换…");
+        }
+        if self.compacting {
+            return Some("正在压缩上下文…");
+        }
+        if let Some((text, at)) = &self.notice {
+            if at.elapsed() < std::time::Duration::from_secs(8) {
+                return Some(text.as_str());
+            }
         }
         None
     }

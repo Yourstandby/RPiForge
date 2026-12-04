@@ -43,6 +43,13 @@ pub const SEG_SINGLE: Rect = Rect { min: pos2(705.0, 45.0), max: pos2(767.0, 65.
 pub const SEG_COLLAB: Rect = Rect { min: pos2(767.0, 45.0), max: pos2(805.0, 65.0) };
 /// 思考强度按钮：图标 369,586.3 13×13 + 右侧 chevron（h28，px-1.5 ⇒ 363..403）
 pub const THINKING_BTN: Rect = Rect { min: pos2(363.0, 578.0), max: pos2(403.0, 606.0) };
+/// 计划模式按钮：图标 342,586.3 13×13（ListTodo），无 chevron ⇒ 336..358（h28）
+pub const PLAN_BTN: Rect = Rect { min: pos2(336.0, 578.0), max: pos2(358.0, 606.0) };
+/// 压缩上下文按钮：图标 412,585.8 14×14（FileMinus + CIRCLE），⇒ 406..444（h28）
+pub const COMPACT_BTN: Rect = Rect { min: pos2(406.0, 578.0), max: pos2(444.0, 606.0) };
+/// 计划模式只读白名单：读文件与文档查询。bash / powershell / edit / write / durable 都会写。
+pub const READ_ONLY_TOOLS: [&str; 2] = ["read", "docs"];
+
 /// 状态行的模型文本（点击开模型菜单）。文本落笔点在 315,458.5，这里给它一条可点的带。
 pub const MODEL_ANCHOR: Rect = Rect { min: pos2(313.0, 452.0), max: pos2(560.0, 474.0) };
 
@@ -191,6 +198,66 @@ pub fn collab_note(collab: bool, supported: bool) -> Option<&'static str> {
     }
 }
 
+/// get_state.context → 上下文占用（tokens/window/percent 都可能缺，缺就 None）。
+pub fn parse_context(data: &Value) -> Option<crate::state::ContextInfo> {
+    let context = data.get("context")?;
+    let percent = context.get("percent").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let tokens = context.get("tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+    let window = context.get("window").and_then(|v| v.as_u64()).unwrap_or(0);
+    if window == 0 && tokens == 0 {
+        return None;
+    }
+    Some(crate::state::ContextInfo { tokens, window, percent })
+}
+
+/// 工具名列表：数组（字符串或 {name}）或对象（tools / available）。三种形态都吃。
+pub fn parse_tool_list(value: Option<&Value>) -> Vec<String> {
+    let Some(value) = value else { return Vec::new() };
+    let list = value
+        .as_array()
+        .or_else(|| value.get("tools").and_then(|v| v.as_array()))
+        .or_else(|| value.get("available").and_then(|v| v.as_array()));
+    let mut out: Vec<String> = Vec::new();
+    if let Some(list) = list {
+        for item in list {
+            let name = item
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| item.get("name").and_then(|v| v.as_str()).map(str::to_string));
+            if let Some(name) = name {
+                if !out.iter().any(|seen| seen == &name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 计划模式要下发的工具集：白名单与内核声明取交集（内核没有的工具不硬塞）。
+pub fn read_only_tools(all: &[String]) -> Vec<String> {
+    READ_ONLY_TOOLS
+        .iter()
+        .filter(|tool| all.iter().any(|name| name == *tool))
+        .map(|tool| tool.to_string())
+        .collect()
+}
+
+/// 计划模式选中态：内核回读的 activeTools 正好是只读集（空集不算——那是没回读到）。
+pub fn plan_mode_active(active: &[String]) -> bool {
+    !active.is_empty() && active.iter().all(|tool| READ_ONLY_TOOLS.contains(&tool.as_str()))
+}
+
+/// set_active_tools 帧。
+pub fn active_tools_frame(tools: &[String]) -> Value {
+    json!({ "type": "set_active_tools", "tools": tools })
+}
+
+/// compact 帧（customInstructions 留空：界面不编压缩提示词）。
+pub fn compact_frame() -> Value {
+    json!({ "type": "compact" })
+}
+
 /// 内核没声明某条命令时的统一错误文案（runtime 用它写状态行）。
 pub fn capability_error(command: &str) -> String {
     format!("内核未声明 {command}")
@@ -305,6 +372,32 @@ pub fn apply(
     {
         open = if open == Open::Thinking { Open::None } else { Open::Thinking };
     }
+    // ---- 工具条：计划模式（切真实工具集）、压缩上下文（compact）----
+    if snap.is_ready()
+        && ui
+            .interact(PLAN_BTN, egui::Id::new("rpiforge-plan-btn"), egui::Sense::click())
+            .clicked()
+    {
+        if let Some(handle) = handle {
+            handle.set_plan_mode(!snap.control.plan_mode);
+        }
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.pending = Some("set_active_tools".to_string());
+                guard.control.error = None;
+            }
+        }
+    }
+    if snap.is_ready()
+        && ui
+            .interact(COMPACT_BTN, egui::Id::new("rpiforge-compact-btn"), egui::Sense::click())
+            .clicked()
+    {
+        if let Some(handle) = handle {
+            handle.compact();
+        }
+    }
+
     // ---- 状态行模型文本：点击切模型（内核已就绪才给点）----
     if snap.is_ready()
         && ui
@@ -518,6 +611,52 @@ mod tests {
         );
         assert_eq!(set_model_frame(None, "x"), json!({"type": "set_model", "modelId": "x"}));
         assert_eq!(set_thinking_frame("high"), json!({"type": "set_thinking_level", "level": "high"}));
+    }
+
+    #[test]
+    fn 计划模式只下发内核真有的只读工具() {
+        let all: Vec<String> = ["read", "bash", "edit", "write", "docs", "durable", "powershell"]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        assert_eq!(read_only_tools(&all), vec!["read", "docs"]);
+        // 内核没有 docs 时只给 read（绝不把不存在的工具名塞进去）
+        assert_eq!(read_only_tools(&["read".to_string(), "bash".to_string()]), vec!["read"]);
+        assert!(read_only_tools(&[]).is_empty());
+    }
+
+    #[test]
+    fn 计划模式选中态只看内核回读的工具集() {
+        assert!(plan_mode_active(&["read".into(), "docs".into()]));
+        assert!(!plan_mode_active(&["read".into(), "bash".into()]));
+        // 空集是「没回读到」，不是「只读」——否则内核没起来也会显示计划模式开着
+        assert!(!plan_mode_active(&[]));
+    }
+
+    #[test]
+    fn 上下文占用与工具列表的解析() {
+        let data = json!({"context": {"tokens": 1200, "window": 200000, "percent": 0.6}});
+        let context = parse_context(&data).expect("要解析出上下文");
+        assert_eq!(context.tokens, 1200);
+        assert_eq!(context.window, 200000);
+        assert!((context.percent - 0.6).abs() < 1e-6);
+        // 没有 context 字段 / 全零：当作没回读到，不显示 0%
+        assert!(parse_context(&json!({})).is_none());
+        assert!(parse_context(&json!({"context": {"tokens": 0, "window": 0}})).is_none());
+
+        let tools = json!({"tools": ["read", {"name": "bash"}, "read"], "activeTools": ["read"]});
+        assert_eq!(parse_tool_list(tools.get("tools")), vec!["read", "bash"]);
+        assert_eq!(parse_tool_list(Some(&json!(["docs"]))), vec!["docs"]);
+        assert!(parse_tool_list(None).is_empty());
+    }
+
+    #[test]
+    fn 两条新命令的帧形状受单测保护() {
+        assert_eq!(compact_frame(), json!({"type": "compact"}));
+        assert_eq!(
+            active_tools_frame(&["read".to_string(), "docs".to_string()]),
+            json!({"type": "set_active_tools", "tools": ["read", "docs"]})
+        );
     }
 
     #[test]

@@ -422,6 +422,16 @@ pub fn draw(
             crate::rail::draw(&painter, t, rail_active);
             rail = crate::rail::hit(ui);
 
+            // 工具条选中态（计划模式）：底色必须画在图标之前，否则会把图标盖掉。
+            // Web 的 active 样式是 bg-[#E8EFFB] + ring，这里用 accent-soft 令牌近似底色。
+            if snap.control.plan_mode {
+                painter.rect_filled(
+                    crate::controls::PLAN_BTN,
+                    theme::corner(6.0),
+                    theme::color(p.accent_soft),
+                );
+            }
+
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
             crate::svg::draw_all(&painter, t);
     }

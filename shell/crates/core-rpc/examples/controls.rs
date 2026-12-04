@@ -136,6 +136,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // ---- 7. 工具集与压缩：计划模式（set_active_tools）与压缩上下文（compact）靠它们 ----
+    match session.call(json!({ "type": "get_available_tools" })).await {
+        Ok(value) => {
+            let data = value.get("data").unwrap_or(&value);
+            println!("可用工具 ({}) 键: {}", summarize_tools(data), keys(data));
+        }
+        Err(error) => println!("get_available_tools 失败：{error}"),
+    }
+    match session.call(json!({ "type": "get_state" })).await {
+        Ok(value) => {
+            let data = value.get("data").unwrap_or(&value);
+            println!("get_state.context = {}", data.get("context").cloned().unwrap_or(Value::Null));
+            println!("get_state.activeTools = {}", data.get("activeTools").cloned().unwrap_or(Value::Null));
+        }
+        Err(error) => println!("get_state 失败：{error}"),
+    }
+    // 计划模式 = set_active_tools 只读子集，回读 activeTools 确认（壳的选中态只看回读）
+    match session.call(json!({ "type": "set_active_tools", "tools": ["read", "docs"] })).await {
+        Ok(_) => {
+            let after = session.call(json!({ "type": "get_state" })).await?;
+            let active = after
+                .get("data")
+                .unwrap_or(&after)
+                .get("activeTools")
+                .cloned()
+                .unwrap_or(Value::Null);
+            println!("set_active_tools([read,docs]) 回读: {active}");
+            if active != json!(["read", "docs"]) {
+                failures.push(format!("计划模式回读不对：{active}"));
+            }
+            // 还原全量工具集，别把冒烟目录留在只读状态
+            let _ = session.call(json!({ "type": "set_active_tools", "tools": ["read", "bash", "edit", "write", "docs", "durable", "powershell"] })).await;
+        }
+        Err(error) => failures.push(format!("set_active_tools 失败：{error}")),
+    }
+
+    match session.call(json!({ "type": "compact" })).await {
+        Ok(value) => println!("compact 回包: {}", serde_json::to_string(&value).unwrap_or_default()),
+        Err(error) => println!("compact 被拒绝（占位 key 无真模型，形状仍已核对）：{error}"),
+    }
+
     if failures.is_empty() {
         println!("控制面探测通过：壳依赖的字段与命令都在");
         Ok(())
@@ -161,6 +202,28 @@ async fn first_model(session: &RpcSession) -> Option<(String, String)> {
         return Some((provider.to_string(), id.to_string()));
     }
     None
+}
+
+/// get_available_tools 的形状摘要：工具名列表（数组 / 字符串数组 / {name} 对象都吃）。
+fn summarize_tools(data: &Value) -> String {
+    let list = data
+        .as_array()
+        .or_else(|| data.get("tools").and_then(|v| v.as_array()))
+        .or_else(|| data.get("available").and_then(|v| v.as_array()));
+    match list {
+        Some(list) => {
+            let names: Vec<String> = list
+                .iter()
+                .filter_map(|item| {
+                    item.as_str()
+                        .map(str::to_string)
+                        .or_else(|| item.get("name").and_then(|v| v.as_str()).map(str::to_string))
+                })
+                .collect();
+            format!("{} 个 {:?}", names.len(), names)
+        }
+        None => "<形状未识别>".to_string(),
+    }
 }
 
 fn keys(value: &Value) -> String {
