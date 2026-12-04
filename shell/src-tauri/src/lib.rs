@@ -35,6 +35,8 @@ pub fn run() {
             commands::set_model,
             commands::rpc_call,
             commands::list_history,
+            commands::api_request,
+            commands::electron_call,
             commands::load_transcript,
         ])
         .run(tauri::generate_context!())

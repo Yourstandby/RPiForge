@@ -1,0 +1,1700 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans:
+    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Frost Ledger — warm paper surfaces, cool blue accent. */
+  --color-accent: #3b82f6;
+  --color-accent-strong: #2563eb;
+  --color-accent-hover: #2563eb;
+  --color-accent-soft: #dbeafe;
+  --color-accent-contrast: #ffffff;
+
+  --color-ink: #1f2937;
+  --color-ink-soft: #374151;
+  --color-ink-muted: #6b7280;
+  --color-ink-faint: #9ca3af;
+
+  --color-line: #e5e7eb;
+
+  /* Legacy token aliases consumed by the restored desktop components
+     (StatsBar / UsagePopover / SkillsConfig / McpConfig / ModelSelector). */
+  --color-bg: #fcfcfa;
+  --color-bg-panel: #f5f5f7;
+  --color-bg-elevated: #ffffff;
+  --color-bg-hover: #ececef;
+  --color-bg-selected: #e8effb;
+  --color-bg-subtle: #f2f3f6;
+  --color-border: #e5e7eb;
+  --color-border-subtle: #eef0f3;
+  --color-divider: #ebedf1;
+  --color-text: #1f2937;
+  --color-text-strong: #111827;
+  --color-text-muted: #6b7280;
+  --color-text-dim: #9ca3af;
+  --color-danger: #c2554e;
+  --color-danger-bg: #fdf0ef;
+  --color-danger-border: #f2d3d0;
+  --color-success: #3e8a63;
+  --color-success-bg: #eef7f1;
+  --color-success-border: #cfe8da;
+  --color-warning: #a9761f;
+  --color-warning-bg: #fdf6e7;
+  --color-warning-border: #eeddb8;
+  --color-info: #3b82f6;
+  --color-info-bg: #eef4fe;
+  --color-info-border: #d6e4fb;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-overlay: 14px;
+  --code-bg: #f7f9fd;
+  --code-header-bg: #eef3fb;
+}
+
+:root {
+  --bg: #fcfcfa;
+  --bg-panel: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --bg-hover: #ececef;
+  --bg-selected: #e8effb;
+  --border: #e5e7eb;
+  --divider: #ebedf1;
+  --text: #1f2937;
+  --text-strong: #111827;
+  --text-muted: #6b7280;
+  --text-dim: #9ca3af;
+  --accent: #3b82f6;
+  --accent-soft: #dbeafe;
+  --accent-contrast: #ffffff;
+  --danger: #c2554e;
+  --success: #3e8a63;
+  --success-bg: #eef7f1;
+  --warning: #a9761f;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --material-popover: #ffffff;
+  --scrim: rgb(24 24 20 / 0.32);
+  --shadow-popover: 0 18px 50px -20px rgb(17 17 17 / 0.28);
+  --control-height: 28px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-overlay: 14px;
+
+  /* 界面缩放倍率（components/GeneralSettingsModal 写，lib/ui-scale.ts 维护）。
+     外壳高度用 `calc(100dvh / var(--ui-zoom))` 抵消：`zoom` 挂在 <html> 上时
+     视口单位不跟着缩放，不做除法就会多出（倍率-1）×视口高的可滚动溢出。 */
+  --ui-zoom: 1;
+
+  /* 空会话画布（components/ChatSurface.tsx 的 .chat-empty-canvas）。
+     Tailwind 任意值写不了暗色分支，所以拆成变量。 */
+  --empty-canvas: radial-gradient(
+    ellipse at center,
+    #ffffff 0%,
+    #f8fafd 55%,
+    #eef3fb 100%
+  );
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  /* 桌面壳不该由文档滚动：任何残留溢出都不许把顶栏（标签栏 / 标题栏）顶出屏幕。
+     内部滚动一律交给 `[data-chat-scroll]` 这类显式滚动容器。 */
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 应用外壳高度：抵消界面缩放的倍率，见 --ui-zoom 的注释。 */
+.app-shell-height {
+  height: calc(100dvh / var(--ui-zoom, 1));
+}
+
+::selection {
+  background-color: rgb(59 130 246 / 0.16);
+}
+
+/* Electron window chrome.
+   36px drag strip built by `components/TitleBar.tsx`.
+   - Windows/Linux: the overlay buttons live at the right edge (~150px).
+   - macOS: the traffic lights live at the left edge (~88px).
+   - Browser dev preview (no data-electron-platform): neither exists. */
+.app-titlebar {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app-titlebar-inner {
+  padding-left: 1.25rem;
+  padding-right: 150px;
+}
+
+html[data-electron-platform="darwin"] .app-titlebar-inner {
+  padding-left: 88px;
+  padding-right: 1.25rem;
+}
+
+html:not([data-electron-platform]) .app-titlebar-inner {
+  padding-right: 1.25rem;
+}
+
+/* Image lightbox toolbar: the Electron window draws its own drag strip for the
+   overlay controls (36px, buttons at the right edge on Windows, traffic lights
+   on the left for macOS). Without this the toolbar sits underneath them. */
+.lightbox-toolbar {
+  padding-top: 0.5rem;
+}
+
+html[data-electron-platform] .lightbox-toolbar {
+  padding-top: calc(36px + 0.5rem);
+  padding-right: 150px;
+}
+
+html[data-electron-platform="darwin"] .lightbox-toolbar {
+  padding-top: calc(36px + 0.5rem);
+  padding-right: 0.75rem;
+  padding-left: 88px;
+}
+
+@layer components {
+  .material-popover {
+    background: var(--material-popover);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .ui-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--scrim);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+
+  .ui-dialog-surface {
+    background: var(--material-popover);
+    border: 1px solid var(--border);
+    box-shadow: 0 24px 80px -24px rgb(17 17 17 / 0.28);
+  }
+
+  .t-modal {
+    transform-origin: center;
+    animation: pop-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .t-dropdown {
+    transform-origin: bottom left;
+    animation: pop-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  /* Dropdowns that open DOWNWARDS must grow from their top edge; otherwise
+     `pop-in`'s translateY + bottom-left origin makes them look like they slide
+     up out of the content below the trigger. */
+  .t-dropdown[data-origin="top-left"] {
+    transform-origin: top left;
+  }
+  .t-dropdown[data-origin="top-right"] {
+    transform-origin: top right;
+  }
+  .t-dropdown[data-origin="bottom-right"] {
+    transform-origin: bottom right;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* File viewer markdown preview + syntax highlighter line numbers. */
+.markdown-body {
+  font-size: 14px;
+  line-height: 1.68;
+  color: var(--text);
+  word-break: break-word;
+}
+.markdown-body p {
+  margin: 0 0 10px;
+}
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  font-weight: 650;
+  margin: 16px 0 7px;
+  color: var(--text-strong);
+}
+.markdown-body h1 {
+  font-size: 1.15em;
+}
+.markdown-body h2 {
+  font-size: 1.05em;
+}
+.markdown-body h3 {
+  font-size: 0.95em;
+}
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 20px;
+  margin: 4px 0 8px;
+}
+.markdown-body li {
+  margin: 2px 0;
+}
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
+.markdown-body blockquote {
+  border-left: 3px solid var(--border);
+  margin: 8px 0;
+  padding: 3px 12px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+}
+.markdown-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid var(--border);
+  padding: 7px 12px;
+  text-align: left;
+}
+.markdown-body th {
+  background: var(--bg-panel);
+  font-weight: 650;
+  color: var(--text-strong);
+}
+.markdown-body hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.markdown-file-preview {
+  color: var(--text);
+}
+.markdown-file-preview h1 {
+  font-size: 1.65em;
+}
+.markdown-file-preview h2 {
+  font-size: 1.3em;
+}
+.markdown-file-preview h3 {
+  font-size: 1.1em;
+}
+.markdown-file-preview p {
+  margin: 0 0 13px;
+}
+.markdown-file-preview pre {
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  padding: 12px 16px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  margin: 12px 0;
+}
+.markdown-file-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--code-header-bg);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.markdown-file-preview pre code {
+  background: none;
+  padding: 0;
+}
+
+span.linenumber {
+  color: var(--text-dim) !important;
+  font-style: normal !important;
+}
+
+/* ---------------------------------------------------------------------------
+   Session sidebar (components/session-sidebar/*)
+   The restored v0.11.0 tree ships class names, not styles: the legacy sheet was
+   deleted with the old UI. These rules re-skin it with the Frost Ledger palette
+   and, more importantly, keep every label on a single truncated line.
+--------------------------------------------------------------------------- */
+.sidebar-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.sidebar-header {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px;
+}
+
+.sidebar-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Brand row is gone; the new-session button takes the whole width. */
+.sidebar-new-session-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgb(17 17 17 / 0.03);
+  transition:
+    border-color 150ms,
+    color 150ms;
+}
+.sidebar-new-session-button:hover:not(:disabled) {
+  border-color: var(--accent-soft);
+  color: var(--accent);
+}
+.sidebar-new-session-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-dim);
+}
+.sidebar-search svg {
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.sidebar-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.sidebar-search input::placeholder {
+  color: var(--text-dim);
+}
+.sidebar-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.sidebar-project-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 8px 10px;
+  /* 隐藏系统滚动条（滚轮 / 触控板照常滚动）：左栏那根又宽又黑的条太抢眼。 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sidebar-project-list::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.sidebar-empty {
+  padding: 10px 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.sidebar-project {
+  margin-bottom: 10px;
+}
+
+.sidebar-project-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 4px 0 2px;
+  border-radius: 7px;
+  color: var(--text-muted);
+}
+/* 当前项目：左侧竖条 + 文字加深，避免整行只靠颜色区分 */
+.sidebar-project-row[data-active]::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.sidebar-project-row:hover {
+  background: var(--bg-hover);
+}
+.sidebar-project-row[data-active] {
+  color: var(--accent);
+}
+
+.sidebar-project-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.sidebar-project-chevron {
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: transform 150ms;
+}
+.sidebar-project-folder {
+  flex-shrink: 0;
+  color: var(--accent);
+  opacity: 0.75;
+}
+/* 「其他项目」收纳盒：与日期分组同款小标题，可点击展开。 */
+.sidebar-aside-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  margin: 6px 0 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.sidebar-aside-toggle:hover {
+  opacity: 0.75;
+}
+.sidebar-aside-toggle .sidebar-project-chevron {
+  flex: none;
+}
+.sidebar-project-aside-item {
+  opacity: 0.9;
+}
+.sidebar-content-search {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 6px;
+}
+
+/* 内容命中项：一行放不下就截断，行高与侧栏会话项对齐，避免忽高忽低。 */
+.sidebar-content-hit {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-muted, #6b7280);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sidebar-content-hit:hover {
+  background: rgba(0, 0, 0, 0.04);
+  color: var(--ink, #111827);
+}
+
+.sidebar-content-hit-role {
+  flex: none;
+  font-size: 10px;
+  opacity: 0.65;
+  text-transform: lowercase;
+}
+
+.sidebar-content-hit-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 项目名：弱化到"能看出是哪个仓库"，但不抢片段本身的注意力。 */
+.sidebar-content-hit-project {
+  margin-right: 5px;
+  opacity: 0.6;
+}
+.sidebar-content-hit-project::after {
+  content: "·";
+  margin-left: 5px;
+}
+
+.sidebar-date-group {
+  padding: 6px 10px 2px 2px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
+  user-select: none;
+}
+/* 日期分组是可折叠的小标题：点一下展开/收起该组会话。 */
+.sidebar-date-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+.sidebar-date-group-toggle:hover {
+  opacity: 0.75;
+}
+.sidebar-date-group-toggle .sidebar-project-chevron {
+  flex: none;
+}
+.sidebar-date-group-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+/* 「其他项目」收纳盒不在缩进容器里，单独补回左内边距 */
+.sidebar-project-aside .sidebar-aside-toggle {
+  padding-left: 8px;
+}
+
+.sidebar-project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.sidebar-project-row[data-active] .sidebar-project-name {
+  color: var(--accent);
+}
+.sidebar-project-path {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.sidebar-project-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.sidebar-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    background 150ms,
+    color 150ms,
+    opacity 150ms;
+}
+.sidebar-project-row:hover .sidebar-icon-button,
+.sidebar-icon-button:focus-visible,
+.sidebar-explorer-toggle:hover + .sidebar-icon-button {
+  opacity: 1;
+}
+.sidebar-icon-button:hover {
+  background: var(--bg-elevated);
+  color: var(--accent);
+}
+
+.sidebar-project-content {
+  display: none;
+}
+.sidebar-project-content[data-expanded="true"] {
+  display: block;
+}
+.sidebar-project-content-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 15px;
+  padding: 2px 0 4px 8px;
+  border-left: 1px solid var(--border);
+}
+
+.sidebar-empty-project {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.sidebar-empty-project:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+/* 「显示全部 N 条 / 只看最近的」：项目内会话上限的开关。 */
+.sidebar-show-more {
+  font-size: 11.5px;
+}
+
+/* Session rows: one line, never wrap. */
+.sidebar-session-node {
+  min-width: 0;
+}
+.session-tree-children {
+  padding-left: 12px;
+}
+.sidebar-session-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 28px;
+  padding-right: 2px;
+  border-radius: 6px;
+}
+.sidebar-session-row:hover {
+  background: var(--bg-hover);
+}
+.sidebar-session-row[data-selected] {
+  background: var(--bg-selected);
+}
+.sidebar-session-select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px 0 16px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-session-row[data-selected] .sidebar-session-select {
+  color: var(--accent);
+  font-weight: 500;
+}
+.sidebar-session-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  line-height: 1;
+}
+.sidebar-session-time {
+  flex-shrink: 0;
+  margin-left: auto;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+.sidebar-fork-spacer {
+  flex-shrink: 0;
+  width: 14px;
+}
+.sidebar-fork-toggle,
+.sidebar-fork-icon {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+.sidebar-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.sidebar-rename-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--accent-soft);
+  border-radius: 5px;
+  outline: none;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13px;
+}
+.sidebar-action-error {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--danger);
+}
+.sidebar-notice {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Popovers / menus (portaled) */
+.sidebar-session-menu,
+.sidebar-sort-menu,
+.sidebar-picker-menu {
+  min-width: 160px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: 0 18px 50px -20px rgb(17 17 17 / 0.28);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.sidebar-session-menu button,
+.sidebar-sort-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sidebar-session-menu button:hover,
+.sidebar-sort-option:hover {
+  background: var(--bg-subtle);
+}
+.sidebar-confirm-delete,
+.sidebar-delete-label {
+  color: var(--danger);
+}
+.sidebar-cancel-delete {
+  color: var(--text-muted);
+}
+
+/* Sort trigger in the sidebar header */
+.sidebar-sort-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.sidebar-sort-trigger:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.sidebar-sort-label {
+  white-space: nowrap;
+}
+
+/* "项目" section heading + sort trigger */
+.sidebar-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.sidebar-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* ---------------------------------------------------------------------------
+   Frosted glass chrome + selection indicator (Cursor/Raycast inspired)
+--------------------------------------------------------------------------- */
+.sidebar-workspace,
+.sidebar-project-list,
+.sidebar-header {
+  background: transparent;
+}
+.sidebar-session-row {
+  position: relative;
+  transition: background-color 200ms ease-in-out;
+}
+.sidebar-session-row:hover {
+  background: rgb(0 0 0 / 0.04);
+}
+.sidebar-session-row[data-selected] {
+  background: rgb(59 130 246 / 0.1);
+}
+.sidebar-session-row[data-selected]:hover {
+  background: rgb(59 130 246 / 0.14);
+}
+/* 已在标签页打开的会话：标题前一颗小蓝点（选中行已有左侧蓝条，不再重复标）。 */
+.sidebar-session-open-dot {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgb(157 188 242 / 0.18);
+}
+.sidebar-session-row:hover .sidebar-session-open-dot {
+  background: var(--accent);
+}
+
+.sidebar-session-row[data-selected]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: opacity 200ms ease-in-out;
+}
+.sidebar-project-row,
+.sidebar-new-session-button,
+.sidebar-icon-button,
+.sidebar-project-toggle,
+.sidebar-session-select,
+.sidebar-explorer-toggle {
+  transition:
+    background-color 200ms ease-in-out,
+    color 200ms ease-in-out,
+    border-color 200ms ease-in-out,
+    opacity 200ms ease-in-out;
+}
+.sidebar-project-content {
+  transition: opacity 200ms ease-in-out;
+}
+
+/* ---------------------------------------------------------------------------
+   Global motion: every interactive surface eases instead of snapping.
+--------------------------------------------------------------------------- */
+button,
+a,
+[role="button"],
+[role="menuitem"],
+[role="option"],
+input,
+textarea {
+  transition-property:
+    color, background-color, border-color, box-shadow, opacity, transform;
+  transition-duration: 200ms;
+  transition-timing-function: ease-in-out;
+}
+
+.material-popover,
+.ui-dialog-surface,
+.t-modal,
+.t-dropdown,
+.sidebar-session-menu,
+.sidebar-sort-menu,
+.sidebar-picker-menu {
+  transition:
+    opacity 200ms ease-in-out,
+    transform 200ms ease-in-out,
+    box-shadow 200ms ease-in-out;
+}
+
+/* Sidebar project reveal */
+.sidebar-project-content[data-expanded="true"] .sidebar-project-content-inner {
+  animation: sidebar-reveal 200ms ease-in-out;
+}
+@keyframes sidebar-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   主对话区滚动条：隐形优先（6px、透明轨道、无箭头、几乎看不见）。
+   重点：**不能**在这里无条件写 `scrollbar-width: thin` —— Chromium 121+ 一旦
+   看到该属性就会忽略整套 `::-webkit-scrollbar` 定制，滚动条退回系统样式，
+   这正是之前"改了没效果"的原因。所以只在真正不支持 webkit 伪元素的引擎里
+   （Firefox 等）才启用标准属性，作为回退。
+   --------------------------------------------------------------------------- */
+/* 关掉浏览器原生 scroll anchoring：它会和我们的 JS 滚动跟随打架，
+   流式输出时表现为"页面自己乱跳"。 */
+html,
+body,
+#__next,
+*[data-chat-scroll],
+*[data-turn-role] {
+  overflow-anchor: none;
+}
+
+/* 流式输出期间禁用过渡动画：高频文本更新 + transition 会引发大量重排。 */
+[data-streaming="true"] * {
+  transition: none !important;
+}
+
+/* 顶部 "生成中" 状态条的呼吸点：缩放 + 透明度双通道，肉眼明显 */
+@keyframes piforge-live-dot {
+  0%,
+  100% {
+    transform: scale(0.8);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.4);
+    opacity: 1;
+  }
+}
+.live-dot {
+  animation: piforge-live-dot 0.9s ease-in-out infinite;
+}
+
+/* 底部状态栏「正在执行」心跳：三根小竖条错峰跳动，像音频波形 */
+@keyframes piforge-heartbeat {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.beat-bar {
+  transform-origin: bottom;
+  animation: piforge-heartbeat 0.9s ease-in-out infinite;
+}
+
+/* 工具执行中：卡片边框呼吸。
+   ！！这里只能动 opacity / transform。旧实现动画 `box-shadow` 的 spread 与
+   `border-color`，每帧都要对整张卡片重绘；流式时一屏十几行工具卡，实测就是
+   渲染进程 100%+ CPU 的主要来源。换成 ::after 叠加环后走合成器，零重绘。 */
+@keyframes piforge-tool-running {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.004);
+  }
+}
+.tool-running {
+  position: relative;
+}
+.tool-running::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgb(59 130 246 / 0.55);
+  pointer-events: none;
+  opacity: 0.25;
+  animation: piforge-tool-running 1.6s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+/* 上下文越硬顶：环外面呼吸一圈红晕，不用文字也能看见「该压了」 */
+@keyframes piforge-context-alert {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.06);
+  }
+}
+.context-ring-alert {
+  border-radius: 9999px;
+  /* 旧实现动画 box-shadow（重绘）；现在只动合成属性。 */
+  animation: piforge-context-alert 1.4s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+/* 窗口隐藏 / 被托盘接管时暂停一切装饰动画。
+   preload 在 visibilitychange 里给 <html> 写 data-window-hidden；配合
+   backgroundThrottling: true，托盘里的 PiForge 不再合成任何东西。 */
+html[data-window-hidden="true"] *,
+html[data-window-hidden="true"] *::before,
+html[data-window-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+@keyframes piforge-diff-flash {
+  from {
+    background-color: rgb(22 163 74 / 0.16);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+.diff-flash {
+  animation: piforge-diff-flash 1.2s ease-out both;
+}
+
+/* 拖拽滚动期间暂停装饰性动画：ChatSurface 在滚动容器上挂 data-scrolling，
+   动画与滚动抢同一个合成线程，暂停后拖拽更跟手；停止 180ms 后自动恢复。 */
+[data-scrolling="true"] .animate-pulse,
+[data-scrolling="true"] .animate-spin {
+  animation-play-state: paused;
+}
+
+/* ---------------------------------------------------------------------------
+   全局滚动条统一：所有容器（右侧文件/工具面板、弹窗、代码块等）都向
+   「对话导航悬浮卡片」的极简样式看齐 —— 3px、圆角、透明轨道、
+   gray-300/50 半透明滑块，hover 加深。scrollbar-none / scrollbar-ghost
+   等 utility 特异性更高，仍可在局部覆盖。
+   注意：Chromium 121+ 一旦看到 `scrollbar-width` 就会忽略 ::-webkit-scrollbar
+   定制，所以标准属性只在 Firefox 等引擎里启用。
+   --------------------------------------------------------------------------- */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(209 213 219 / 0.3) transparent;
+  }
+}
+*::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: rgb(209 213 219 / 0.3);
+  border-radius: 9999px;
+  background-clip: padding-box;
+  min-height: 24px;
+}
+*:hover::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(156 163 175 / 0.6);
+}
+
+/* 主对话区滚动条：与全局一致的极简样式（保留类名以兼容既有用法）。 */
+@utility scrollbar-ghost {
+  @supports not selector(::-webkit-scrollbar) {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(209 213 219 / 0.3) transparent;
+  }
+
+  &::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+  &::-webkit-scrollbar-track,
+  &::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  &::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  &::-webkit-scrollbar-thumb {
+    background-color: rgb(209 213 219 / 0.3);
+    border-radius: 9999px;
+    background-clip: padding-box;
+    min-height: 24px;
+  }
+  &:hover::-webkit-scrollbar-thumb,
+  &::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(156 163 175 / 0.6);
+  }
+}
+
+/* 极简纵向滚动条（对话导航悬浮卡片专用）：3px、圆角、透明轨道、
+   浅灰半透明滑块（gray-300/50），hover 稍微加深。
+   用 @supports 隔离标准属性，避免 Chromium 因 `scrollbar-width` 忽略
+   ::-webkit-scrollbar 定制。 */
+@utility scrollbar-fine {
+  @supports not selector(::-webkit-scrollbar) {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(209 213 219 / 0.3) transparent;
+  }
+
+  &::-webkit-scrollbar {
+    width: 3px;
+    height: 3px;
+  }
+  /* 轨道 / 边角完全透明 */
+  &::-webkit-scrollbar-track,
+  &::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  &::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  /* 滑块：gray-300 / 50%，圆角胶囊 */
+  &::-webkit-scrollbar-thumb {
+    background-color: rgb(209 213 219 / 0.3);
+    border-radius: 9999px;
+    background-clip: padding-box;
+    min-height: 24px;
+  }
+  &:hover::-webkit-scrollbar-thumb,
+  &::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(156 163 175 / 0.6);
+  }
+}
+
+/* Horizontal scrollers that must stay single-line without a visible bar
+   (StatusBar 底部工具栏：绝不换行，必要时静默横向滚动). */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  &::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   夜晚模式（Frost Night）
+   ---------------------------------------------------------------------------
+   两段式：
+   1. `:root[data-theme="dark"]` 覆盖全部设计令牌（@theme 生成的 `--color-*`
+      与旧组件消费的 `--bg` / `--text` 系列）。globals.css 与走令牌的
+      Tailwind 工具类（bg-bg-elevated / text-ink …）会整体跟着换色。
+   2. 历史组件里写死的浅色字面量（bg-white、bg-[#ECECEF]、text-[#6B7280] …）
+      无法改令牌，用一组无 layer 的映射规则按 class 名兜底。无 layer 的规则
+      天然压过 Tailwind utilities（@layer utilities），不需要 !important。
+      新增组件请优先用令牌，别把字面量加进这张表。
+--------------------------------------------------------------------------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* @theme 令牌（Tailwind 工具类读这一组） */
+  --color-accent: #6ea0ff;
+  --color-accent-strong: #8cb4ff;
+  --color-accent-hover: #8cb4ff;
+  --color-accent-soft: #1e2f4d;
+  --color-accent-contrast: #0f1216;
+  --color-ink: #d7dbe2;
+  --color-ink-soft: #c2c8d2;
+  --color-ink-muted: #98a1ad;
+  --color-ink-faint: #6d7683;
+  --color-line: #2b3038;
+  --color-bg: #14161a;
+  --color-bg-panel: #191c21;
+  --color-bg-elevated: #1f232a;
+  --color-bg-hover: #272c34;
+  --color-bg-selected: #1e2c45;
+  --color-bg-subtle: #22262d;
+  --color-border: #2b3038;
+  --color-border-subtle: #23272e;
+  --color-divider: #262a31;
+  --color-text: #d7dbe2;
+  --color-text-strong: #f1f3f6;
+  --color-text-muted: #98a1ad;
+  --color-text-dim: #6d7683;
+  --color-danger: #e58d86;
+  --color-danger-bg: #3a2321;
+  --color-danger-border: #553230;
+  --color-success: #7fc79b;
+  --color-success-bg: #1c3328;
+  --color-success-border: #2c4b3a;
+  --color-warning: #d9b072;
+  --color-warning-bg: #332b1c;
+  --color-warning-border: #4d402a;
+  --color-info: #6ea0ff;
+  --color-info-bg: #1c2a42;
+  --color-info-border: #2b3f5e;
+  --code-bg: #191d23;
+  --code-header-bg: #242a32;
+
+  /* 旧组件令牌 */
+  --bg: #14161a;
+  --bg-panel: #191c21;
+  --bg-elevated: #1f232a;
+  --bg-hover: #272c34;
+  --bg-selected: #1e2c45;
+  --bg-subtle: #22262d;
+  --border: #2b3038;
+  --border-subtle: #23272e;
+  --divider: #262a31;
+  --text: #d7dbe2;
+  --text-strong: #f1f3f6;
+  --text-muted: #98a1ad;
+  --text-dim: #6d7683;
+  --accent: #6ea0ff;
+  --accent-soft: #1e2f4d;
+  --accent-contrast: #0f1216;
+  --danger: #e58d86;
+  --danger-bg: #3a2321;
+  --danger-border: #553230;
+  --success: #7fc79b;
+  --success-bg: #1c3328;
+  --success-border: #2c4b3a;
+  --warning: #d9b072;
+  --warning-bg: #332b1c;
+  --material-popover: #23272e;
+  --scrim: rgb(0 0 0 / 0.58);
+  --shadow-popover: 0 18px 50px -20px rgb(0 0 0 / 0.72);
+
+  --empty-canvas: radial-gradient(
+    ellipse at center,
+    #1b2028 0%,
+    #171a20 55%,
+    #14161a 100%
+  );
+}
+
+.chat-empty-canvas {
+  background-image: var(--empty-canvas);
+}
+
+:root[data-theme="dark"] body {
+  background-color: var(--bg);
+}
+
+/* 浅色字面量 → 令牌映射（仅夜晚模式生效）。
+   历史组件把颜色写死成 `bg-white` / `bg-[#ECECEF]` 这类字面量，无法改令牌，
+   因此按 class 属性值兜底映射到上面的夜晚令牌。无 layer 的规则天然压过
+   Tailwind utilities（@layer utilities），不需要 !important。
+   hex 那段由 scripts/gen-dark-remap.mjs 生成（按亮度/色相归类），新增组件请优先用令牌，
+   别把新字面量塞进来。 */
+:root[data-theme="dark"] [class~="bg-white"],
+:root[data-theme="dark"] [class*="bg-white/60"],
+:root[data-theme="dark"] [class*="bg-white/70"],
+:root[data-theme="dark"] [class*="bg-white/80"],
+:root[data-theme="dark"] [class*="bg-white/85"],
+:root[data-theme="dark"] [class*="bg-white/95"] {
+  background-color: var(--bg-elevated);
+}
+:root[data-theme="dark"] [class*="bg-[#ffffff]"],
+:root[data-theme="dark"] [class*="bg-[#FFFFFF]"] {
+  background-color: var(--bg-elevated);
+}
+:root[data-theme="dark"] [class~="hover:bg-gray-100"]:hover,
+:root[data-theme="dark"] [class~="bg-gray-100"],
+:root[data-theme="dark"] [class~="bg-gray-200"],
+:root[data-theme="dark"] [class~="bg-gray-300"] {
+  background-color: var(--bg-hover);
+}
+:root[data-theme="dark"] [class~="text-gray-900"],
+:root[data-theme="dark"] [class~="text-gray-800"],
+:root[data-theme="dark"] [class~="text-gray-700"] {
+  color: var(--text);
+}
+:root[data-theme="dark"] [class~="text-gray-600"],
+:root[data-theme="dark"] [class~="text-gray-500"] {
+  color: var(--text-muted);
+}
+:root[data-theme="dark"] [class~="text-gray-400"],
+:root[data-theme="dark"] [class~="text-gray-300"] {
+  color: var(--text-dim);
+}
+:root[data-theme="dark"] [class~="border-gray-200"],
+:root[data-theme="dark"] [class~="border-gray-300"] {
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] [class*="ring-[#c9dcfb]"],
+:root[data-theme="dark"] [class*="ring-[#C9DCFB]"] {
+  --tw-ring-color: var(--accent-soft);
+}
+:root[data-theme="dark"] [class*="accent-[#2563eb]"],
+:root[data-theme="dark"] [class*="accent-[#2563EB]"] {
+  accent-color: var(--accent);
+}
+:root[data-theme="dark"] [class*="bg-[#dce7f9]"],
+:root[data-theme="dark"] [class*="bg-[#DCE7F9]"],
+:root[data-theme="dark"] [class*="bg-[#dde9fc]"],
+:root[data-theme="dark"] [class*="bg-[#DDE9FC]"],
+:root[data-theme="dark"] [class*="bg-[#d9e5fb]"],
+:root[data-theme="dark"] [class*="bg-[#D9E5FB]"],
+:root[data-theme="dark"] [class*="bg-[#cbd5e1]"],
+:root[data-theme="dark"] [class*="bg-[#CBD5E1]"] {
+  background-color: var(--accent-soft);
+}
+:root[data-theme="dark"] [class*="bg-[#f7f8fa]"],
+:root[data-theme="dark"] [class*="bg-[#F7F8FA]"],
+:root[data-theme="dark"] [class*="bg-[#fcfcfa]"],
+:root[data-theme="dark"] [class*="bg-[#FCFCFA]"],
+:root[data-theme="dark"] [class*="bg-[#fafafb]"],
+:root[data-theme="dark"] [class*="bg-[#FAFAFB]"] {
+  background-color: var(--bg-elevated);
+}
+:root[data-theme="dark"] [class*="bg-[#ececef]"],
+:root[data-theme="dark"] [class*="bg-[#ECECEF]"],
+:root[data-theme="dark"] [class*="bg-[#e9e9e5]"],
+:root[data-theme="dark"] [class*="bg-[#E9E9E5]"] {
+  background-color: var(--bg-hover);
+}
+:root[data-theme="dark"] [class*="bg-[#e8effb]"],
+:root[data-theme="dark"] [class*="bg-[#E8EFFB]"],
+:root[data-theme="dark"] [class*="bg-[#fffbeb]"],
+:root[data-theme="dark"] [class*="bg-[#FFFBEB]"],
+:root[data-theme="dark"] [class*="bg-[#f5f9ff]"],
+:root[data-theme="dark"] [class*="bg-[#F5F9FF]"],
+:root[data-theme="dark"] [class*="bg-[#fffbf2]"],
+:root[data-theme="dark"] [class*="bg-[#FFFBF2]"],
+:root[data-theme="dark"] [class*="bg-[#f3ede1]"],
+:root[data-theme="dark"] [class*="bg-[#F3EDE1]"],
+:root[data-theme="dark"] [class*="bg-[#f1f7ff]"],
+:root[data-theme="dark"] [class*="bg-[#F1F7FF]"],
+:root[data-theme="dark"] [class*="bg-[#f7faff]"],
+:root[data-theme="dark"] [class*="bg-[#F7FAFF]"],
+:root[data-theme="dark"] [class*="bg-[#edf3fd]"],
+:root[data-theme="dark"] [class*="bg-[#EDF3FD]"],
+:root[data-theme="dark"] [class*="bg-[#eaf6ee]"],
+:root[data-theme="dark"] [class*="bg-[#EAF6EE]"],
+:root[data-theme="dark"] [class*="bg-[#fbedec]"],
+:root[data-theme="dark"] [class*="bg-[#FBEDEC]"],
+:root[data-theme="dark"] [class*="bg-[#f0f5fd]"],
+:root[data-theme="dark"] [class*="bg-[#F0F5FD]"],
+:root[data-theme="dark"] [class*="bg-[#f2fbf5]"],
+:root[data-theme="dark"] [class*="bg-[#F2FBF5]"],
+:root[data-theme="dark"] [class*="bg-[#fdf6f5]"],
+:root[data-theme="dark"] [class*="bg-[#FDF6F5]"],
+:root[data-theme="dark"] [class*="bg-[#f7f9fc]"],
+:root[data-theme="dark"] [class*="bg-[#F7F9FC]"],
+:root[data-theme="dark"] [class*="bg-[#fafbfd]"],
+:root[data-theme="dark"] [class*="bg-[#FAFBFD]"],
+:root[data-theme="dark"] [class*="bg-[#fbfcfe]"],
+:root[data-theme="dark"] [class*="bg-[#FBFCFE]"],
+:root[data-theme="dark"] [class*="bg-[#fff9ee]"],
+:root[data-theme="dark"] [class*="bg-[#FFF9EE]"],
+:root[data-theme="dark"] [class*="bg-[#fdf3e8]"],
+:root[data-theme="dark"] [class*="bg-[#FDF3E8]"],
+:root[data-theme="dark"] [class*="bg-[#fcf7ec]"],
+:root[data-theme="dark"] [class*="bg-[#FCF7EC]"],
+:root[data-theme="dark"] [class*="bg-[#fbfcff]"],
+:root[data-theme="dark"] [class*="bg-[#FBFCFF]"],
+:root[data-theme="dark"] [class*="bg-[#f1f6ff]"],
+:root[data-theme="dark"] [class*="bg-[#F1F6FF]"],
+:root[data-theme="dark"] [class*="bg-[#e9f7ef]"],
+:root[data-theme="dark"] [class*="bg-[#E9F7EF]"],
+:root[data-theme="dark"] [class*="bg-[#fdf7ec]"],
+:root[data-theme="dark"] [class*="bg-[#FDF7EC]"],
+:root[data-theme="dark"] [class*="bg-[#f4f8fe]"],
+:root[data-theme="dark"] [class*="bg-[#F4F8FE]"],
+:root[data-theme="dark"] [class*="bg-[#f5f8fd]"],
+:root[data-theme="dark"] [class*="bg-[#F5F8FD]"],
+:root[data-theme="dark"] [class*="bg-[#fff3e0]"],
+:root[data-theme="dark"] [class*="bg-[#FFF3E0]"],
+:root[data-theme="dark"] [class*="bg-[#fdf2f2]"],
+:root[data-theme="dark"] [class*="bg-[#FDF2F2]"],
+:root[data-theme="dark"] [class*="bg-[#f1ecfe]"],
+:root[data-theme="dark"] [class*="bg-[#F1ECFE]"],
+:root[data-theme="dark"] [class*="bg-[#e8f3ff]"],
+:root[data-theme="dark"] [class*="bg-[#E8F3FF]"],
+:root[data-theme="dark"] [class*="bg-[#eaf7f0]"],
+:root[data-theme="dark"] [class*="bg-[#EAF7F0]"],
+:root[data-theme="dark"] [class*="bg-[#f7fbff]"],
+:root[data-theme="dark"] [class*="bg-[#F7FBFF]"],
+:root[data-theme="dark"] [class*="bg-[#fbf9ff]"],
+:root[data-theme="dark"] [class*="bg-[#FBF9FF]"] {
+  background-color: var(--bg-selected);
+}
+:root[data-theme="dark"] [class*="bg-[#f5f7fa]"],
+:root[data-theme="dark"] [class*="bg-[#F5F7FA]"],
+:root[data-theme="dark"] [class*="bg-[#f5f5f7]"],
+:root[data-theme="dark"] [class*="bg-[#F5F5F7]"],
+:root[data-theme="dark"] [class*="bg-[#eceef2]"],
+:root[data-theme="dark"] [class*="bg-[#ECEEF2]"],
+:root[data-theme="dark"] [class*="bg-[#f2f3f6]"],
+:root[data-theme="dark"] [class*="bg-[#F2F3F6]"],
+:root[data-theme="dark"] [class*="bg-[#f3f4f7]"],
+:root[data-theme="dark"] [class*="bg-[#F3F4F7]"],
+:root[data-theme="dark"] [class*="bg-[#d7dbe3]"],
+:root[data-theme="dark"] [class*="bg-[#D7DBE3]"],
+:root[data-theme="dark"] [class*="bg-[#f0f1f4]"],
+:root[data-theme="dark"] [class*="bg-[#F0F1F4]"],
+:root[data-theme="dark"] [class*="bg-[#f1f3f7]"],
+:root[data-theme="dark"] [class*="bg-[#F1F3F7]"],
+:root[data-theme="dark"] [class*="bg-[#f4f4f5]"],
+:root[data-theme="dark"] [class*="bg-[#F4F4F5]"],
+:root[data-theme="dark"] [class*="bg-[#f7f7f9]"],
+:root[data-theme="dark"] [class*="bg-[#F7F7F9]"],
+:root[data-theme="dark"] [class*="bg-[#efeff2]"],
+:root[data-theme="dark"] [class*="bg-[#EFEFF2]"],
+:root[data-theme="dark"] [class*="bg-[#c7cbd3]"],
+:root[data-theme="dark"] [class*="bg-[#C7CBD3]"] {
+  background-color: var(--bg-subtle);
+}
+:root[data-theme="dark"] [class*="bg-[#fbe9d8]"],
+:root[data-theme="dark"] [class*="bg-[#FBE9D8]"] {
+  background-color: var(--warning-bg);
+}
+:root[data-theme="dark"] [class*="border-[#edf1f7]"],
+:root[data-theme="dark"] [class*="border-[#EDF1F7]"],
+:root[data-theme="dark"] [class*="border-[#d9e5fb]"],
+:root[data-theme="dark"] [class*="border-[#D9E5FB]"],
+:root[data-theme="dark"] [class*="border-[#bfd3f7]"],
+:root[data-theme="dark"] [class*="border-[#BFD3F7]"],
+:root[data-theme="dark"] [class*="border-[#c9d9f2]"],
+:root[data-theme="dark"] [class*="border-[#C9D9F2]"],
+:root[data-theme="dark"] [class*="border-[#e3e8f2]"],
+:root[data-theme="dark"] [class*="border-[#E3E8F2]"],
+:root[data-theme="dark"] [class*="border-[#c9dcfb]"],
+:root[data-theme="dark"] [class*="border-[#C9DCFB]"],
+:root[data-theme="dark"] [class*="border-[#dde6f5]"],
+:root[data-theme="dark"] [class*="border-[#DDE6F5]"],
+:root[data-theme="dark"] [class*="border-[#cadcf7]"],
+:root[data-theme="dark"] [class*="border-[#CADCF7]"],
+:root[data-theme="dark"] [class*="border-[#dce7f7]"],
+:root[data-theme="dark"] [class*="border-[#DCE7F7]"],
+:root[data-theme="dark"] [class*="border-[#dce6f8]"],
+:root[data-theme="dark"] [class*="border-[#DCE6F8]"],
+:root[data-theme="dark"] [class*="border-[#e2e8f2]"],
+:root[data-theme="dark"] [class*="border-[#E2E8F2]"],
+:root[data-theme="dark"] [class*="border-[#cbd5e6]"],
+:root[data-theme="dark"] [class*="border-[#CBD5E6]"],
+:root[data-theme="dark"] [class*="border-[#93b4f0]"],
+:root[data-theme="dark"] [class*="border-[#93B4F0]"] {
+  border-color: var(--accent-soft);
+}
+:root[data-theme="dark"] [class*="border-[#e7e9ee]"],
+:root[data-theme="dark"] [class*="border-[#E7E9EE]"],
+:root[data-theme="dark"] [class*="border-[#e1e6f0]"],
+:root[data-theme="dark"] [class*="border-[#E1E6F0]"],
+:root[data-theme="dark"] [class*="border-[#d9dde5]"],
+:root[data-theme="dark"] [class*="border-[#D9DDE5]"],
+:root[data-theme="dark"] [class*="border-[#f0f1f4]"],
+:root[data-theme="dark"] [class*="border-[#F0F1F4]"],
+:root[data-theme="dark"] [class*="border-[#e3e6ec]"],
+:root[data-theme="dark"] [class*="border-[#E3E6EC]"],
+:root[data-theme="dark"] [class*="border-[#e3e3e7]"],
+:root[data-theme="dark"] [class*="border-[#E3E3E7]"],
+:root[data-theme="dark"] [class*="border-[#ebedf1]"],
+:root[data-theme="dark"] [class*="border-[#EBEDF1]"],
+:root[data-theme="dark"] [class*="border-[#eef0f4]"],
+:root[data-theme="dark"] [class*="border-[#EEF0F4]"],
+:root[data-theme="dark"] [class*="border-[#e4e6eb]"],
+:root[data-theme="dark"] [class*="border-[#E4E6EB]"],
+:root[data-theme="dark"] [class*="border-[#eff0f3]"],
+:root[data-theme="dark"] [class*="border-[#EFF0F3]"],
+:root[data-theme="dark"] [class*="border-[#e3e6eb]"],
+:root[data-theme="dark"] [class*="border-[#E3E6EB]"],
+:root[data-theme="dark"] [class*="border-[#eceef3]"],
+:root[data-theme="dark"] [class*="border-[#ECEEF3]"],
+:root[data-theme="dark"] [class*="border-[#dce3ee]"],
+:root[data-theme="dark"] [class*="border-[#DCE3EE]"],
+:root[data-theme="dark"] [class*="border-[#edebe4]"],
+:root[data-theme="dark"] [class*="border-[#EDEBE4]"],
+:root[data-theme="dark"] [class*="divide-[#f3f5f9]"],
+:root[data-theme="dark"] [class*="divide-[#F3F5F9]"] {
+  border-color: var(--border);
+}
+:root[data-theme="dark"] [class*="border-[#f5d3d3]"],
+:root[data-theme="dark"] [class*="border-[#F5D3D3]"],
+:root[data-theme="dark"] [class*="border-[#f0d5d2]"],
+:root[data-theme="dark"] [class*="border-[#F0D5D2]"],
+:root[data-theme="dark"] [class*="border-[#e9b8b4]"],
+:root[data-theme="dark"] [class*="border-[#E9B8B4]"] {
+  border-color: var(--danger-border);
+}
+:root[data-theme="dark"] [class*="border-[#fde68a]"],
+:root[data-theme="dark"] [class*="border-[#FDE68A]"],
+:root[data-theme="dark"] [class*="border-[#f2e2c4]"],
+:root[data-theme="dark"] [class*="border-[#F2E2C4]"],
+:root[data-theme="dark"] [class*="border-[#cbe6d5]"],
+:root[data-theme="dark"] [class*="border-[#CBE6D5]"],
+:root[data-theme="dark"] [class*="border-[#f0e0c2]"],
+:root[data-theme="dark"] [class*="border-[#F0E0C2]"],
+:root[data-theme="dark"] [class*="border-[#f0c9a8]"],
+:root[data-theme="dark"] [class*="border-[#F0C9A8]"],
+:root[data-theme="dark"] [class*="border-[#f3e3c3]"],
+:root[data-theme="dark"] [class*="border-[#F3E3C3]"],
+:root[data-theme="dark"] [class*="border-[#f0c59a]"],
+:root[data-theme="dark"] [class*="border-[#F0C59A]"],
+:root[data-theme="dark"] [class*="border-[#f3d3a8]"],
+:root[data-theme="dark"] [class*="border-[#F3D3A8]"] {
+  border-color: var(--success-border);
+}
+:root[data-theme="dark"] [class*="text-[#2563eb]"],
+:root[data-theme="dark"] [class*="text-[#2563EB]"],
+:root[data-theme="dark"] [class*="text-[#3b6db5]"],
+:root[data-theme="dark"] [class*="text-[#3B6DB5]"],
+:root[data-theme="dark"] [class*="text-[#1d4ed8]"],
+:root[data-theme="dark"] [class*="text-[#1D4ED8]"],
+:root[data-theme="dark"] [class*="text-[#5b8def]"],
+:root[data-theme="dark"] [class*="text-[#5B8DEF]"],
+:root[data-theme="dark"] [class*="text-[#6d56c1]"],
+:root[data-theme="dark"] [class*="text-[#6D56C1]"] {
+  color: var(--accent);
+}
+:root[data-theme="dark"] [class*="text-[#c2554e]"],
+:root[data-theme="dark"] [class*="text-[#C2554E]"],
+:root[data-theme="dark"] [class*="text-[#dc2626]"],
+:root[data-theme="dark"] [class*="text-[#DC2626]"],
+:root[data-theme="dark"] [class*="text-[#a03a32]"],
+:root[data-theme="dark"] [class*="text-[#A03A32]"],
+:root[data-theme="dark"] [class*="text-[#b0443c]"],
+:root[data-theme="dark"] [class*="text-[#B0443C]"],
+:root[data-theme="dark"] [class*="text-[#b42318]"],
+:root[data-theme="dark"] [class*="text-[#B42318]"],
+:root[data-theme="dark"] [class*="text-[#8c3b36]"],
+:root[data-theme="dark"] [class*="text-[#8C3B36]"] {
+  color: var(--danger);
+}
+:root[data-theme="dark"] [class*="text-[#3e8a63]"],
+:root[data-theme="dark"] [class*="text-[#3E8A63]"],
+:root[data-theme="dark"] [class*="text-[#16a34a]"],
+:root[data-theme="dark"] [class*="text-[#16A34A]"],
+:root[data-theme="dark"] [class*="text-[#22603d]"],
+:root[data-theme="dark"] [class*="text-[#22603D]"],
+:root[data-theme="dark"] [class*="text-[#2f7a55]"],
+:root[data-theme="dark"] [class*="text-[#2F7A55]"],
+:root[data-theme="dark"] [class*="text-[#256b45]"],
+:root[data-theme="dark"] [class*="text-[#256B45]"],
+:root[data-theme="dark"] [class*="text-[#15803d]"],
+:root[data-theme="dark"] [class*="text-[#15803D]"] {
+  color: var(--success);
+}
+:root[data-theme="dark"] [class*="text-[#374151]"],
+:root[data-theme="dark"] [class*="text-[#374151]"],
+:root[data-theme="dark"] [class*="text-[#4b5563]"],
+:root[data-theme="dark"] [class*="text-[#4B5563]"],
+:root[data-theme="dark"] [class*="text-[#1f2937]"],
+:root[data-theme="dark"] [class*="text-[#1F2937]"],
+:root[data-theme="dark"] [class*="text-[#3e4a5b]"],
+:root[data-theme="dark"] [class*="text-[#3E4A5B]"] {
+  color: var(--text);
+}
+:root[data-theme="dark"] [class*="text-[#b4bac5]"],
+:root[data-theme="dark"] [class*="text-[#B4BAC5]"],
+:root[data-theme="dark"] [class*="text-[#9ca3af]"],
+:root[data-theme="dark"] [class*="text-[#9CA3AF]"],
+:root[data-theme="dark"] [class*="text-[#9aa1ac]"],
+:root[data-theme="dark"] [class*="text-[#9AA1AC]"] {
+  color: var(--text-dim);
+}
+:root[data-theme="dark"] [class*="text-[#6b7280]"],
+:root[data-theme="dark"] [class*="text-[#6B7280]"],
+:root[data-theme="dark"] [class*="text-[#8b93a1]"],
+:root[data-theme="dark"] [class*="text-[#8B93A1]"] {
+  color: var(--text-muted);
+}
+:root[data-theme="dark"] [class*="text-[#b45309]"],
+:root[data-theme="dark"] [class*="text-[#B45309]"],
+:root[data-theme="dark"] [class*="text-[#d97706]"],
+:root[data-theme="dark"] [class*="text-[#D97706]"],
+:root[data-theme="dark"] [class*="text-[#9a6b1f]"],
+:root[data-theme="dark"] [class*="text-[#9A6B1F]"],
+:root[data-theme="dark"] [class*="text-[#c2661a]"],
+:root[data-theme="dark"] [class*="text-[#C2661A]"],
+:root[data-theme="dark"] [class*="text-[#9a5b13]"],
+:root[data-theme="dark"] [class*="text-[#9A5B13]"],
+:root[data-theme="dark"] [class*="text-[#8a6a2f]"],
+:root[data-theme="dark"] [class*="text-[#8A6A2F]"],
+:root[data-theme="dark"] [class*="text-[#8a5a16]"],
+:root[data-theme="dark"] [class*="text-[#8A5A16]"],
+:root[data-theme="dark"] [class*="text-[#c2831f]"],
+:root[data-theme="dark"] [class*="text-[#C2831F]"] {
+  color: var(--warning);
+}
+
+/* 照片 / 视频 / 图片按钮不参与换色；滚动条与阴影按夜晚材质重描。 */
+:root[data-theme="dark"] {
+  scrollbar-color: rgb(120 132 148 / 0.5) transparent;
+}

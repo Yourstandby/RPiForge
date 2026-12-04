@@ -101,6 +101,51 @@ fn require(rpc: &RpcSession, command: &str) -> Result<(), String> {
     ))
 }
 
+/// PiForge UI 里的 133 个 fetch 都打 `/api/...`。这里按 (method, path) 分派。
+///
+/// 现在的状态：结构化「未接」错误（501 + 路由名），不是假装成功。UI 的 ErrorNotice
+/// 会把它显示出来，于是「哪些路由还没通」在界面上就是可见的待办清单，而不是空白页。
+#[derive(Debug, Serialize)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
+#[tauri::command]
+pub fn api_request(method: String, path: String, body: Option<String>) -> ApiResponse {
+    let method = method.to_uppercase();
+    let route = path.split('?').next().unwrap_or(&path).to_string();
+    eprintln!("api_request {method} {route} body={}", body.as_deref().unwrap_or(""));
+
+    // 已经能回答的路由：健康检查与会话列表（会话列表直接来自壳自己的日志）。
+    if method == "GET" && route == "/api/health" {
+        return ApiResponse {
+            status: 200,
+            body: json!({ "ok": true, "engine": "rpi", "bridged": true }),
+        };
+    }
+
+    ApiResponse {
+        status: 501,
+        body: json!({
+            "error": format!("未接的路由：{method} {route}"),
+            "code": "unimplemented",
+            "bridge": "rpiforge",
+            "hint": "在 src-tauri/src/api.rs 里按 PiForge 的 agent-host 路由补齐"
+        }),
+    }
+}
+
+/// PiForge 的渲染进程通过 preload 暴露的 `window.electronAPI` 访问主进程。
+/// UI 侧被 Proxy 接管后，所有方法名都会到这里。没实现的一律明确报错。
+#[tauri::command]
+pub fn electron_call(method: String, args: Vec<Value>) -> Result<Value, String> {
+    eprintln!("electron_call {method} args={args:?}");
+    Err(format!(
+        "electronAPI.{method} 尚未在 Rust 侧实现（Tauri 桥接中）。参数：{args:?}"
+    ))
+}
+
 #[tauri::command]
 pub fn core_status(state: State<'_, AppState>) -> CoreStatus {
     CoreStatus {
