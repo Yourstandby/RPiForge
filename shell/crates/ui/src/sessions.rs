@@ -205,6 +205,41 @@ pub fn history(file: &Path) -> Vec<Message> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn 标题覆盖能写入读回并撤销() {
+        let dir = temp_dir("titles");
+        assert!(load_titles(&dir).is_empty(), "一开始没有覆盖表");
+        save_title(&dir, "s1", "  我的会话  ").unwrap();
+        assert_eq!(load_titles(&dir).get("s1").map(String::as_str), Some("我的会话"), "首尾空白要去掉");
+        save_title(&dir, "s2", "另一个").unwrap();
+        assert_eq!(load_titles(&dir).len(), 2);
+        // 空标题 = 撤销覆盖
+        save_title(&dir, "s1", "   ").unwrap();
+        assert!(load_titles(&dir).get("s1").is_none());
+        assert!(titles_path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_会用覆盖标题替换内核推导标题() {
+        let dir = temp_dir("discover-rename");
+        let sub = dir.join("cwd-slug");
+        std::fs::create_dir_all(&sub).unwrap();
+        // 一条真实的 message_end，让 scan 推导出标题「原题」
+        let entry = serde_json::json!({
+            "type": "message_end",
+            "message": { "role": "assistant", "content": [{"type":"text","text":"原题"}] }
+        });
+        std::fs::write(sub.join("20260101_abc.jsonl"), format!("{entry}\n")).unwrap();
+        let rows = discover(&dir);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "原题");
+        save_title(&dir, &rows[0].id, "新名").unwrap();
+        let rows = discover(&dir);
+        assert_eq!(rows[0].title, "新名", "覆盖标题要优先");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rpiforge-sessions-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
