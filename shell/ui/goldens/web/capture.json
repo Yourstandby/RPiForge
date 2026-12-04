@@ -1,0 +1,27 @@
+{
+  "browser": {
+    "path": "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "version": "Edg/158.0.4370.45",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+  },
+  "viewport": {
+    "width": 1320,
+    "height": 880,
+    "dpr": 2
+  },
+  "captured": [
+    {
+      "name": "shell-light",
+      "file": "build\\golden\\actual\\shell-light.png.b64",
+      "ready": true,
+      "newProblems": 0
+    },
+    {
+      "name": "shell-dark",
+      "file": "build\\golden\\actual\\shell-dark.png.b64",
+      "ready": true,
+      "newProblems": 0
+    }
+  ],
+  "problems": []
+}

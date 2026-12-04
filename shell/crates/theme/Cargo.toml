@@ -1,0 +1,7 @@
+[package]
+name = "rpiforge-theme"
+version = "0.1.0"
+edition = "2021"
+description = "设计令牌：globals.css 机械导出的颜色/尺度/字体，原生 UI 的唯一真相源"
+
+[dependencies]

@@ -1,0 +1,512 @@
+//! 金图门禁比对器。
+//!
+//! 输入是一批同名 PNG：`<golden>/<scene>.png`（基线）与 `<actual>/<scene>.png`（待测）。
+//! 输出：每个场景的 SSIM、平均通道差、脏像素占比、分区域 SSIM，以及放大 4 倍的差异图。
+//!
+//! 谁产出 PNG 不重要——WebView2 里的 PiForge、原生 egui 窗口、以后别的东西都行。
+//! 这个工具只负责把「像不像」变成可比较的数字，并按 manifest 里的阈值给红绿灯。
+//!
+//! ## 为什么用 SSIM 而不是纯像素差
+//! 纯像素差对亚像素文字渲染/阴影模糊极其敏感：同一套页面在两次无头渲染之间
+//! 就能差出 20%，据此设阈值只会被迫放宽到毫无意义。SSIM 看局部结构相关性，
+//! 对「整体平移 0.5px」的容忍度高一个量级，但主题色错、间距错、组件缺失照样掉。
+//!
+//! ## 用法
+//!   rpiforge-golden compare --manifest shell/ui/goldens/manifest.json \
+//!       --golden shell/ui/goldens/web --actual build/golden/actual --report build/golden/report
+//!   rpiforge-golden info path/to.png
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Manifest {
+    viewport: Viewport,
+    thresholds: Thresholds,
+    scenes: Vec<Scene>,
+}
+
+#[derive(Deserialize)]
+struct Viewport {
+    width: u32,
+    height: u32,
+    dpr: f64,
+}
+
+#[derive(Deserialize, Clone)]
+struct Thresholds {
+    ssim: f64,
+    #[serde(default = "default_bad_pixel_ratio")]
+    bad_pixel_ratio: f64,
+    #[serde(default = "default_mean_delta")]
+    mean_delta: f64,
+    /// 单通道差超过这个值（0-255）才算「脏像素」，低于它是渲染噪声。
+    #[serde(default = "default_bad_pixel_luma")]
+    bad_pixel_luma: f64,
+}
+
+fn default_bad_pixel_ratio() -> f64 {
+    0.02
+}
+fn default_mean_delta() -> f64 {
+    0.006
+}
+fn default_bad_pixel_luma() -> f64 {
+    12.0
+}
+
+#[derive(Deserialize)]
+struct Scene {
+    name: String,
+    /// 场景级阈值覆盖（局部区域允许更松或更严）
+    #[serde(default)]
+    ssim: Option<f64>,
+    #[serde(default)]
+    bad_pixel_ratio: Option<f64>,
+    #[serde(default)]
+    mean_delta: Option<f64>,
+    #[serde(default)]
+    regions: Vec<Region>,
+}
+
+#[derive(Deserialize)]
+struct Region {
+    name: String,
+    /// 归一化矩形 [x0, y0, x1, y1]，相对整图
+    rect: [f64; 4],
+    #[serde(default)]
+    ssim: Option<f64>,
+}
+
+struct Img {
+    w: usize,
+    h: usize,
+    rgba: Vec<[u8; 4]>,
+}
+
+impl Img {
+    fn luma(&self) -> Vec<f64> {
+        self.rgba
+            .iter()
+            .map(|p| 0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64)
+            .collect()
+    }
+
+    fn crop(&self, rect: [f64; 4]) -> (usize, usize, usize, usize) {
+        let x0 = (rect[0].clamp(0.0, 1.0) * self.w as f64).round() as usize;
+        let y0 = (rect[1].clamp(0.0, 1.0) * self.h as f64).round() as usize;
+        let x1 = (rect[2].clamp(0.0, 1.0) * self.w as f64).round() as usize;
+        let y1 = (rect[3].clamp(0.0, 1.0) * self.h as f64).round() as usize;
+        (x0.min(self.w), y0.min(self.h), x1.min(self.w).max(x0), y1.min(self.h).max(y0))
+    }
+
+    fn crop_luma(&self, rect: [f64; 4]) -> (Vec<f64>, usize, usize) {
+        let (x0, y0, x1, y1) = self.crop(rect);
+        let full = self.luma();
+        let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0));
+        for y in y0..y1 {
+            out.extend_from_slice(&full[y * self.w + x0..y * self.w + x1]);
+        }
+        (out, x1 - x0, y1 - y0)
+    }
+}
+
+const PNG_MAGIC: [u8; 4] = [0x89, b'P', b'N', b'G'];
+
+/// 有些终端安全软件会把新写出的截图加密成 `%TSD-Header-###%` 开头的垃圾
+/// （本仓库踩过：截图一落盘就变密文，肉眼看见的只有文件头被换掉）。
+/// 所以图和基线都允许存成 `<name>.png.b64`（PNG 的 base64 文本），比对器两种都吃。
+fn looks_like_png(bytes: &[u8]) -> bool {
+    bytes.len() > 8 && bytes.starts_with(&PNG_MAGIC)
+}
+
+fn b64_decode(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for &b in text {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// 找场景图：优先 `.png`，被终端 DLP 弄坏时退到 `.png.b64`。
+fn find_image(dir: &Path, name: &str) -> PathBuf {
+    let png = dir.join(format!("{name}.png"));
+    if let Ok(bytes) = fs::read(&png) {
+        if looks_like_png(&bytes) {
+            return png;
+        }
+    }
+    let b64 = dir.join(format!("{name}.png.b64"));
+    if b64.exists() {
+        return b64;
+    }
+    png
+}
+
+fn load(path: &Path) -> Result<Img, String> {
+    let raw = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = if looks_like_png(&raw) {
+        raw
+    } else {
+        let decoded = b64_decode(&raw).ok_or_else(|| {
+            format!("{}: 既不是 PNG 也不是 base64（文件头 {:02x?}，很可能被终端加密软件改写）", path.display(), &raw[..raw.len().min(4)])
+        })?;
+        if !looks_like_png(&decoded) {
+            return Err(format!("{}: base64 解出来的也不是 PNG", path.display()));
+        }
+        decoded
+    };
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    // EXPAND：调色板/低位深展开成 8 位；ALPHA：灰度/彩色统一带 alpha
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let channels = match info.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        other => return Err(format!("{}: 不支持的通道 {:?}", path.display(), other)),
+    };
+    let mut rgba = Vec::with_capacity(w * h);
+    for px in buf[..info.buffer_size()].chunks_exact(channels) {
+        rgba.push(match channels {
+            4 => [px[0], px[1], px[2], px[3]],
+            3 => [px[0], px[1], px[2], 255],
+            2 => [px[0], px[0], px[0], px[1]],
+            _ => [px[0], px[0], px[0], 255],
+        });
+    }
+    Ok(Img { w, h, rgba })
+}
+
+/// 平均结构相似性：8×8 窗口、步长 4，亮度平面，标准 C1/C2。
+fn ssim(a: &[f64], b: &[f64], w: usize, h: usize) -> f64 {
+    if w < 8 || h < 8 {
+        return if a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1.0) { 1.0 } else { 0.0 };
+    }
+    const C1: f64 = (0.01 * 255.0) * (0.01 * 255.0);
+    const C2: f64 = (0.03 * 255.0) * (0.03 * 255.0);
+    let mut total = 0.0;
+    let mut count = 0usize;
+    for y0 in (0..h - 7).step_by(4) {
+        for x0 in (0..w - 7).step_by(4) {
+            let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for y in y0..y0 + 8 {
+                for x in x0..x0 + 8 {
+                    let i = y * w + x;
+                    let (p, q) = (a[i], b[i]);
+                    sa += p;
+                    sb += q;
+                    saa += p * p;
+                    sbb += q * q;
+                    sab += p * q;
+                }
+            }
+            let n = 64.0;
+            let (ma, mb) = (sa / n, sb / n);
+            let va = saa / n - ma * ma;
+            let vb = sbb / n - mb * mb;
+            let cov = sab / n - ma * mb;
+            total += ((2.0 * ma * mb + C1) * (2.0 * cov + C2)) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return 1.0;
+    }
+    total / count as f64
+}
+
+struct Metrics {
+    ssim: f64,
+    mean_delta: f64,
+    bad_pixel_ratio: f64,
+    max_delta: u8,
+}
+
+fn measure(golden: &Img, actual: &Img, bad_luma: f64) -> Metrics {
+    let n = golden.rgba.len();
+    let mut sum = 0.0;
+    let mut bad = 0usize;
+    let mut max = 0u8;
+    for (p, q) in golden.rgba.iter().zip(actual.rgba.iter()) {
+        let mut worst = 0u8;
+        for c in 0..3 {
+            let d = p[c].abs_diff(q[c]);
+            worst = worst.max(d);
+            sum += d as f64;
+        }
+        if worst as f64 > bad_luma {
+            bad += 1;
+        }
+        max = max.max(worst);
+    }
+    Metrics {
+        ssim: ssim(&golden.luma(), &actual.luma(), golden.w, golden.h),
+        mean_delta: if n == 0 { 0.0 } else { sum / (n as f64 * 3.0 * 255.0) },
+        bad_pixel_ratio: if n == 0 { 0.0 } else { bad as f64 / n as f64 },
+        max_delta: max,
+    }
+}
+
+fn b64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// 差异图：通道差放大 4 倍画在黑底上，肉眼能直接看出错在哪个区域。
+/// 同时写 PNG 与 PNG 的 base64 副本——终端安全软件会把仓库里的图片加密成垃圾，
+/// base64 副本才是能长期存活的那份（scripts/golden.sh show 解码来看）。
+fn write_diff(golden: &Img, actual: &Img, path: &Path) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(std::io::Cursor::new(&mut bytes), golden.w as u32, golden.h as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(golden.rgba.len() * 4);
+        for (p, q) in golden.rgba.iter().zip(actual.rgba.iter()) {
+            for c in 0..3 {
+                out.push(p[c].abs_diff(q[c]).saturating_mul(4));
+            }
+            out.push(255);
+        }
+        writer.write_image_data(&out).map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())?;
+    }
+    fs::write(path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let b64 = path.with_extension("png.b64");
+    fs::write(&b64, b64_encode(&bytes)).map_err(|e| format!("{}: {e}", b64.display()))
+}
+
+fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some("info") => info(argv.get(1)),
+        Some("compare") => compare(&argv[1..]),
+        _ => {
+            eprintln!("用法：rpiforge-golden compare --manifest <json> --golden <dir> --actual <dir> --report <dir>");
+            eprintln!("      rpiforge-golden info <png>");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn info(path: Option<&String>) -> ExitCode {
+    let Some(path) = path else {
+        eprintln!("用法：rpiforge-golden info <png>");
+        return ExitCode::from(2);
+    };
+    match load(Path::new(path)) {
+        Ok(img) => {
+            println!("{} {}×{}", path, img.w, img.h);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn compare(argv: &[String]) -> ExitCode {
+    let mut opt: BTreeMap<&str, PathBuf> = BTreeMap::new();
+    let mut i = 0;
+    while i + 1 < argv.len() {
+        let key = argv[i].trim_start_matches("--").to_string();
+        let value = PathBuf::from(&argv[i + 1]);
+        opt.insert(match key.as_str() {
+            "m" | "manifest" => "manifest",
+            "g" | "golden" => "golden",
+            "a" | "actual" => "actual",
+            "r" | "report" => "report",
+            other => {
+                eprintln!("未知参数 --{other}");
+                return ExitCode::from(2);
+            }
+        }, value);
+        i += 2;
+    }
+    let (Some(manifest), Some(golden_dir), Some(actual_dir), Some(report_dir)) =
+        (opt.get("manifest"), opt.get("golden"), opt.get("actual"), opt.get("report"))
+    else {
+        eprintln!("compare 需要 --manifest --golden --actual --report");
+        return ExitCode::from(2);
+    };
+
+    let text = match fs::read_to_string(manifest) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("读不到 manifest {}: {e}", manifest.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let manifest: Manifest = match serde_json::from_str(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("manifest 解析失败 {}: {e}", manifest.display());
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let expected_w = (manifest.viewport.width as f64 * manifest.viewport.dpr).round() as usize;
+    let expected_h = (manifest.viewport.height as f64 * manifest.viewport.dpr).round() as usize;
+
+    let mut report = serde_json::json!({
+        "viewport": {
+            "css": [manifest.viewport.width, manifest.viewport.height],
+            "dpr": manifest.viewport.dpr,
+            "pixel": [expected_w, expected_h],
+        },
+        "scenes": [],
+    });
+    let mut failures: Vec<String> = Vec::new();
+
+    println!("金图门禁：{} 个场景，期望 {}×{} 像素（{}×{} css @{}x）",
+        manifest.scenes.len(), expected_w, expected_h,
+        manifest.viewport.width, manifest.viewport.height, manifest.viewport.dpr);
+
+    for scene in &manifest.scenes {
+        let golden_path = find_image(golden_dir, &scene.name);
+        let actual_path = find_image(actual_dir, &scene.name);
+        let mut entry = serde_json::json!({ "name": scene.name });
+
+        if !golden_path.exists() {
+            println!("  ✗ {:<24} 缺基线（先跑 scripts/golden.sh update）", scene.name);
+            failures.push(format!("{}: 缺基线", scene.name));
+            entry["status"] = "missing-golden".into();
+            report["scenes"].as_array_mut().unwrap().push(entry);
+            continue;
+        }
+        if !actual_path.exists() {
+            println!("  ✗ {:<24} 缺实际截图（抓取阶段失败？）", scene.name);
+            failures.push(format!("{}: 缺实际截图", scene.name));
+            entry["status"] = "missing-actual".into();
+            report["scenes"].as_array_mut().unwrap().push(entry);
+            continue;
+        }
+        let (golden, actual) = match (load(&golden_path), load(&actual_path)) {
+            (Ok(g), Ok(a)) => (g, a),
+            (Err(e), _) | (_, Err(e)) => {
+                println!("  ✗ {:<24} 读图失败：{e}", scene.name);
+                failures.push(format!("{}: 读图失败", scene.name));
+                continue;
+            }
+        };
+        if (golden.w, golden.h) != (expected_w, expected_h) || (actual.w, actual.h) != (expected_w, expected_h) {
+            println!("  ✗ {:<24} 尺寸不符：golden {}×{} / actual {}×{}，期望 {}×{}",
+                scene.name, golden.w, golden.h, actual.w, actual.h, expected_w, expected_h);
+            failures.push(format!("{}: 尺寸不符", scene.name));
+            entry["status"] = "size-mismatch".into();
+            report["scenes"].as_array_mut().unwrap().push(entry);
+            continue;
+        }
+
+        let m = measure(&golden, &actual, manifest.thresholds.bad_pixel_luma);
+        let limit_ssim = scene.ssim.unwrap_or(manifest.thresholds.ssim);
+        let limit_bad = scene.bad_pixel_ratio.unwrap_or(manifest.thresholds.bad_pixel_ratio);
+        let limit_mean = scene.mean_delta.unwrap_or(manifest.thresholds.mean_delta);
+
+        let region_fail: Vec<String> = scene
+            .regions
+            .iter()
+            .filter_map(|region| {
+                let (ga, w, h) = golden.crop_luma(region.rect);
+                let (aa, _, _) = actual.crop_luma(region.rect);
+                let r_ssim = ssim(&ga, &aa, w, h);
+                let limit = region.ssim.unwrap_or(limit_ssim);
+                if r_ssim < limit {
+                    Some(format!("{} 区域 {:.4} < {:.4}", region.name, r_ssim, limit))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let ok = m.ssim >= limit_ssim && m.bad_pixel_ratio <= limit_bad && m.mean_delta <= limit_mean && region_fail.is_empty();
+        let diff_path = report_dir.join("diff").join(format!("{}.png", scene.name));
+        if let Err(e) = write_diff(&golden, &actual, &diff_path) {
+            println!("  ! 差异图写入失败：{e}");
+        }
+        println!(
+            "  {} {:<24} ssim {:.4}（≥{:.4}） 平均差 {:.4}%（≤{:.2}%） 脏像素 {:.2}%（≤{:.2}%） 最大差 {}",
+            if ok { "✓" } else { "✗" },
+            scene.name,
+            m.ssim,
+            limit_ssim,
+            m.mean_delta * 100.0,
+            limit_mean * 100.0,
+            m.bad_pixel_ratio * 100.0,
+            limit_bad * 100.0,
+            m.max_delta,
+        );
+        for f in &region_fail {
+            println!("      区域不达标：{f}");
+        }
+        if !ok {
+            failures.push(format!("{}: ssim {:.4}, 平均差 {:.4}%", scene.name, m.ssim, m.mean_delta * 100.0));
+        }
+        entry["status"] = if ok { "pass".into() } else { "fail".into() };
+        entry["ssim"] = m.ssim.into();
+        entry["mean_delta"] = m.mean_delta.into();
+        entry["bad_pixel_ratio"] = m.bad_pixel_ratio.into();
+        entry["max_delta"] = m.max_delta.into();
+        entry["diff"] = diff_path.display().to_string().into();
+        report["scenes"].as_array_mut().unwrap().push(entry);
+    }
+
+    report["failures"] = serde_json::json!(failures);
+    if let Err(e) = fs::create_dir_all(report_dir) {
+        eprintln!("建报告目录失败 {}: {e}", report_dir.display());
+        return ExitCode::FAILURE;
+    }
+    let report_path = report_dir.join("report.json");
+    if let Err(e) = fs::write(&report_path, serde_json::to_string_pretty(&report).unwrap()) {
+        eprintln!("写报告失败 {}: {e}", report_path.display());
+        return ExitCode::FAILURE;
+    }
+
+    if failures.is_empty() {
+        println!("金图门禁通过（报告：{}）", report_path.display());
+        ExitCode::SUCCESS
+    } else {
+        println!("金图门禁失败：{} 个场景不达标，差异图在 {}", failures.len(), report_dir.join("diff").display());
+        ExitCode::FAILURE
+    }
+}

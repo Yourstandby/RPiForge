@@ -1,0 +1,4 @@
+{
+  "$comment": "金图抓取时 /api/* 的固定返回值。只补「不补就渲染不对」的接口，别把整个后端搬进来。",
+  "/api/health": { "ok": true, "kernel": "golden", "version": "0.1.0" }
+}

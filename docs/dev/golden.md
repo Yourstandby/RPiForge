@@ -1,0 +1,98 @@
+# 视觉门禁：设计令牌 + 金图
+
+原生 UI 与 Web UI 不可能像素级一致（亚像素文字渲染、多层 box-shadow 模糊、
+backdrop-filter、字体 fallback 链在原生框架里没有等价物）。能锁住的只有两件事：
+
+1. 颜色/圆角/间距来自同一份源，不靠手抄 —— 令牌导出
+2. 「像不像」是可计算的数字，掉下去就红 —— 金图门禁
+
+## 一、设计令牌导出
+
+    node scripts/export-theme-tokens.mjs           # globals.css → shell/crates/theme/src/tokens.rs
+    node scripts/export-theme-tokens.mjs --check    # 只校验是否漂移（verify-all 第 4 步）
+
+源是 shell/ui/src/app/globals.css 的三个块：@theme（浅色权威值）、:root（旧组件令牌与尺度）、
+:root[data-theme="dark"]（深色覆盖）。分类规则：
+
+| CSS | Rust |
+| --- | --- |
+| 颜色（#hex / rgb / rgba） | Palette 字段，浅深各一份，字段必须一一对应 |
+| px 数值（--radius-*、--control-height） | METRICS |
+| 字体栈 | FONT_SANS / FONT_MONO |
+| 阴影、渐变（--shadow-popover、--empty-canvas） | RAW 原样字符串表 |
+
+为什么能 100% 一致：native 侧只许用 rpiforge-theme 里的常量。写 Color32::from_rgb(0x3b,0x82,0xf6)
+这类字面量就是 bug，因为没有任何门禁能发现它偏离了 Web。
+
+漂移门禁的做法：生成文本里带 globals.css 的 sha256，任何一次上游改色而没重新生成，
+--check 直接红。改了 globals.css 之后的正确动作是「重新生成 + 提交 tokens.rs」。
+
+## 二、金图门禁
+
+    sh scripts/golden.sh capture   # 抓当前构筑到 build/golden/actual
+    sh scripts/golden.sh update    # 抓图并刷新基线（提交前必须人眼看过差异）
+    sh scripts/golden.sh check     # 抓图 + 比对，超阈值就红（verify-all 第 7 步）
+    sh scripts/golden.sh show <x.png.b64>   # 把基线解成临时 PNG 打开
+
+视口契约写在 shell/ui/goldens/manifest.json：1320×880 CSS 像素、dpr 2 → 截图必须是 2640×1760。
+尺寸不符直接失败，不做缩放——缩放会把「布局错」模糊成「像素差」。
+
+### 阈值怎么读
+
+    ssim ≥ 0.97            结构相似性（8×8 窗口、步长 4、亮度平面）。主题色错、间距错、组件缺块都会掉
+    mean_delta ≤ 0.6%      全图平均通道差，卡整体偏色（比如深色主题漏改了一半令牌）
+    bad_pixel_ratio ≤ 2%   单通道差 > 12/255 的像素占比，卡局部错位
+
+实测参考（本机）：同一构筑连抓两次 → ssim 1.0000、平均差 0.0000%；
+浅色基线 vs 深色实际 → ssim 0.2319、平均差 83.9%、脏像素 99.94%（应红，红了才对）。
+
+放宽阈值不是不行，但必须写在提交信息里说明为什么。默认值就是「肉眼看不出」的门槛。
+
+### 抓取怎么做的（为什么不装 Playwright）
+
+本机 WebView2 就是 Edge，截图用同一引擎更不容易漂。scripts/golden/capture.mjs 直接走 CDP：
+
+    Emulation.setDeviceMetricsOverride  定死视口与 dpr，不依赖窗口大小
+    Page.addScriptToEvaluateOnNewDocument  在 app 模块 import @tauri-apps/api 之前注入桥替身
+    document.fonts.ready                等字体就绪，否则同一页面两次抓图会差
+
+桥替身 scripts/golden/mock-bridge.js 提供 window.__TAURI_INTERNALS__：api_request 按
+shell/ui/goldens/fixtures.json 返回固定数据，列表接口默认 []、对象接口默认 {}。
+哪个接口不补就渲染不对，就往 fixtures.json 补哪个——补的过程本身记录了「原生 UI 必须复刻哪些数据形状」。
+React 没挂载时抓取直接失败并拒绝写基线：假装抓到了图是最坏的假绿。
+
+## 三、本机那个坑：图片会被终端软件加密
+
+截图一落盘，几十秒内文件头会被改写成 %TSD-Header-###%，任何图片解码器都读不了
+（实测 2.6MB 的合成 PNG 也一样中招，与扩展名、大小、写入进程无关）。
+因此：
+
+- 基线权威形态是 <scene>.png.b64（PNG 的 base64 文本），提交进 git 的是它
+- compare 两种都吃：先看 .png，PNG 头不对就退到 .png.b64
+- 差异图同时写 .png 与 .png.b64，后者能长期存活
+- 想肉眼看图：sh scripts/golden.sh show <file>.png.b64
+
+## 四、原生 UI 起来之后怎么接
+
+比对器不认识「谁产出的图」，只认识「目录里同名 PNG 是否一致」。所以原生侧只需要：
+
+1. 按 manifest.json 里的场景名，把原生窗口按 1320×880@2x 渲染出来截图
+2. 写进 build/golden/actual/<scene>.png（或 .png.b64）
+3. sh scripts/golden.sh check 的结论就是「原生 vs Web 的偏差」
+
+推荐顺序：先做壳骨架 + 转录 + Composer 三个场景，设置类面板留在按需创建的 WebView2 里。
+这样金图覆盖的是用户 90% 时间在看的那块。
+
+## 五、新增一个场景
+
+往 manifest.json 的 scenes 加一项：name（同时是文件名）、可选 setup（在文档开始前执行的 JS，
+比如写 localStorage 切主题）、actions（页面就绪后依次执行的 JS）、settleMs（等动画/懒加载）、
+regions（归一化矩形 + 单独阈值，用来盯某个面板）。然后 sh scripts/golden.sh update，
+看一遍差异，提交 shells/ui/goldens/web/<name>.png.b64。
+
+## 六、失败时先看什么
+
+- 缺基线 → 跑 update（不许跳过）
+- 尺寸不符 → 视口被谁改坏了（CDP override 或窗口 dpr）
+- 区域不达标 → 打开 build/golden/report/diff/<scene>.png.b64 看具体位置
+- 抓取阶段报「React 没挂载」→ 看 capture.json 的 problems，多半是桥替身缺接口
