@@ -23,6 +23,7 @@ pub async fn handle(
         Some((route, query)) => (route, query),
         None => (path, ""),
     };
+    #[cfg(debug_assertions)]
     eprintln!("api {method} {route}");
     let payload: Value = body
         .as_deref()
@@ -119,6 +120,9 @@ pub async fn handle(
     if route == "/api/settings" {
         return settings_route(app, method, &payload);
     }
+    if route == "/api/git/status" {
+        return git_status_route(state);
+    }
     if let Some(response) = empty_route(route) {
         return response;
     }
@@ -178,8 +182,7 @@ fn sessions_page(state: &AppState, query: &str) -> Value {
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
 
-    let store = state.store();
-    let metas = store.list().unwrap_or_default();
+    let metas = state.list_meta_cached();
     let total = metas.len();
     let mut sessions = Vec::new();
     for meta in metas.into_iter().skip(offset).take(limit) {
@@ -208,13 +211,13 @@ fn sessions_page(state: &AppState, query: &str) -> Value {
 }
 
 fn transcript_response(state: &AppState, session_id: &str) -> ApiResponse {
-    match state.store().transcript(session_id) {
-        Ok(transcript) => ok(json!({
+    match state.transcript_cached(session_id) {
+        Some(transcript) => ok(json!({
             "sessionId": session_id,
             "turns": transcript.turns,
             "lastSeq": transcript.last_seq,
         })),
-        Err(error) => fail(404, format!("{error}")),
+        None => fail(404, format!("没有这条会话的转录：{session_id}")),
     }
 }
 
@@ -664,7 +667,7 @@ mod tests {
 fn empty_route(route: &str) -> Option<ApiResponse> {
     let body = match route {
         "/api/watchdog" => json!({ "enabled": false, "sessions": [], "alerts": [] }),
-        "/api/git/status" => json!({ "isRepo": false, "branch": null, "changes": [] }),
+        // git status 走真实实现，见 git_status_route。
         "/api/model-pricing" => json!({ "pricing": {} }),
         "/api/fx" => json!({ "rates": {} }),
         "/api/usage/upstream" => json!({ "usage": {}, "available": false }),
@@ -695,4 +698,43 @@ fn settings_route(app: &AppHandle, method: &str, payload: &Value) -> ApiResponse
         }
     }
     ok(current)
+}
+
+
+/// GET /api/git/status：Diff 面板的数据源。
+///
+/// 直接问 git（`status --porcelain=v1 -z` + `diff --numstat`），不自己实现仓库扫描：
+/// git 已经在做增量索引了，绕过它只会更慢更错。
+fn git_status_route(state: &AppState) -> ApiResponse {
+    let cwd = state.default_cwd().unwrap_or_else(|| ".".to_string());
+    let run = |args: &[&str]| -> Option<String> {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&cwd)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&output.stdout).to_string())
+    };
+
+    let Some(status) = run(&["status", "--porcelain=v1", "-z"]) else {
+        return ok(json!({ "isRepo": false, "branch": null, "changes": [], "cwd": cwd }));
+    };
+    let branch = run(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+
+    let mut changes = Vec::new();
+    for entry in status.split('\0').filter(|entry| entry.len() > 3) {
+        let code = &entry[..2];
+        let path = entry[3..].to_string();
+        changes.push(json!({
+            "path": path,
+            "status": code.trim(),
+            "staged": code.starts_with(['A', 'M', 'R', 'D']),
+        }));
+    }
+    ok(json!({ "isRepo": true, "branch": branch, "changes": changes, "cwd": cwd }))
 }

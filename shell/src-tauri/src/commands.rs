@@ -204,6 +204,7 @@ pub(crate) async fn create_session(
         },
     );
 
+    state.invalidate_meta();
     // 一条会话一个转发任务：先落盘（拿到 seq）再推前端。
     let mut events = rpc.subscribe();
     let app_handle = app.clone();
@@ -213,12 +214,24 @@ pub(crate) async fn create_session(
         loop {
             match events.recv().await {
                 Ok(event) => {
+                    let durable = event
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map(is_durable)
+                        .unwrap_or(false);
                     let seq = append_to(
                         &Some(Arc::clone(&forward_journal)),
                         Source::Kernel,
                         event.clone(),
                     )
                     .unwrap_or(0);
+                    if durable {
+                        // 列表里的「轮数 / 最后序号」变了：立刻失效，别让界面等 TTL。
+                        use tauri::Manager;
+                        if let Some(state) = app_handle.try_state::<crate::state::AppState>() {
+                            state.invalidate_meta();
+                        }
+                    }
                     // 只发一条通道：早期同时发 agent:event 与 rpi:event，等于把每条帧
                     // 序列化两遍；旧的自研界面已删除，legacy 通道没有消费者。
                     let _ = app_handle.emit(
@@ -373,6 +386,7 @@ pub fn close_session(state: State<'_, AppState>, session_id: String) -> bool {
             Some(guard.first_message()),
         );
     }
+    state.forget_session(&session_id);
     state.remove(&session_id)
 }
 
