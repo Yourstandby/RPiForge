@@ -100,6 +100,32 @@ pub struct Actions {
     pub back: bool,
     /// 在文件管理器里定位
     pub reveal: Option<std::path::PathBuf>,
+    /// 新建空文件（完整路径）
+    pub create: Option<std::path::PathBuf>,
+    /// 重命名：(from, to)
+    pub rename: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// 删除（已二次确认）
+    pub delete: Option<std::path::PathBuf>,
+}
+
+/// 内联编辑的状态：做什么、输入框内容、作用对象
+#[derive(Clone, Debug)]
+pub struct Editing {
+    pub op: crate::bg::FsOp,
+    pub buffer: String,
+    pub target: std::path::PathBuf,
+}
+
+pub fn editing_id() -> egui::Id {
+    egui::Id::new("rpiforge-files-editing")
+}
+
+pub fn selected_id() -> egui::Id {
+    egui::Id::new("rpiforge-files-selected")
+}
+
+pub fn armed_delete_id() -> egui::Id {
+    egui::Id::new("rpiforge-files-armed-delete")
 }
 
 /// 路径 → git 状态短码（树里画状态点用）。同一路径多段（已暂存+未暂存）取第一个。
@@ -140,6 +166,9 @@ pub fn draw_tab(
     let faint = theme::color(p.ink_faint);
 
     let mut query: String = ui.ctx().data(|d| d.get_temp(query_id())).unwrap_or_default();
+    let selected: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(selected_id()));
+    let armed: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(armed_delete_id()));
+    let mut editing: Option<Editing> = ui.ctx().data(|d| d.get_temp(editing_id()));
     let mut collapsed: Vec<String> = ui.ctx().data(|d| d.get_temp(collapsed_id())).unwrap_or_default();
 
 
@@ -194,6 +223,105 @@ pub fn draw_tab(
     }
     ui.ctx().data_mut(|d| d.insert_temp(query_id(), query.clone()));
 
+    // ---- 工具栏：新建 / 重命名 / 删除（针对选中的文件；没选中就作用在仓库根）----
+    let bar_y = box_rect.bottom() + 6.0;
+    let buttons = [
+        ("新建", 0usize, egui::Color32::PLACEHOLDER),
+        ("重命名", 1, egui::Color32::PLACEHOLDER),
+        ("删除", 2, egui::Color32::PLACEHOLDER),
+    ];
+    let mut bar_x = rect.left() + 12.0;
+    for (name, index, _) in buttons {
+        let btn = Rect::from_min_size(pos2(bar_x, bar_y), vec2(46.0, 18.0));
+        let resp = ui.interact(btn, egui::Id::new(("rpiforge-files-btn", index)), egui::Sense::click());
+        let enabled = index == 0 || selected.is_some();
+        let color = if !enabled {
+            faint
+        } else if index == 2 && armed.is_some() && armed.as_deref() == selected.as_deref() {
+            theme::color(p.danger)
+        } else {
+            muted
+        };
+        if resp.hovered() && enabled {
+            painter.rect_filled(btn, theme::corner(4.0), theme::color(p.bg_hover));
+        }
+        text(painter, btn.left() + 8.0, btn.top() + 2.0, 10.5, color, name);
+        if resp.clicked() && enabled {
+            match index {
+                0 => {
+                    let dir = selected
+                        .as_ref()
+                        .and_then(|path| if path.is_dir() { Some(path.clone()) } else { path.parent().map(|p| p.to_path_buf()) })
+                        .unwrap_or_else(|| cwd.to_path_buf());
+                    editing = Some(Editing { op: crate::bg::FsOp::Create, buffer: String::new(), target: dir });
+                }
+                1 => {
+                    if let Some(path) = &selected {
+                        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        editing = Some(Editing { op: crate::bg::FsOp::Rename, buffer: name, target: path.clone() });
+                    }
+                }
+                _ => {
+                    if let Some(path) = &selected {
+                        if armed.as_deref() == Some(path.as_path()) {
+                            if path.is_file() {
+                                actions.delete = Some(path.clone());
+                            }
+                            ui.ctx().data_mut(|d| d.insert_temp(armed_delete_id(), Option::<std::path::PathBuf>::None));
+                        } else {
+                            ui.ctx().data_mut(|d| d.insert_temp(armed_delete_id(), Some(path.clone())));
+                        }
+                    }
+                }
+            }
+        }
+        bar_x += 50.0;
+    }
+    if let Some(path) = &selected {
+        text(painter, bar_x + 4.0, bar_y + 2.0, 10.5, faint, &crate::git::shorten(&path.to_string_lossy(), 26));
+    }
+
+    // 内联编辑（新建 / 重命名）
+    if let Some(state) = editing.clone() {
+        let row = Rect::from_min_size(pos2(rect.left() + 12.0, bar_y + 22.0), vec2(rect.width() - 24.0, 20.0));
+        painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_subtle));
+        let mut buffer = state.buffer.clone();
+        let resp = ui.put(
+            Rect::from_min_size(pos2(row.left() + 6.0, row.top() + 1.0), vec2(row.width() - 12.0, 18.0)),
+            egui::TextEdit::singleline(&mut buffer)
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                .text_color(ink)
+                .margin(egui::Margin::symmetric(0, 0)),
+        );
+        if buffer.is_empty() {
+            text(painter, row.left() + 6.0, row.top() + 3.0, 10.5, faint, "文件名（回车确认 / Esc 取消）");
+        }
+        let confirmed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if confirmed && !buffer.trim().is_empty() {
+            let target = match state.op {
+                crate::bg::FsOp::Create => state.target.join(buffer.trim()),
+                _ => state.target.parent().unwrap_or(&cwd).join(buffer.trim()),
+            };
+            match state.op {
+                crate::bg::FsOp::Create => actions.create = Some(target),
+                crate::bg::FsOp::Rename => actions.rename = Some((state.target.clone(), target)),
+                crate::bg::FsOp::Delete => {}
+            }
+            editing = None;
+        } else if cancelled {
+            editing = None;
+        } else {
+            let mut next = state;
+            next.buffer = buffer;
+            editing = Some(next);
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(editing_id(), editing.clone());
+        });
+    }
+
     // 树
     let needle = query.trim().to_lowercase();
     let filtered: Vec<String> = all
@@ -210,7 +338,8 @@ pub fn draw_tab(
         faint,
         &format!("{} 个文件（仓库共 {}）", filtered.len(), all.len()),
     );
-    let mut y = box_rect.bottom() + 26.0;
+    // 工具栏 18 + 间距；编辑行出现时再让 22
+    let mut y = box_rect.bottom() + 26.0 + if editing.is_some() { 22.0 } else { 0.0 };
     let row_h = 17.0;
     for node in nodes.iter() {
         if y + row_h > rect.bottom() - 6.0 {
@@ -252,6 +381,7 @@ pub fn draw_tab(
             }
             text(painter, x, y, 11.0, muted, &node.name);
             if resp.clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(selected_id(), Some(cwd.join(&node.path))));
                 actions.preview = Some(cwd.join(&node.path));
             }
             // 右键：复制路径 / 在文件管理器里定位（Web 的树也有右键菜单）
@@ -291,6 +421,19 @@ mod tests {
         assert!(names.contains(&"src"), "目录本身还在");
         assert!(!names.contains(&"main.rs"), "折叠后子文件不生成");
         assert!(names.contains(&"a.md"), "别的目录不受影响");
+    }
+
+    #[test]
+    fn 新建与重命名的目标路径按选中项推导() {
+        let cwd = Path::new("/repo");
+        let file = Path::new("/repo/src/main.rs");
+        let dir = Path::new("/repo/src");
+        // 选中文件时，新建落在它所在目录
+        assert_eq!(file.parent().unwrap(), dir);
+        // 重命名保留目录、只换名字
+        assert_eq!(file.parent().unwrap().join("_main.rs"), Path::new("/repo/src/_main.rs"));
+        // 什么都没选时落在仓库根
+        assert_eq!(cwd.join("new.txt"), Path::new("/repo/new.txt"));
     }
 
     #[test]

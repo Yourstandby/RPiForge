@@ -37,6 +37,25 @@ pub enum Job {
     GitAction { cwd: PathBuf, args: Vec<String> },
     /// 在系统文件管理器里定位一个文件
     Reveal(PathBuf),
+    /// 文件的增删改（新建 / 重命名 / 删除）
+    FsAction { op: FsOp, path: PathBuf, to: Option<PathBuf> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FsOp {
+    Create,
+    Rename,
+    Delete,
+}
+
+impl FsOp {
+    pub fn label(self) -> &'static str {
+        match self {
+            FsOp::Create => "新建",
+            FsOp::Rename => "重命名",
+            FsOp::Delete => "删除",
+        }
+    }
 }
 
 /// 绘制线程只读的一份视图（Arc 共享，不搬数据）
@@ -47,6 +66,8 @@ pub struct BgView {
     pub files: Arc<Vec<String>>,
     pub preview: Option<Arc<String>>,
     pub journal: String,
+    /// 最近一次写操作的结果（4 秒内有效）
+    pub last_action: Option<String>,
     pub jobs: u64,
 }
 
@@ -58,6 +79,11 @@ impl Data {
             files: self.files.clone(),
             preview: self.preview.as_ref().map(|(_, text)| text.clone()),
             journal: self.journal.clone(),
+            last_action: self
+                .last_action
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(4))
+                .map(|(text, _)| text.clone()),
             jobs: self.jobs,
         }
     }
@@ -85,6 +111,8 @@ pub struct Data {
     pub preview_at: Option<Instant>,
     pub journal: String,
     pub journal_at: Option<Instant>,
+    /// 最近一次写操作的结果（toast 用）
+    pub last_action: Option<(String, Instant)>,
     /// 后台做过多少次活（排障/性能看板用）
     pub jobs: u64,
 }
@@ -142,6 +170,7 @@ impl Background {
                 journal: guard.journal.clone(),
                 journal_at: guard.journal_at,
                 jobs: guard.jobs,
+                last_action: guard.last_action.clone(),
             },
             Err(_) => Data::default(),
         }
@@ -163,6 +192,7 @@ impl Background {
                 // 写操作每次都派，不去重
                 Job::GitAction { .. } => true,
                 Job::Reveal(_) => true,
+                Job::FsAction { .. } => true,
             }
         };
         if !stale {
@@ -189,6 +219,7 @@ fn kind(job: &Job) -> u8 {
         Job::Journal(_) => 4,
         Job::GitAction { .. } => 5,
         Job::Reveal(_) => 6,
+        Job::FsAction { .. } => 7,
     }
 }
 
@@ -243,6 +274,32 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                 if !ok {
                     guard.git = guard.git.clone();
                 }
+            }
+        }
+        Job::FsAction { op, path, to } => {
+            let result = match op {
+                FsOp::Create => std::fs::write(&path, "").map_err(|error| error.to_string()),
+                FsOp::Rename => match &to {
+                    Some(to) => std::fs::rename(&path, to).map_err(|error| error.to_string()),
+                    None => Err("缺少目标路径".to_string()),
+                },
+                FsOp::Delete => std::fs::remove_file(&path).map_err(|error| error.to_string()),
+            };
+            if let Ok(mut guard) = shared.lock() {
+                guard.files_at = None;
+                guard.git_at = None;
+                guard.jobs += 1;
+                guard.last_action = Some(match &result {
+                    Ok(()) => (
+                        format!(
+                            "{} {}",
+                            op.label(),
+                            path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                        ),
+                        Instant::now(),
+                    ),
+                    Err(error) => (format!("{}失败：{error}", op.label()), Instant::now()),
+                });
             }
         }
         Job::Reveal(path) => {

@@ -684,6 +684,27 @@ pub fn draw(
                     if let Some(path) = actions.reveal {
                         requests.push(crate::bg::Job::Reveal(path));
                     }
+                    if let Some(path) = actions.create {
+                        requests.push(crate::bg::Job::FsAction {
+                            op: crate::bg::FsOp::Create,
+                            path,
+                            to: None,
+                        });
+                    }
+                    if let Some((from, to)) = actions.rename {
+                        requests.push(crate::bg::Job::FsAction {
+                            op: crate::bg::FsOp::Rename,
+                            path: from,
+                            to: Some(to),
+                        });
+                    }
+                    if let Some(path) = actions.delete {
+                        requests.push(crate::bg::Job::FsAction {
+                            op: crate::bg::FsOp::Delete,
+                            path,
+                            to: None,
+                        });
+                    }
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(crate::bg::request_id(), requests));
                 }
@@ -702,7 +723,11 @@ pub fn draw(
                         summary,
                     );
                     // 暂存 / 取消暂存 / 提交都派给后台线程（UI 线程不跑 git）
-                    if actions.stage.is_some() || actions.unstage.is_some() || actions.commit.is_some() {
+                    if actions.stage.is_some()
+                        || actions.unstage.is_some()
+                        || actions.commit.is_some()
+                        || actions.discard.is_some()
+                    {
                         let mut requests: Vec<crate::bg::Job> = ui
                             .ctx()
                             .data(|d| d.get_temp(crate::bg::request_id()))
@@ -718,6 +743,12 @@ pub fn draw(
                             requests.push(crate::bg::Job::GitAction {
                                 cwd: cwd.clone(),
                                 args: vec!["restore".into(), "--staged".into(), "--".into(), path],
+                            });
+                        }
+                        if let Some(path) = actions.discard {
+                            requests.push(crate::bg::Job::GitAction {
+                                cwd: cwd.clone(),
+                                args: vec!["restore".into(), "--".into(), path],
                             });
                         }
                         if let Some(message) = actions.commit {
@@ -782,6 +813,21 @@ pub fn draw(
                     theme::corner(1.0),
                     theme::color(p.accent_strong),
                 );
+            }
+
+            // 后台写操作的回执（新建/重命名/删除/暂存/提交都走这条：静悄悄成功也是没反馈）
+            if let Some(text_value) = &bg_view.last_action {
+                let toast = Rect::from_min_size(pos2(VIEWPORT[0] - RIGHT_W - 268.0, 72.0), vec2(256.0, 30.0));
+                soft_shadow(&painter, toast, 10.0, 4.0, 10.0, 2);
+                painter.rect_filled(toast, theme::corner(10.0), theme::color(p.bg_elevated));
+                painter.rect_stroke(
+                    toast,
+                    theme::corner(10.0),
+                    egui::Stroke::new(1.0, theme::color(p.border)),
+                    egui::StrokeKind::Inside,
+                );
+                let label: String = text_value.chars().take(32).collect();
+                text(&painter, toast.left() + 12.0, toast.top() + 8.0, 12.0, theme::color(p.ink), &label);
             }
 
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）。

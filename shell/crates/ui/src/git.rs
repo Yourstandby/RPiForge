@@ -176,6 +176,8 @@ pub struct Actions {
     pub stage: Option<String>,
     pub unstage: Option<String>,
     pub commit: Option<String>,
+    /// 丢弃工作区改动（git restore -- <path>）
+    pub discard: Option<String>,
 }
 
 pub fn draw_panel(
@@ -279,6 +281,20 @@ pub fn draw_panel(
         );
         let label = if file.staged { "取消" } else { "暂存" };
         text(painter, action_rect.left() + 6.0, action_rect.top() + 1.0, 10.0, if file.staged { faint } else { accent }, label);
+        // 丢弃：只对未暂存的改动有意义（已暂存的要先取消暂存）
+        let discard_rect = egui::Rect::from_min_size(
+            egui::pos2(row.right() - 82.0, row.top() + 1.0),
+            egui::vec2(34.0, 16.0),
+        );
+        if !file.staged {
+            text(painter, discard_rect.left() + 2.0, discard_rect.top() + 1.0, 10.0, faint, "丢弃");
+            if ui
+                .interact(discard_rect, egui::Id::new(("rpiforge-git-discard", index)), egui::Sense::click())
+                .clicked()
+            {
+                actions.discard = Some(file.path.clone());
+            }
+        }
         if ui
             .interact(action_rect, egui::Id::new(("rpiforge-git-stage", index)), egui::Sense::click())
             .clicked()
