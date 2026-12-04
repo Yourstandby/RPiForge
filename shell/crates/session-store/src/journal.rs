@@ -254,3 +254,60 @@ fn is_prompt(entry: &Entry) -> bool {
     entry.source == Source::Shell
         && entry.payload.get("type").and_then(Value::as_str) == Some("prompt")
 }
+
+
+/// 一次追加附带的元信息：写入侧已经从事件里看出来了，不必让日志层再解析一遍。
+pub struct AppendMeta<'a> {
+    pub durable: bool,
+    /// 这条事件算不算「一轮」（用户 prompt / 助手消息 / 工具结果）。
+    pub is_turn: bool,
+    /// 用户 prompt 的正文（只有 prompt 事件才给）。
+    pub prompt_text: Option<&'a str>,
+}
+
+impl SessionJournal {
+    /// 直接写入**已经序列化好**的 payload。
+    ///
+    /// 为什么需要它：转发路径上每条内核帧本来就要序列化一次发给前端。如果日志层
+    /// 再 `serde_json::to_string(&Value)` 一遍，同一份帧就被序列化了两次；
+    /// 大消息（`message_end` 带整段内容）时这笔开销很实在。
+    /// 这里按 "\{"seq":…,"ts":…,"source":…,"payload":<raw>}" 拼一行，只解析一次、写一次。
+    pub fn append_raw(
+        &mut self,
+        source: Source,
+        payload_json: &str,
+        meta: AppendMeta<'_>,
+    ) -> Result<u64, StoreError> {
+        let seq = self.seq + 1;
+        let ts = now_ms();
+        let source_tag = match source {
+            Source::Kernel => "kernel",
+            Source::Shell => "shell",
+        };
+        let mut line = String::with_capacity(payload_json.len() + 64);
+        line.push_str("{\"seq\":");
+        line.push_str(&seq.to_string());
+        line.push_str(",\"ts\":");
+        line.push_str(&ts.to_string());
+        line.push_str(",\"source\":\"");
+        line.push_str(source_tag);
+        line.push_str("\",\"payload\":");
+        line.push_str(payload_json);
+        line.push_str("}\n");
+
+        self.file.write_all(line.as_bytes())?;
+        if meta.is_turn {
+            self.message_count += 1;
+        }
+        if self.first_message.is_empty() {
+            if let Some(text) = meta.prompt_text {
+                self.first_message = text.chars().take(160).collect();
+            }
+        }
+        if meta.durable {
+            self.file.flush()?;
+        }
+        self.seq = seq;
+        Ok(seq)
+    }
+}

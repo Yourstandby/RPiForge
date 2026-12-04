@@ -4,6 +4,7 @@ import "./app/globals.css";
 import "katex/dist/katex.min.css";
 import { invoke } from "@tauri-apps/api/core";
 import { installBridges } from "./rpiforge/bridge";
+import { sseStats } from "./rpiforge/event-source";
 import { Workbench } from "./components/Workbench";
 import { I18nProvider } from "./components/I18nProvider";
 import { ThemeBoot } from "./components/ThemeBoot";
@@ -83,7 +84,7 @@ setInterval(() => {
     })
     .join(",");
   const label = active ? `${active.tagName.toLowerCase()}${active.className && typeof active.className === "string" ? "." + active.className.split(/\s+/)[0] : ""}` : "none";
-  void invoke("debug_log", { line: `tick active=${label} inputs=${areas || "-"} textLen=${document.body.innerText.length}` }).catch(() => {});
+  void invoke("debug_log", { line: `tick active=${label} inputs=${areas || "-"} textLen=${document.body.innerText.length} sse=${sseStats.delivered}/${sseStats.opened}` }).catch(() => {});
 }, 5000);
 
 // 逐个输入框的几何：用于把 CSS 坐标换算成屏幕物理坐标（我这边看不到窗口，只能靠它）。

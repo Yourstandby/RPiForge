@@ -9,7 +9,8 @@ import { listen } from "@tauri-apps/api/event";
 interface Envelope {
   sessionId: string;
   seq: number;
-  event: Record<string, unknown>;
+  /** 内核帧的原始 JSON 字符串（Rust 侧只序列化一次，前端直接当 e.data 用）。 */
+  event: string | Record<string, unknown>;
 }
 
 function sessionIdOf(url: string): string | null {
@@ -21,6 +22,9 @@ function lastEventIdOf(url: string): number {
   const match = /[?&]lastEventId=(\d+)/.exec(url);
   return match ? Number(match[1]) : 0;
 }
+
+/** 诊断用：桥接一共投递了多少条消息（WebView 里没有控制台，只能靠计数确认链路活着）。 */
+export const sseStats = { delivered: 0, opened: 0 };
 
 class BridgedEventSource extends EventTarget {
   static readonly CONNECTING = 0;
@@ -55,6 +59,7 @@ class BridgedEventSource extends EventTarget {
       queueMicrotask(() => {
         if (this.closed) return;
         this.readyState = BridgedEventSource.OPEN;
+        sseStats.opened += 1;
         const open = new Event("open");
         this.dispatchEvent(open);
         this.onopen?.call(this as unknown as EventSource, open);
@@ -76,10 +81,13 @@ class BridgedEventSource extends EventTarget {
         }
 
         const message = new MessageEvent("message", {
-          data: JSON.stringify(event),
+          // 字符串直接透传：PiForge 的消费方本来就要 JSON.parse(e.data)，
+          // 这里再 stringify 一次等于对每条流式帧多一次分配 + 一次解析。
+          data: typeof event === "string" ? event : JSON.stringify(event),
           lastEventId: String(this.lastSeq),
           origin: "tauri://localhost",
         });
+        sseStats.delivered += 1;
         this.dispatchEvent(message);
         this.onmessage?.call(this as unknown as EventSource, message);
       });
@@ -87,6 +95,7 @@ class BridgedEventSource extends EventTarget {
       queueMicrotask(() => {
         if (this.closed || this.readyState !== BridgedEventSource.CONNECTING) return;
         this.readyState = BridgedEventSource.OPEN;
+        sseStats.opened += 1;
         const open = new Event("open");
         this.dispatchEvent(open);
         this.onopen?.call(this as unknown as EventSource, open);

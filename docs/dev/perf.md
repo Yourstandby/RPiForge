@@ -87,3 +87,30 @@ flush 已经把数据交给内核，`sync_data` 是另一码事，所以撤掉�
 正确性由两个单测钉住（`state.rs` 的 `cache_tests`）：
 缓存期内加会话看不到（证明真在缓存）、`invalidate_meta` 后立刻看到；
 日志追加但 meta 未跟上时读旧值、meta 跟上后重算。
+
+
+## 第三轮：转发路径只序列化一次（2026-12-05）
+
+原来每条内核帧被序列化两次：日志层 `serde_json::to_string(&Value)` 一次，发给前端再一次；
+外加把 `Value` clone 一份给日志。大消息（`message_end` 带整段内容）时这笔开销很实在。
+
+改法：
+
+1. session-store 新增 `append_raw(source, payload_json, AppendMeta)`：把已序列化好的 JSON
+   直接拼进日志行（`{"seq":…,"ts":…,"source":…,"payload":<raw>}`），不再经过 `Value`。
+2. 转发路径：`serde_json::to_string(&event)` **一次**，日志写原始 JSON，Tauri 事件里
+   也带这同一份字符串。
+3. EventSource 垫片：`payload.event` 是字符串时直接当 `e.data`，不再 `JSON.stringify` 一遍
+   ——消费方（PiForge）本来就要 `JSON.parse(e.data)`，中间那次 stringify 只制造分配。
+
+实测（同一台机器，同一份事件负载）：
+
+| 路径 | 成本 |
+| --- | --- |
+| `Value` 追加（旧） | 5,089 ns/条 ≈ 196k/秒 |
+| `append_raw`（新） | **480 ns/条 ≈ 2.08M/秒** |
+
+约 10.6 倍。整条链路因此是「内核 stdout → 一次序列化 → 日志 + 前端」，没有中间态。
+
+同样的口径下其余数字也重测了一遍（缓存生效、磁盘更热）：增量帧 5.0 µs/条、
+提交点 9.8 µs/条、读回 22k 条 94 ms、折叠 2k 轮 5.0 ms、会话列表 200 个 79 ms。

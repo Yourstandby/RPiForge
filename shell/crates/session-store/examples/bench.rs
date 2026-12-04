@@ -112,6 +112,36 @@ fn main() {
         SESSIONS * EVENTS_PER_SESSION,
         scan.as_nanos() as f64 / (SESSIONS * EVENTS_PER_SESSION) as f64);
 
+    // 5) 原始 JSON 追加（转发路径的快路）：与上面的 Value 追加对比同一件事。
+    let raw_root = temp_root("raw");
+    let mut raw_journal = SessionStore::new(&raw_root)
+        .expect("建 store")
+        .open_journal("raw")
+        .expect("开日志");
+    let payload_json = r#"{"type":"message_update","eventType":"text_delta","delta":"x"}"#;
+    let started = Instant::now();
+    for index in 0..STREAM_EVENTS {
+        raw_journal
+            .append_raw(
+                Source::Kernel,
+                payload_json,
+                rpiforge_session_store::AppendMeta {
+                    durable: false,
+                    is_turn: false,
+                    prompt_text: None,
+                },
+            )
+            .unwrap_or(index as u64);
+    }
+    let raw = started.elapsed();
+    drop(raw_journal);
+    println!(
+        "事件写入（原始 JSON 快路）  {STREAM_EVENTS:>7} 条 {raw:>10.1?}  {:>7.0} ns/条  {:>9.0} 条/秒",
+        raw.as_nanos() as f64 / STREAM_EVENTS as f64,
+        STREAM_EVENTS as f64 / raw.as_secs_f64()
+    );
+    let _ = std::fs::remove_dir_all(&raw_root);
+
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&list_root);
     let _ = scanned;

@@ -9,7 +9,7 @@ pub mod transcript;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use journal::{validate_session_id, Entry, SessionJournal, SessionMeta, Source, StoreError, JOURNAL_FILE, META_FILE};
+pub use journal::{validate_session_id, AppendMeta, Entry, SessionJournal, SessionMeta, Source, StoreError, JOURNAL_FILE, META_FILE};
 pub use transcript::{fold, ToolCall, Transcript, Turn};
 
 /// 一个会话根目录下的所有会话。目录结构：

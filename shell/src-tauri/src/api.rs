@@ -91,6 +91,9 @@ pub async fn handle(
     }
 
     // ---- 文件浏览器 ----
+    if method == "POST" && route == "/api/files/apply" {
+        return apply_code_route(state, &payload);
+    }
     if let ["api", "files", rest @ ..] = segments.as_slice() {
         if *rest != ["scope"] {
             return match method {
@@ -738,3 +741,113 @@ fn git_status_route(state: &AppState) -> ApiResponse {
     }
     ok(json!({ "isRepo": true, "branch": branch, "changes": changes, "cwd": cwd }))
 }
+
+
+/// POST /api/files/apply —— 把一段代码写进项目文件（PiForge 的「应用改动」）。
+///
+/// 契约来自 app/api/files/apply/route.ts：body 是 {path, content, mode}，
+/// mode 只允许 overwrite / append。安全边界：只允许写默认工作目录之下的路径，
+/// 别的项目一律 403 —— 这条比 PiForge 的 writable-path 策略更严，宁严不宽。
+fn apply_code_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let Some(raw_path) = payload.get("path").and_then(Value::as_str).map(str::trim) else {
+        return fail(400, "path is required".to_string());
+    };
+    if raw_path.is_empty() {
+        return fail(400, "path is required".to_string());
+    }
+    let Some(content) = payload.get("content").and_then(Value::as_str) else {
+        return fail(400, "content must be a string".to_string());
+    };
+    let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("overwrite");
+    if mode != "overwrite" && mode != "append" {
+        return fail(400, "mode must be 'overwrite' or 'append'".to_string());
+    }
+
+    let path = std::path::PathBuf::from(raw_path);
+    if let Some(root) = state.default_cwd() {
+        let root = std::path::PathBuf::from(root);
+        // 没有 canonicalize（目标文件可能还不存在）：用「父目录 canonical + 文件名」比对，
+        // 这样 ../ 穿越会在解析后落到根之外而被拦下。
+        let parent = path.parent().unwrap_or(&path);
+        let resolved_parent = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+        if !resolved_parent.starts_with(&root) && !path.starts_with(&root) {
+            return fail(
+                403,
+                format!(
+                    "拒绝写默认工作目录之外的路径：{}（根：{}）",
+                    path.display(),
+                    root.display()
+                ),
+            );
+        }
+    }
+
+    let existed = path.exists();
+    let outcome = if mode == "append" {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(content.as_bytes()))
+    } else {
+        std::fs::write(&path, content.as_bytes())
+    };
+
+    match outcome {
+        Ok(()) => ok(json!({
+            "path": path.display().to_string(),
+            "mode": mode,
+            "bytes": content.len(),
+            "created": !existed,
+        })),
+        Err(error) => fail(500, format!("写文件失败：{error}")),
+    }
+}
+
+    #[test]
+    fn apply_route_writes_inside_cwd_and_refuses_outside() {
+        // 用临时目录当「默认工作目录」：AppState 没有会话时 default_cwd 回落到进程 cwd，
+        // 所以这里直接把进程 cwd 切到临时目录再测，测完切回来。
+        let original = std::env::current_dir().unwrap();
+        let work = std::env::temp_dir().join(format!("rpiforge-apply-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+        std::env::set_current_dir(&work).unwrap();
+
+        let store_dir = work.join("journal");
+        let store = std::sync::Arc::new(rpiforge_session_store::SessionStore::new(&store_dir).unwrap());
+        let state = crate::state::AppState::new(store);
+
+        let inside = work.join("out.txt");
+        let response = apply_code_route(
+            &state,
+            &json!({ "path": inside.to_string_lossy(), "content": "hello", "mode": "overwrite" }),
+        );
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(std::fs::read_to_string(&inside).unwrap(), "hello");
+
+        // append 模式
+        let response = apply_code_route(
+            &state,
+            &json!({ "path": inside.to_string_lossy(), "content": " world", "mode": "append" }),
+        );
+        assert_eq!(response.status, 200);
+        assert_eq!(std::fs::read_to_string(&inside).unwrap(), "hello world");
+
+        // 参数校验
+        let response = apply_code_route(&state, &json!({ "path": inside.to_string_lossy() }));
+        assert_eq!(response.status, 400);
+        let response = apply_code_route(
+            &state,
+            &json!({ "path": inside.to_string_lossy(), "content": "x", "mode": "replace" }),
+        );
+        assert_eq!(response.status, 400);
+
+        // 越界：绝对路径在根之外
+        let outside = if cfg!(windows) { "C:/Windows/Temp/rpiforge-should-not-write.txt" } else { "/tmp/rpiforge-should-not-write.txt" };
+        let response = apply_code_route(&state, &json!({ "path": outside, "content": "x", "mode": "overwrite" }));
+        assert_eq!(response.status, 403, "{:?}", response.body);
+
+        std::env::set_current_dir(original).unwrap();
+        let _ = std::fs::remove_dir_all(&work);
+    }

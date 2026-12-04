@@ -214,29 +214,40 @@ pub(crate) async fn create_session(
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    let durable = event
-                        .get("type")
+                    // 只序列化一次：日志存原始 JSON，前端拿的也是同一份原始 JSON
+                    // （EventSource 垫片直接把它当 e.data，省掉一次 stringify）。
+                    let raw = serde_json::to_string(&event).unwrap_or_default();
+                    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+                    let role = event
+                        .get("message")
+                        .and_then(|message| message.get("role"))
                         .and_then(Value::as_str)
-                        .map(is_durable)
-                        .unwrap_or(false);
-                    let seq = append_to(
-                        &Some(Arc::clone(&forward_journal)),
-                        Source::Kernel,
-                        event.clone(),
-                    )
-                    .unwrap_or(0);
+                        .unwrap_or("");
+                    let durable = is_durable(kind);
+                    let is_turn = kind == "message_end" && (role == "assistant" || role == "toolResult");
+                    let seq = {
+                        let mut journal = forward_journal.lock().expect("日志锁中毒");
+                        journal
+                            .append_raw(
+                                Source::Kernel,
+                                &raw,
+                                rpiforge_session_store::AppendMeta {
+                                    durable,
+                                    is_turn,
+                                    prompt_text: None,
+                                },
+                            )
+                            .unwrap_or(0)
+                    };
                     if durable {
-                        // 列表里的「轮数 / 最后序号」变了：立刻失效，别让界面等 TTL。
                         use tauri::Manager;
                         if let Some(state) = app_handle.try_state::<crate::state::AppState>() {
                             state.invalidate_meta();
                         }
                     }
-                    // 只发一条通道：早期同时发 agent:event 与 rpi:event，等于把每条帧
-                    // 序列化两遍；旧的自研界面已删除，legacy 通道没有消费者。
                     let _ = app_handle.emit(
                         EVENT_CHANNEL,
-                        json!({ "sessionId": forward_id, "seq": seq, "event": event }),
+                        json!({ "sessionId": forward_id, "seq": seq, "event": raw }),
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
