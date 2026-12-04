@@ -4310,6 +4310,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpiforge-orchestrator"
+version = "0.1.0"
+dependencies = [
+ "rpiforge-core-rpc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "rpiforge-session-store"
 version = "0.1.0"
 dependencies = [

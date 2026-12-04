@@ -4,6 +4,7 @@ members = [
     "shell/crates/core-rpc",
     "shell/crates/session-store",
     "shell/crates/theme",
+    "shell/crates/orchestrator",
     "shell/crates/ui",
     "shell/src-tauri",
     "tools/golden",

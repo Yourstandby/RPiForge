@@ -19,9 +19,9 @@ step() { printf '\n===== %s\n' "$1"; }
 step "1/8 内核零改动 + 契约基线"
 sh scripts/check-core.sh
 
-step "2/8 Rust 单测（core-rpc 协议 + session-store 转录重建 + 主题令牌 + mock-llm）"
-cargo test -q -p rpiforge-core-rpc -p rpiforge-session-store -p rpiforge-theme 2>&1 | grep 'test result'
-cargo build -q -p rpiforge-mock-llm -p rpiforge-golden
+step "2/8 Rust 单测（core-rpc 协议 + session-store 转录重建 + 主题令牌 + orchestrator + mock-llm）"
+cargo test -q -p rpiforge-core-rpc -p rpiforge-session-store -p rpiforge-theme -p rpiforge-orchestrator 2>&1 | grep 'test result'
+cargo build -q -p rpiforge-mock-llm -p rpiforge-golden -p rpiforge-orchestrator
 
 step "3/8 存储性能基线（可回放数字）"
 cargo run -q -p rpiforge-session-store --example bench 2>&1 | tail -6
