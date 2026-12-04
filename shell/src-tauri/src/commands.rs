@@ -85,6 +85,11 @@ pub struct ApiResponse {
     pub body: Value,
 }
 
+/// 给 api.rs 用：模型目录探针要 spawn 同一个内核二进制。
+pub(crate) fn core_binary_path() -> PathBuf {
+    core_binary()
+}
+
 fn core_binary() -> PathBuf {
     for key in ["PI_RPI_BINARY", "RPI_BINARY_PATH"] {
         if let Ok(value) = std::env::var(key) {

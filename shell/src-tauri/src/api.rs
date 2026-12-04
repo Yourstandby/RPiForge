@@ -120,6 +120,15 @@ pub async fn handle(
         // 与「项目隔离」语义一致（当前还未强制，但形状先对）。
         return ok(json!({ "root": state.default_cwd(), "allowed": [state.default_cwd()] }));
     }
+    if route == "/api/models-config" {
+        return models_config_route(state, method, &payload);
+    }
+    if route == "/api/skills" {
+        return skills_route(state);
+    }
+    if route == "/api/mcp" {
+        return mcp_route(state);
+    }
     if route == "/api/settings" {
         return settings_route(app, method, &payload);
     }
@@ -137,14 +146,11 @@ pub async fn handle(
             "piBaseline": rpiforge_core_rpc::PI_BASELINE,
         }));
     }
-    if route == "/api/skills" {
-        return ok(json!({ "skills": [] }));
-    }
     if route == "/api/processes" {
         return ok(json!({ "processes": [] }));
     }
     if route == "/api/models" {
-        return models_route();
+        return models_route(state);
     }
     if route == "/api/desktop-settings" {
         return desktop_settings_route(app, method, &payload);
@@ -459,26 +465,15 @@ fn percent_decode(input: &str) -> String {
 /// 模型目录的来源只有一处：内核自己的 models.json（`RPI_CODING_AGENT_DIR`）。
 /// 壳不复制一份 provider 表 —— 复制就会与内核漂移。
 fn read_models_config() -> Value {
-    let dir = std::env::var("RPI_CODING_AGENT_DIR")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("APPDATA")
-                .ok()
-                .map(|base| std::path::PathBuf::from(base).join("rpi").join("agent"))
-        });
-    let Some(dir) = dir else {
+    let Some(path) = agent_file("models.json") else {
         return json!({});
     };
-    let path = dir.join("models.json");
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .unwrap_or_else(|| json!({}))
+    crate::agentdir::read_json(&path)
 }
 
 /// GET /api/models → { modelList: [{provider,id,name}], autoRouting }
-fn models_route() -> ApiResponse {
+fn models_route(state: &AppState) -> ApiResponse {
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     let config = read_models_config();
     let mut model_list = Vec::new();
     if let Some(providers) = config.get("providers").and_then(Value::as_object) {
@@ -502,6 +497,12 @@ fn models_route() -> ApiResponse {
             }
         }
     }
+    for (provider, id) in state.kernel_models_cached() {
+        if seen.insert((provider.clone(), id.clone())) {
+            model_list.push(json!({ "provider": provider, "id": id, "name": id }));
+        }
+    }
+
     // 开发态兜底：模型选择器至少要有一项可选，否则界面看起来像坏了。
     if model_list.is_empty() {
         if let (Ok(provider), Ok(model)) = (
@@ -511,6 +512,8 @@ fn models_route() -> ApiResponse {
             model_list.push(json!({ "provider": provider, "id": model, "name": model }));
         }
     }
+    #[cfg(debug_assertions)]
+    eprintln!("models: {} 项（内核内置 + models.json 合并）", model_list.len());
     ok(json!({
         "modelList": model_list,
         "autoRouting": { "fast": Value::Null, "strong": Value::Null },
@@ -652,14 +655,23 @@ mod tests {
         .unwrap();
         // 环境变量是进程级的：这一个测试独占它（同文件里没有别的测试读它）。
         std::env::set_var("RPI_CODING_AGENT_DIR", &dir);
-        let response = models_route();
+        let journal_dir = dir.join("journal");
+        let store = std::sync::Arc::new(
+            rpiforge_session_store::SessionStore::new(&journal_dir).unwrap(),
+        );
+        let state = crate::state::AppState::new(store);
+        let response = models_route(&state);
         std::env::remove_var("RPI_CODING_AGENT_DIR");
         assert_eq!(response.status, 200);
         let list = response.body.get("modelList").and_then(Value::as_array).unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0]["provider"], "mock");
-        assert_eq!(list[0]["id"], "smoke-model");
-        assert_eq!(list[0]["name"], "Smoke");
+        // 内核内置目录可能也有内容（取决于 PI_RPI_BINARY 是否存在），所以这里断言
+        // 「自定义 provider 一定在」而不是「只有一条」。
+        let mock = list
+            .iter()
+            .find(|entry| entry["provider"] == "mock")
+            .expect("自定义 provider 必须在列表里");
+        assert_eq!(mock["id"], "smoke-model");
+        assert_eq!(mock["name"], "Smoke");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -851,3 +863,197 @@ fn apply_code_route(state: &AppState, payload: &Value) -> ApiResponse {
         std::env::set_current_dir(original).unwrap();
         let _ = std::fs::remove_dir_all(&work);
     }
+
+
+// ---------------------------------------------------------------------------
+// 模型配置 / 技能 / MCP —— 全部读内核自己的 agent 目录（~/.rpi/agent）
+// ---------------------------------------------------------------------------
+
+fn agent_file(name: &str) -> Option<std::path::PathBuf> {
+    Some(crate::agentdir::agent_dir()?.join(name))
+}
+
+/// GET|PUT /api/models-config：直接读写内核的 models.json。
+///
+/// 壳不维护第二份 provider 表：界面改的就是内核要读的那份文件，
+/// 否则「界面里配好了、内核说没凭据」这种错配迟早出现。
+fn models_config_route(state: &AppState, method: &str, payload: &Value) -> ApiResponse {
+    let Some(path) = agent_file("models.json") else {
+        return fail(500, "取不到 agent 目录（RPI_CODING_AGENT_DIR / $HOME）".to_string());
+    };
+    if method == "PUT" || method == "POST" {
+        if crate::agentdir::write_json_atomic(&path, payload).is_err() {
+            return fail(500, format!("写 models.json 失败：{}", path.display()));
+        }
+        state.invalidate_models();
+        return ok(json!({ "success": true, "path": path.display().to_string() }));
+    }
+    let mut value = crate::agentdir::read_json(&path);
+    if value.get("providers").is_none() {
+        value["providers"] = json!({});
+    }
+    ok(value)
+}
+
+/// GET /api/skills：扫内核的技能目录（全局 + 项目），解析 SKILL.md 的 frontmatter。
+///
+/// 只做「发现 + 读名字描述」这一层：技能怎么执行归内核，壳不复制运行逻辑。
+fn skills_route(state: &AppState) -> ApiResponse {
+    let mut skills: Vec<Value> = Vec::new();
+    let mut roots: Vec<(String, std::path::PathBuf)> = Vec::new();
+    if let Some(dir) = crate::agentdir::agent_dir() {
+        roots.push(("global".to_string(), dir.join("skills")));
+    }
+    if let Some(cwd) = state.default_cwd() {
+        roots.push(("project".to_string(), std::path::PathBuf::from(cwd).join(".rpi").join("skills")));
+    }
+
+    for (scope, root) in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else { continue };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let manifest = dir.join("SKILL.md");
+            let Ok(text) = std::fs::read_to_string(&manifest) else { continue };
+            let (name, description) = parse_skill_frontmatter(&text, &dir);
+            skills.push(json!({
+                "name": name,
+                "description": description,
+                "path": manifest.display().to_string(),
+                "baseDir": dir.display().to_string(),
+                "scope": scope,
+                "source": scope,
+                "disableModelInvocation": false,
+            }));
+        }
+    }
+    ok(json!({ "skills": skills, "dismissed": [] }))
+}
+
+/// 极简 frontmatter 解析：只取 name / description 两个字段。
+/// 不引 YAML 库——技能清单只需要这两个值，别的字段壳不参与。
+fn parse_skill_frontmatter(text: &str, dir: &std::path::Path) -> (String, String) {
+    let fallback_name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "skill".to_string());
+    if !text.starts_with("---") {
+        return (fallback_name, String::new());
+    }
+    let mut name = None;
+    let mut description = String::new();
+    for line in text.lines().skip(1) {
+        if line.trim() == "---" {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("name:") {
+            name = Some(rest.trim().trim_matches('"').to_string());
+        } else if let Some(rest) = line.strip_prefix("description:") {
+            description = rest.trim().trim_matches('"').to_string();
+        }
+    }
+    (name.filter(|value| !value.is_empty()).unwrap_or(fallback_name), description)
+}
+
+/// GET /api/mcp：读内核的 mcp.json，拍平成 { servers }。
+fn mcp_route(state: &AppState) -> ApiResponse {
+    let mut servers: Vec<Value> = Vec::new();
+    let mut candidates = Vec::new();
+    if let Some(dir) = crate::agentdir::agent_dir() {
+        candidates.push(dir.join("mcp.json"));
+    }
+    if let Some(cwd) = state.default_cwd() {
+        candidates.push(std::path::PathBuf::from(cwd).join(".rpi").join("mcp.json"));
+    }
+    for path in candidates {
+        let value = crate::agentdir::read_json(&path);
+        let Some(map) = value.get("mcpServers").and_then(Value::as_object) else { continue };
+        for (name, config) in map {
+            servers.push(json!({
+                "name": name,
+                "config": config,
+            }));
+        }
+    }
+    ok(json!({ "servers": servers }))
+}
+
+
+// ---------------------------------------------------------------------------
+// 内核内置模型目录（rpi --list-models）
+// ---------------------------------------------------------------------------
+
+/// 解析 rpi --list-models 的表格输出（六列：provider / model / context / max-out /
+/// thinking / images，首行是表头）。只取前两列：界面要的是可选项。
+pub fn parse_list_models(output: &str) -> Vec<(String, String)> {
+    let mut models = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("provider ")
+            || trimmed.starts_with("provider\t")
+            || trimmed.starts_with("warning:")
+            || trimmed.starts_with("error:")
+        {
+            continue;
+        }
+        let mut columns = trimmed.split_whitespace();
+        let (Some(provider), Some(model)) = (columns.next(), columns.next()) else {
+            continue;
+        };
+        if provider == "provider" {
+            continue;
+        }
+        models.push((provider.to_string(), model.to_string()));
+    }
+    models
+}
+
+/// 问内核要内置模型目录。
+///
+/// 内核没凭据时会直接退出，所以补占位环境变量（只为把目录打印出来，不发任何请求）。
+/// 结果由 AppState 缓存：spawn 一次约 40ms，不能每个请求都来一次。
+pub fn kernel_models_for_cache() -> Vec<(String, String)> {
+    let binary = crate::commands::core_binary_path();
+    let mut command = std::process::Command::new(&binary);
+    command.arg("--list-models");
+    for key in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+        if std::env::var_os(key).is_none() {
+            command.env(key, "sk-rpiforge-catalog-probe");
+        }
+    }
+    match command.output() {
+        Ok(output) if output.status.success() => {
+            parse_list_models(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::parse_list_models;
+
+    #[test]
+    fn parses_kernel_catalog_table() {
+        let sample = "provider   model              context  max-out  thinking  images\nanthropic  claude-opus-4-8    200K     32K      yes       yes   \nopenai     gpt-6-astra        1M       128K     yes       no    \nwarning: extension: something\n";
+        let models = parse_list_models(sample);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].0, "anthropic");
+        assert_eq!(models[0].1, "claude-opus-4-8");
+        assert_eq!(models[1], ("openai".to_string(), "gpt-6-astra".to_string()));
+    }
+
+    #[test]
+    fn kernel_catalog_probe_reads_release_binary() {
+        // 需要真内核二进制：没有就跳过（CI 上不一定构建过内核）。
+        if std::env::var("PI_RPI_BINARY").is_err() {
+            return;
+        }
+        let models = super::kernel_models_for_cache();
+        assert!(
+            !models.is_empty(),
+            "内核 --list-models 没解析出任何模型：探针路径或输出格式变了"
+        );
+        assert!(models.iter().any(|(provider, _)| provider == "anthropic" || provider == "openai"));
+    }
+}

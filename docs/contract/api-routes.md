@@ -50,3 +50,21 @@ PiForge UI 的 133 个 `fetch("/api/...")` 由 `src/rpiforge/bridge.ts` 转成 T
 
 界面调了什么、我们回了什么，全都在 tauri dev 的日志里（每行 `api <METHOD> <route>`）。
 想知道当前接了哪些：`GET /api/__wired`。
+
+## 模型配置从哪来（重要）
+
+壳与内核只认**内核自己的** agent 目录：RPI_CODING_AGENT_DIR → $HOME/.rpi/agent。
+早先壳错用了 %APPDATA%/rpi/agent，导致界面里模型列表永远是空的（key 在内核那侧）。
+
+| 路由 | 行为 |
+| --- | --- |
+| GET /api/models | 内核内置目录（rpi --list-models，缓存 10 分钟）+ models.json 的自定义 provider，合并去重 |
+| GET /api/models-config | 读 agent 目录下的 models.json（缺 providers 时补空对象） |
+| PUT /api/models-config | 原子写整份 models.json 并让模型缓存失效 |
+| GET /api/skills | 扫 agent 目录与项目 .rpi 的 skills/*/SKILL.md，解析 frontmatter 的 name/description |
+| GET /api/mcp | 读 agent 目录与项目 .rpi 的 mcp.json 的 mcpServers |
+
+从 PiForge 迁移既有配置：
+
+    scripts/import-pi-config.sh          # ~/.pi/agent/models.json → ~/.rpi/agent/
+    scripts/import-pi-config.sh --force  # 目标已存在时先备份再覆盖

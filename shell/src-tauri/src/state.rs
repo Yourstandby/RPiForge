@@ -27,6 +27,8 @@ pub struct AppState {
     // 挡不住「刚写完就读到旧值」。
     meta_cache: Mutex<Option<(std::time::Instant, Vec<SessionMeta>)>>,
     transcript_cache: Mutex<HashMap<String, (u64, Arc<Transcript>)>>,
+    /// 内核内置模型目录（spawn 一次约 40ms，缓存 10 分钟）。
+    models_cache: Mutex<Option<(std::time::Instant, Vec<(String, String)>)>>,
 }
 
 impl AppState {
@@ -37,6 +39,7 @@ impl AppState {
             store,
             meta_cache: Mutex::new(None),
             transcript_cache: Mutex::new(HashMap::new()),
+            models_cache: Mutex::new(None),
         }
     }
 
@@ -259,5 +262,28 @@ mod cache_tests {
         assert_eq!(state.transcript_cached("a").expect("重算").turns.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+impl AppState {
+    /// 内核内置模型目录（缓存 10 分钟）。模型表只在内核升级时变，不必反复 spawn。
+    pub fn kernel_models_cached(&self) -> Vec<(String, String)> {
+        {
+            let cache = self.models_cache.lock().expect("模型缓存锁中毒");
+            if let Some((at, models)) = cache.as_ref() {
+                if at.elapsed() < std::time::Duration::from_secs(600) {
+                    return models.clone();
+                }
+            }
+        }
+        let models = crate::api::kernel_models_for_cache();
+        *self.models_cache.lock().expect("模型缓存锁中毒") =
+            Some((std::time::Instant::now(), models.clone()));
+        models
+    }
+
+    pub fn invalidate_models(&self) {
+        *self.models_cache.lock().expect("模型缓存锁中毒") = None;
     }
 }
