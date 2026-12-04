@@ -1,0 +1,15 @@
+# 本仓库自己的 cargo 配置。只放与仓库绑定的东西，不放这台机器上的镜像/代理。
+#
+# 环境里设了全局 CARGO_TARGET_DIR（指向别的项目），env 优先级高于本文件，
+# 所以本地开发请显式 export：
+#   export CARGO_TARGET_DIR="$PWD/target"
+[build]
+target-dir = "target"
+
+[net]
+git-fetch-with-cli = true
+
+# Windows 上 PDB 生成是链接时间的大头。行号表够调试，省一半以上链接时间。
+# 若要用 WinDbg 深入调，临时去掉这两行或加 --profile 覆盖。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]

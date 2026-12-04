@@ -51,6 +51,7 @@ cargo run -p rpiforge-shell
 | `docs/contract/upstream-pin.md` | 当前 tag、协议基线、升级流程、本机加密坑 |
 | `docs/plan/migration.md` | P0–P5 落地顺序 |
 | `docs/dev/run.md` | 本地构建与运行 |
+| `docs/dev/compile-speed.md` | 编译时间实测与省时间手段（前端改动零编译、后端增量 6.5s） |
 
 ## 现状
 

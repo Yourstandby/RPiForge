@@ -48,6 +48,8 @@ sh scripts/check-core.sh          # 内核零改动 + 契约基线
 
 ## 本机环境注意
 
+先 `. scripts/dev-env.sh` 可以一次把下面三项设好。
+
 - `CARGO_HTTP_CHECK_REVOKE=false`：本机 schannel 吊销检查离线，不加这个连不上 crates 镜像。
 - `CARGO_TARGET_DIR=$PWD/target`：环境里全局指向了别的项目的 target 目录，不覆盖会把
   本仓库的构建产物写到仓库外面去。

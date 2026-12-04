@@ -3,3 +3,13 @@ resolver = "2"
 members = ["shell/crates/core-rpc", "shell/src-tauri"]
 # 内核是 submodule，自带 workspace：只当被 spawn 的黑盒，绝不并进本 workspace。
 exclude = ["core/pi-rust"]
+
+# 开发态的编译预算分配：
+# - 本仓库自己的代码留行号表（改一行重编 + 链接几秒级）
+# - 依赖（tauri 家族 400+ crate）不生成调试信息：它们不改，重编一次就够，
+#   但每次 clean/换分支后能省掉大量 PDB 时间
+[profile.dev]
+debug = 1
+
+[profile.dev.package."*"]
+debug = false
