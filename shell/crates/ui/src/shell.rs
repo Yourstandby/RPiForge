@@ -80,7 +80,7 @@ pub(crate) fn text_center(painter: &egui::Painter, cx: f32, y: f32, size: f32, c
     );
 }
 
-fn bold_family() -> FontFamily {
+pub(crate) fn bold_family() -> FontFamily {
     FontFamily::Name(std::sync::Arc::from(crate::fonts::BOLD_FAMILY))
 }
 
@@ -397,7 +397,7 @@ pub fn draw(
             empty_canvas(&painter, canvas, t.mode);
 
             // 空态与 Composer 各自成模块（路径独立，后续可并行改）
-            crate::transcript::draw(&painter, t, assets, canvas, snap, view, scroll, render);
+            crate::transcript::draw(ui, &painter, t, assets, canvas, snap, view, scroll, render);
             // Composer 要拿 &mut Ui 放真正的输入框（IME 靠它），所以在这里消化掉发送动作
             let outcome = crate::composer::draw(ui, &painter, t, snap, draft);
             send = outcome.send;

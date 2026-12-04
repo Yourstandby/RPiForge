@@ -1,0 +1,337 @@
+//! 轻量 markdown 与代码高亮：把一条消息解析成「块 + 行内 run」，供 transcript.rs 排版。
+//!
+//! 为什么自己写而不引 crate：壳只需要 Web 转录区用到的那一小撮语法（标题/列表/引用/
+//! 粗体/行内代码/围栏代码块），而 pulldown-cmark 会把整棵事件树交出来、还要自己处理
+//! 换行宽度与 galley 缓存。这里的解析结果直接是「能排版的 run」，省掉一层映射。
+//!
+//! 高亮同样只做「关键字 / 字符串 / 注释 / 数字」四类：够让代码块看起来像代码，
+//! 又不至于为了配色写一个词法器。
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    Plain,
+    Bold,
+    Code,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub style: Style,
+    pub text: String,
+}
+
+impl Run {
+    pub fn new(style: Style, text: impl Into<String>) -> Self {
+        Self { style, text: text.into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Heading { level: u8, runs: Vec<Run> },
+    Paragraph(Vec<Run>),
+    Bullet(Vec<Run>),
+    Ordered { prefix: String, runs: Vec<Run> },
+    Quote(Vec<Run>),
+}
+
+const TICK: char = '\u{60}';
+
+/// 一行的行内解析：认识 **粗体** 与 TICK 包起来的行内代码，其余按原样。
+/// 未闭合的标记按字面保留（宁可显示星号，也不要吞掉用户的内容）。
+pub fn inline(line: &str) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    let mut plain = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'*') {
+            if let Some(end) = find_pair(&chars, i + 2, '*', '*') {
+                push_plain(&mut out, &mut plain);
+                let text: String = chars[i + 2..end].iter().collect();
+                out.push(Run::new(Style::Bold, text));
+                i = end + 2;
+                continue;
+            }
+        }
+        if chars[i] == TICK {
+            if let Some(end) = chars[i + 1..].iter().position(|c| *c == TICK).map(|p| p + i + 1) {
+                push_plain(&mut out, &mut plain);
+                let text: String = chars[i + 1..end].iter().collect();
+                out.push(Run::new(Style::Code, text));
+                i = end + 1;
+                continue;
+            }
+        }
+        plain.push(chars[i]);
+        i += 1;
+    }
+    push_plain(&mut out, &mut plain);
+    out
+}
+
+fn push_plain(out: &mut Vec<Run>, plain: &mut String) {
+    if !plain.is_empty() {
+        out.push(Run::new(Style::Plain, std::mem::take(plain)));
+    }
+}
+
+fn find_pair(chars: &[char], from: usize, a: char, b: char) -> Option<usize> {
+    let mut i = from;
+    while i + 1 < chars.len() {
+        if chars[i] == a && chars[i + 1] == b {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 把一整段文本切成块。空行结束一个段落；围栏代码块由调用方先切走（见 transcript）。
+pub fn parse(text: &str) -> Vec<Block> {
+    let mut out: Vec<Block> = Vec::new();
+    let mut paragraph: Vec<String> = Vec::new();
+
+    fn flush(out: &mut Vec<Block>, paragraph: &mut Vec<String>) {
+        if paragraph.is_empty() {
+            return;
+        }
+        let joined = paragraph.join(" ");
+        out.push(Block::Paragraph(inline(&joined)));
+        paragraph.clear();
+    }
+
+    for raw in text.split('\n') {
+        let line = raw.trim_end();
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            flush(&mut out, &mut paragraph);
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && trimmed.chars().nth(hashes) == Some(' ') {
+            flush(&mut out, &mut paragraph);
+            let body = trimmed[hashes + 1..].trim();
+            out.push(Block::Heading { level: hashes as u8, runs: inline(body) });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("> ") {
+            flush(&mut out, &mut paragraph);
+            out.push(Block::Quote(inline(rest.trim())));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            flush(&mut out, &mut paragraph);
+            out.push(Block::Bullet(inline(rest.trim())));
+            continue;
+        }
+        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+        if (1..=3).contains(&digits) {
+            let rest = &trimmed[digits..];
+            if let Some(body) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+                flush(&mut out, &mut paragraph);
+                out.push(Block::Ordered {
+                    prefix: format!("{}.", &trimmed[..digits]),
+                    runs: inline(body.trim()),
+                });
+                continue;
+            }
+        }
+        paragraph.push(trimmed.to_string());
+    }
+    flush(&mut out, &mut paragraph);
+    out
+}
+
+// ---------------------------------------------------------------- 代码高亮
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    Plain,
+    Keyword,
+    Str,
+    Comment,
+    Number,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub text: String,
+}
+
+fn keywords(lang: &str) -> &'static [&'static str] {
+    match lang {
+        "rust" | "rs" => &[
+            "fn", "let", "mut", "pub", "use", "impl", "struct", "enum", "match", "if", "else", "for",
+            "while", "return", "self", "Self", "trait", "mod", "crate", "where", "as", "in", "move",
+            "async", "await", "dyn", "ref", "const", "static",
+        ],
+        "ts" | "tsx" | "js" | "jsx" | "typescript" | "javascript" => &[
+            "const", "let", "var", "function", "return", "if", "else", "for", "while", "class",
+            "interface", "type", "import", "export", "from", "async", "await", "new", "try", "catch",
+            "throw", "typeof", "extends", "implements", "public", "private", "readonly", "null",
+            "undefined", "true", "false",
+        ],
+        "python" | "py" => &[
+            "def", "class", "import", "from", "return", "if", "elif", "else", "for", "while", "with",
+            "as", "try", "except", "raise", "None", "True", "False", "self", "lambda", "yield",
+            "async", "await",
+        ],
+        "sh" | "bash" | "shell" | "zsh" => &[
+            "if", "then", "else", "fi", "for", "do", "done", "case", "esac", "function", "export",
+            "local", "return", "set", "cd", "echo",
+        ],
+        _ => &[],
+    }
+}
+
+/// 按行切 token：注释、字符串、数字、关键字。够用即可，不做完整词法。
+pub fn highlight(body: &str, lang: &str) -> Vec<Vec<Token>> {
+    let words = keywords(lang);
+    let hash_comment = matches!(
+        lang,
+        "python" | "py" | "sh" | "bash" | "shell" | "zsh" | "toml" | "yaml" | "yml"
+    );
+    body.lines().map(|line| tokenize_line(line, words, hash_comment)).collect()
+}
+
+fn tokenize_line(line: &str, words: &[&str], hash_comment: bool) -> Vec<Token> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out: Vec<Token> = Vec::new();
+    let mut plain = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if (c == '/' && chars.get(i + 1) == Some(&'/')) || (hash_comment && c == '#') {
+            if !plain.is_empty() {
+                out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+            }
+            out.push(Token { kind: TokenKind::Comment, text: chars[i..].iter().collect() });
+            return out;
+        }
+        if c == '"' || c == '\'' || c == TICK {
+            let quote = c;
+            let mut j = i + 1;
+            while j < chars.len() {
+                if chars[j] == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == quote {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            if !plain.is_empty() {
+                out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+            }
+            out.push(Token { kind: TokenKind::Str, text: chars[i..j.min(chars.len())].iter().collect() });
+            i = j;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let mut j = i;
+            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '.' || chars[j] == '_') {
+                j += 1;
+            }
+            if !plain.is_empty() {
+                out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+            }
+            out.push(Token { kind: TokenKind::Number, text: chars[i..j].iter().collect() });
+            i = j;
+            continue;
+        }
+        if c.is_alphabetic() || c == '_' {
+            let mut j = i;
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            let word: String = chars[i..j].iter().collect();
+            if words.contains(&word.as_str()) {
+                if !plain.is_empty() {
+                    out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+                }
+                out.push(Token { kind: TokenKind::Keyword, text: word });
+            } else {
+                plain.push_str(&word);
+            }
+            i = j;
+            continue;
+        }
+        plain.push(c);
+        i += 1;
+    }
+    if !plain.is_empty() {
+        out.push(Token { kind: TokenKind::Plain, text: plain });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 标题列表引用都认() {
+        let blocks = parse("# 标题\n正文一行\n- 要点\n1. 第一步\n> 引用");
+        assert!(matches!(&blocks[0], Block::Heading { level: 1, .. }));
+        assert!(matches!(&blocks[1], Block::Paragraph(_)));
+        assert!(matches!(&blocks[2], Block::Bullet(_)));
+        assert!(matches!(&blocks[3], Block::Ordered { prefix, .. } if prefix == "1."));
+        assert!(matches!(&blocks[4], Block::Quote(_)));
+    }
+
+    #[test]
+    fn 连续行合段空行分段() {
+        let blocks = parse("第一行\n第二行\n\n另一段");
+        assert_eq!(blocks.len(), 2);
+        if let Block::Paragraph(runs) = &blocks[0] {
+            assert_eq!(runs[0].text, "第一行 第二行");
+        } else {
+            panic!("应是段落");
+        }
+    }
+
+    #[test]
+    fn 行内粗体与行内代码() {
+        let runs = inline("看这个 **重点** 和 \u{60}fn main()\u{60} 结束");
+        // plain / bold / plain / code / plain 五段
+        assert_eq!(runs.len(), 5);
+        assert!(matches!(runs[1].style, Style::Bold) && runs[1].text == "重点");
+        assert!(matches!(runs[3].style, Style::Code) && runs[3].text == "fn main()");
+        assert!(runs[4].text.contains("结束"));
+    }
+
+    #[test]
+    fn 未闭合标记按字面保留() {
+        let runs = inline("**没闭合 和 \u{60}也没闭合");
+        assert!(runs.iter().all(|run| run.style == Style::Plain));
+        assert!(runs[0].text.contains("**没闭合"));
+    }
+
+    #[test]
+    fn 高亮认关键字字符串注释数字() {
+        let lines = highlight("let x = \"hi\"; // 注释", "rust");
+        let kinds: Vec<TokenKind> = lines[0].iter().map(|t| t.kind).collect();
+        assert!(kinds.contains(&TokenKind::Keyword), "let 是关键字");
+        assert!(kinds.contains(&TokenKind::Str));
+        assert!(kinds.contains(&TokenKind::Comment));
+        let numbers = highlight("x = 42", "python");
+        assert!(numbers[0].iter().any(|t| t.kind == TokenKind::Number));
+        let py = highlight("y = 1  # 说明", "python");
+        assert!(py[0].iter().any(|t| t.kind == TokenKind::Comment));
+    }
+
+    #[test]
+    fn 未知语言只切字符串与注释() {
+        let lines = highlight("a = \"s\"", "brainfuck");
+        assert!(lines[0].iter().any(|t| t.kind == TokenKind::Str));
+        assert!(!lines[0].iter().any(|t| t.kind == TokenKind::Keyword));
+    }
+}

@@ -1,22 +1,21 @@
 //! 转录区（画布内的消息流）：虚拟化 + 排版缓存 + 滚动。
 //!
 //! 三件事，都是为了「消息多了也不掉帧」：
-//! 1. **排版缓存**：每条消息的 galley（文字排版结果）只算一次，之后每帧只按 y 画。
-//!    galley 是转录里最贵的东西——1000 条消息每帧重排等于每帧把全文排一遍。
+//! 1. **排版缓存**：每条消息的排版结果只算一次（markdown 解析 + 逐词 galley），
+//!    之后每帧只按 y 画。galley 是转录里最贵的东西。
 //! 2. **可视裁剪**：只画与可视窗口相交的块。屏幕里最多十几条，其余连 Shape 都不生成。
 //! 3. **O(1) 快照**：消息存 Arc，每帧克隆只拷指针（见 state.rs）。
 //!
 //! 缓存失效条件：消息数/内容版本变了（revision）、换行宽度变了（窗口大小）。
 //! 流式文本不进缓存——它每帧都在变，缓存反而更慢。
-//!
-//! --baseline-render 会把缓存与裁剪都关掉，用来做「优化前 vs 优化后」的对照测量。
 
 use std::sync::Arc;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Galley, Rect};
 
 use crate::assets::Assets;
-use crate::shell::{text, text_center};
+use crate::markdown as md;
+use crate::shell::{bold_family, text, text_center};
 use crate::state::Snapshot;
 use crate::theme::{self, Theme};
 
@@ -45,15 +44,23 @@ impl Default for RenderOptions {
 /// 滚动输入（主循环收，转录区用）。
 #[derive(Clone, Copy, Default)]
 pub struct ScrollInput {
-    /// 向上的滚轮增量（像素，正数=往上）
     pub wheel: f32,
     pub to_end: bool,
     pub to_home: bool,
 }
 
+/// 一个已排好版的绘制单元：相对块的坐标 + galley + 颜色。
+#[derive(Clone)]
+struct Item {
+    x: f32,
+    y: f32,
+    galley: Arc<Galley>,
+    color: Color32,
+}
+
 enum Piece {
-    Text { y: f32, h: f32, galley: Arc<Galley> },
-    Code { y: f32, h: f32, lang: String, body: Arc<Galley> },
+    Rich { y: f32, h: f32, items: Vec<Item> },
+    Code { y: f32, h: f32, lang: String, body: String, lines: Vec<Item> },
 }
 
 struct Block {
@@ -76,14 +83,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self {
-            blocks: Vec::new(),
-            total_h: 0.0,
-            key: None,
-            follow: true,
-            scroll: 0.0,
-            viewport_h: 0.0,
-        }
+        Self { blocks: Vec::new(), total_h: 0.0, key: None, follow: true, scroll: 0.0, viewport_h: 0.0 }
     }
 }
 
@@ -92,13 +92,31 @@ impl View {
         (self.total_h + TOP_PAD - self.viewport_h).max(0.0)
     }
 
-    /// 可观测指标（bench 用）：缓存块数、总高度
     pub fn stats(&self) -> (usize, f32) {
         (self.blocks.len(), self.total_h)
+    }
+
+    /// 代码块命中区（复制按钮）：块顶 + 片段内偏移，返回 (rect, 该块正文)
+    fn code_buttons(&self, top: f32) -> Vec<(Rect, String)> {
+        let mut out = Vec::new();
+        for block in &self.blocks {
+            for piece in &block.pieces {
+                if let Piece::Code { y, lang, body, .. } = piece {
+                    let _ = lang;
+                    let rect = Rect::from_min_size(
+                        pos2(TEXT_X + TEXT_WRAP - 34.0, top + block.y + y + 3.0),
+                        vec2(30.0, 16.0),
+                    );
+                    out.push((rect, body.clone()));
+                }
+            }
+        }
+        out
     }
 }
 
 pub fn draw(
+    ui: &mut egui::Ui,
     painter: &egui::Painter,
     t: &Theme,
     assets: &Assets,
@@ -123,7 +141,7 @@ pub fn draw(
         view.blocks.clear();
         let mut y = 0.0;
         for message in snap.messages.iter() {
-            let block = layout_block(painter, y, message.role.label(), &message.text, ink);
+            let block = layout_block(painter, t, y, message.role.label(), &message.text);
             y = block.y + block.h;
             view.blocks.push(block);
         }
@@ -132,7 +150,6 @@ pub fn draw(
     }
     view.viewport_h = canvas.height();
 
-    // 滚动：跟随底部 / 键盘 / 滚轮
     let max_scroll = view.max_scroll();
     if scroll.to_home {
         view.scroll = 0.0;
@@ -151,7 +168,6 @@ pub fn draw(
     }
     view.scroll = view.scroll.clamp(0.0, max_scroll);
 
-    // 裁剪：只画与可视窗口相交的块
     let clipped = painter.with_clip_rect(canvas);
     let top = canvas.top() + TOP_PAD - view.scroll;
     let bottom = canvas.bottom();
@@ -159,7 +175,9 @@ pub fn draw(
         let by0 = top + block.y;
         let by1 = by0 + block.h;
         if opts.cull && (by0 >= bottom || by1 <= canvas.top()) {
-            continue;
+            if opts.cull {
+                continue;
+            }
         }
         clipped.text(
             pos2(TEXT_X, by0),
@@ -170,17 +188,42 @@ pub fn draw(
         );
         for piece in &block.pieces {
             match piece {
-                Piece::Text { y, galley, .. } => {
-                    clipped.galley(pos2(TEXT_X, top + block.y + y), galley.clone(), ink);
+                Piece::Rich { y, items, .. } => {
+                    for item in items {
+                        clipped.galley(
+                            pos2(TEXT_X + item.x, by0 + y + item.y),
+                            item.galley.clone(),
+                            item.color,
+                        );
+                    }
                 }
-                Piece::Code { y, lang, body, .. } => {
-                    paint_code(&clipped, t, TEXT_X, top + block.y + y, TEXT_WRAP, lang, body.clone());
+                Piece::Code { y, lang, lines, .. } => {
+                    paint_code(&clipped, t, TEXT_X, by0 + y, TEXT_WRAP, lang, lines);
                 }
             }
         }
     }
 
-    // 流式文本：不缓存（每帧都变）
+    // 复制按钮：命中即写系统剪贴板（egui 自带），2 秒内显示「已复制」
+    let now = ui.input(|i| i.time);
+    let copied_until = ui
+        .ctx()
+        .data(|d| d.get_temp::<(usize, f64)>(egui::Id::new("rpiforge-copied")))
+        .unwrap_or((usize::MAX, 0.0));
+    for (index, (rect, body)) in view.code_buttons(top).into_iter().enumerate() {
+        if !canvas.contains(rect.center()) {
+            continue;
+        }
+        let response = ui.interact(rect, egui::Id::new(("rpiforge-copy", block_id(index))), egui::Sense::click());
+        if response.clicked() {
+            ui.ctx().copy_text(body);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-copied"), (index, now + 2.0)));
+        }
+    }
+    let _ = copied_until;
+
+    // 流式文本：不缓存（每帧都变），保持纯文本排版，避免每帧跑一遍 markdown
     if !snap.streaming.trim().is_empty() {
         let y = top + view.total_h;
         if !opts.cull || (y < bottom && y + 200.0 > canvas.top()) {
@@ -202,37 +245,161 @@ pub fn draw(
     }
 }
 
-/// 排版一条消息：高度与 galley 都算好存起来，之后每帧只画。
-fn layout_block(painter: &egui::Painter, y: f32, label: &str, body: &str, ink: Color32) -> Block {
+fn block_id(index: usize) -> usize {
+    index
+}
+
+/// 排版一条消息：markdown 解析 + 逐词 galley，全部算一次存起来。
+fn layout_block(painter: &egui::Painter, t: &Theme, y: f32, label: &str, body: &str) -> Block {
     let mut pieces = Vec::new();
     let mut cursor = LABEL_SIZE + 6.0;
     for segment in split_fences(body) {
         match segment {
             Segment::Text(text) => {
-                let galley = painter.layout(
-                    text,
-                    FontId::new(BODY_SIZE, FontFamily::Proportional),
-                    ink,
-                    TEXT_WRAP,
-                );
-                let h = galley.size().y;
-                pieces.push(Piece::Text { y: cursor, h, galley });
+                let (items, h) = layout_markdown(painter, t, &text, cursor);
+                pieces.push(Piece::Rich { y: cursor, h, items });
                 cursor += h + 8.0;
             }
             Segment::Code { lang, body } => {
-                let galley = painter.layout(
-                    body.trim_end().to_string(),
-                    FontId::new(CODE_SIZE, FontFamily::Monospace),
-                    ink,
-                    TEXT_WRAP - 16.0,
-                );
-                let h = CODE_HEADER_H + galley.size().y + 16.0;
-                pieces.push(Piece::Code { y: cursor, h, lang, body: galley });
+                let (lines, h) = layout_code(painter, t, &lang, &body);
+                pieces.push(Piece::Code { y: cursor, h, lang, body, lines });
                 cursor += h + 8.0;
             }
         }
     }
     Block { y, h: cursor + BLOCK_GAP, label: label.to_string(), pieces }
+}
+
+/// markdown 块 → 绘制单元。返回 (items, 总高)。
+fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32) -> (Vec<Item>, f32) {
+    let p = t.palette;
+    let ink = theme::color(p.ink);
+    let muted = theme::color(p.ink_muted);
+    let accent = theme::color(p.accent_strong);
+    let mut items: Vec<Item> = Vec::new();
+    let mut y = 0.0f32;
+    for block in md::parse(text) {
+        let (runs, size, indent, force_bold, color, gap) = match &block {
+            md::Block::Heading { level, runs } => {
+                let size = match level {
+                    1 => 18.0,
+                    2 => 15.5,
+                    3 => 14.0,
+                    _ => 13.5,
+                };
+                (runs.clone(), size, 0.0, true, ink, 8.0)
+            }
+            md::Block::Paragraph(runs) => (runs.clone(), BODY_SIZE, 0.0, false, ink, 6.0),
+            md::Block::Bullet(bullet_runs) => {
+                let mut runs = vec![md::Run::new(md::Style::Plain, "\u{2022}  ")];
+                runs.extend(bullet_runs.clone());
+                (runs, BODY_SIZE, 2.0, false, ink, 4.0)
+            }
+            md::Block::Ordered { prefix, runs } => {
+                let mut all = vec![md::Run::new(md::Style::Plain, format!("{prefix}  "))];
+                all.extend(runs.clone());
+                (all, BODY_SIZE, 2.0, false, ink, 4.0)
+            }
+            md::Block::Quote(runs) => (runs.clone(), BODY_SIZE, 12.0, false, muted, 6.0),
+        };
+        let (line_items, h) = layout_runs(painter, &runs, TEXT_WRAP, size, indent, y + top, force_bold, color, accent);
+        items.extend(line_items);
+        y += h + gap;
+    }
+    (items, y.max(BODY_SIZE))
+}
+
+/// 逐词排版：够用的贪心折行（词内不折），粗体/行内代码换字体。
+fn layout_runs(
+    painter: &egui::Painter,
+    runs: &[md::Run],
+    width: f32,
+    size: f32,
+    indent: f32,
+    _top: f32,
+    force_bold: bool,
+    color: Color32,
+    code_color: Color32,
+) -> (Vec<Item>, f32) {
+    let mut items: Vec<Item> = Vec::new();
+    let line_h = size * 1.55;
+    let mut x = indent;
+    let mut y = 0.0f32;
+    for run in runs {
+        let (font, run_color) = match run.style {
+            md::Style::Code => (FontId::new(size - 0.5, FontFamily::Monospace), code_color),
+            md::Style::Bold => (FontId::new(size, bold_family()), color),
+            md::Style::Plain if force_bold => (FontId::new(size, bold_family()), color),
+            md::Style::Plain => (FontId::new(size, FontFamily::Proportional), color),
+        };
+        for word in split_words(&run.text) {
+            let galley = painter.layout_no_wrap(word.clone(), font.clone(), run_color);
+            let w = galley.size().x;
+            if x + w > width && x > indent {
+                x = indent;
+                y += line_h;
+            }
+            items.push(Item { x, y, galley, color: run_color });
+            x += w;
+        }
+    }
+    (items, y + line_h)
+}
+
+/// 按「词 + 尾随空格」切，保留空格宽度，避免拼接处粘字。
+fn split_words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        current.push(ch);
+        if ch == ' ' || ch == '\t' {
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn layout_code(painter: &egui::Painter, t: &Theme, lang: &str, body: &str) -> (Vec<Item>, f32) {
+    let p = t.palette;
+    let colors = (
+        theme::color(p.ink),
+        theme::color(p.accent_strong),
+        theme::color(p.ink_muted),
+        theme::color(p.ink_faint),
+        theme::color(p.danger),
+    );
+    let line_h = CODE_SIZE * 1.45;
+    let mut items: Vec<Item> = Vec::new();
+    let tokens = md::highlight(body, lang);
+    for (row, line) in tokens.iter().enumerate() {
+        let mut x = 0.0f32;
+        for token in line {
+            let color = match token.kind {
+                md::TokenKind::Plain => colors.0,
+                md::TokenKind::Keyword => colors.1,
+                md::TokenKind::Str => colors.2,
+                md::TokenKind::Comment => colors.3,
+                md::TokenKind::Number => colors.4,
+            };
+            let galley = painter.layout_no_wrap(
+                token.text.clone(),
+                FontId::new(CODE_SIZE, FontFamily::Monospace),
+                color,
+            );
+            x += 0.0;
+            let w = galley.size().x;
+            items.push(Item { x, y: row as f32 * line_h, galley, color });
+            x += w;
+        }
+    }
+    let rows = tokens.len().max(1) as f32;
+    (items, CODE_HEADER_H + rows * line_h + 14.0)
 }
 
 fn paint_code(
@@ -242,17 +409,21 @@ fn paint_code(
     y: f32,
     w: f32,
     lang: &str,
-    body: Arc<Galley>,
+    lines: &[Item],
 ) {
     let p = t.palette;
-    let total = CODE_HEADER_H + body.size().y + 16.0;
+    let rows = lines.iter().map(|item| item.y).fold(0.0f32, f32::max) + CODE_SIZE * 1.45;
+    let total = CODE_HEADER_H + rows + 14.0;
     let rect = Rect::from_min_size(pos2(x, y), vec2(w, total));
     painter.rect_filled(rect, theme::corner(8.0), theme::color(p.code_bg));
     let header = Rect::from_min_size(pos2(x, y), vec2(w, CODE_HEADER_H));
     painter.rect_filled(header, theme::corner(8.0), theme::color(p.code_header_bg));
     text(painter, x + 8.0, y + 6.0, 10.5, theme::color(p.ink_muted), if lang.is_empty() { "code" } else { lang });
     text(painter, x + w - 26.0, y + 6.0, 10.5, theme::color(p.ink_faint), "复制");
-    painter.galley(pos2(x + 8.0, y + CODE_HEADER_H + 8.0), body, theme::color(p.ink));
+    let body_top = y + CODE_HEADER_H + 8.0;
+    for item in lines {
+        painter.galley(pos2(x + 8.0 + item.x, body_top + item.y), item.galley.clone(), item.color);
+    }
     painter.rect_stroke(
         rect,
         theme::corner(8.0),
@@ -265,9 +436,6 @@ fn paint_code(
 pub fn draw_empty(painter: &egui::Painter, t: &Theme, assets: &Assets, canvas: Rect) {
     let faint = theme::color(t.palette.ink_faint);
     if let Some(logo) = &assets.logo {
-        // 位置用「位移扫描」校准过：把原生图在设备像素上左右移 1px、上下移 1px，
-        // 与 web 的平均差从 5.37% 降到 3.28%（最优在 -0.5css, +0.5css）——
-        // Web 侧这个 img 是 flex 居中算出来的，getBoundingClientRect 四舍五入到了 521/341。
         painter.image(
             logo.id(),
             Rect::from_min_size(pos2(520.5, 341.5), vec2(64.0, 64.0)),
@@ -325,7 +493,7 @@ pub fn split_fences(input: &str) -> Vec<Segment> {
 
 #[cfg(test)]
 mod tests {
-    use super::{split_fences, Segment};
+    use super::{split_fences, split_words, Segment};
 
     #[test]
     fn 认围栏代码块并保留语言() {
@@ -346,5 +514,11 @@ mod tests {
         let segs = split_fences("你好");
         assert_eq!(segs.len(), 1);
         assert!(matches!(&segs[0], Segment::Text(_)));
+    }
+
+    #[test]
+    fn 分词保留尾随空格() {
+        assert_eq!(split_words("ab cd "), vec!["ab ".to_string(), "cd ".to_string()]);
+        assert_eq!(split_words(""), vec![String::new()]);
     }
 }

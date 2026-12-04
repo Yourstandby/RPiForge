@@ -15,6 +15,7 @@ mod fileio;
 mod fonts;
 mod git;
 mod icons;
+mod markdown;
 mod rail;
 mod runtime;
 mod sessions;
