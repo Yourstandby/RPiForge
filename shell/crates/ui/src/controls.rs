@@ -652,6 +652,16 @@ pub fn apply(
         just_opened = open != Open::None;
     }
 
+    // 任务面板里点的「允许/拒绝」也走这条通道（面板只写意图，派发在这里做）
+    let panel_answer: Option<(String, bool)> = ctx
+        .data(|d| d.get_temp(egui::Id::new("rpiforge-io-answer")));
+    if let Some((id, allow)) = panel_answer {
+        if let Some(handle) = handle {
+            handle.answer_io(id, allow);
+        }
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-io-answer"), Option::<(String, bool)>::None));
+    }
+
     // ---- 审批卡片（询问档）：内核在等应答，不点就一直挂着 ----
     if let Some(first) = snap.control.pending_io.first() {
         let card = APPROVAL_RECT;

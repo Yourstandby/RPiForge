@@ -119,8 +119,24 @@ pub fn draw(
             y += 6.0;
             text(painter, left, y, 10.5, faint, &format!("待批准 {} 条", snap.control.pending_io.len()));
             for pending in snap.control.pending_io.iter().take(4) {
-                y += 16.0;
+                y += 18.0;
                 text(painter, left + 8.0, y, 10.5, muted, &crate::controls::shorten_path(&pending.summary));
+                let allow = Rect::from_min_size(pos2(rect.right() - 96.0, y - 3.0), vec2(40.0, 16.0));
+                let deny = Rect::from_min_size(pos2(rect.right() - 50.0, y - 3.0), vec2(40.0, 16.0));
+                painter.rect_filled(allow, theme::corner(4.0), theme::color(p.accent_soft));
+                painter.rect_filled(deny, theme::corner(4.0), theme::color(p.bg_selected));
+                text(painter, allow.left() + 8.0, allow.top() + 1.0, 10.5, theme::color(p.accent_strong), "允许");
+                text(painter, deny.left() + 8.0, deny.top() + 1.0, 10.5, theme::color(p.ink_muted), "拒绝");
+                if ui.interact(allow, egui::Id::new(("panel-allow", pending.id.as_str())), egui::Sense::click()).clicked() {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new("rpiforge-io-answer"), (pending.id.clone(), true))
+                    });
+                }
+                if ui.interact(deny, egui::Id::new(("panel-deny", pending.id.as_str())), egui::Sense::click()).clicked() {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new("rpiforge-io-answer"), (pending.id.clone(), false))
+                    });
+                }
             }
         }
         5 => {
