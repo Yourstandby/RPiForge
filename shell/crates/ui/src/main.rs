@@ -154,6 +154,10 @@ struct App {
     draft: String,
     /// 会话列表（只在 live 模式下扫描磁盘；shot 模式必须保持空，否则金图基线会漂）
     sessions: Vec<sessions::SessionRow>,
+    /// 侧栏搜索框内容（过滤会话列表）
+    filter: String,
+    /// 右栏选中的项（0 = 顶部按钮，1.. = 功能项；默认 1 与设计稿的选中位置一致）
+    rail_active: usize,
     active: Option<String>,
     /// 切换会话时要用它重启内核
     kernel: Option<PathBuf>,
@@ -178,6 +182,30 @@ impl App {
             }
         }
         self.sessions = rows;
+    }
+
+    /// 新建会话：清空转录、丢掉旧内核会话、重启一个不带 resume 的内核。
+    /// Web 侧「侧栏新建会话」与「关闭标签页 ×」都归到这里。
+    fn new_session(&mut self) {
+        if let Some(shared) = &self.shared {
+            state::reset_for_new_session(shared);
+        }
+        self.handle = None;
+        if let (Some(kernel), Some(shared)) = (&self.kernel, &self.shared) {
+            self.handle = Some(runtime::start(
+                runtime::RuntimeConfig {
+                    kernel: kernel.clone(),
+                    session_dir: self.session_dir.clone(),
+                    cwd: self.cwd.clone(),
+                    model: self.model.clone(),
+                    resume: None,
+                },
+                shared.clone(),
+            ));
+        }
+        self.active = None;
+        self.view = transcript::View::default();
+        self.refresh_sessions();
     }
 
     /// 切到某个历史会话：回填转录 + 带 resume 重启内核。
@@ -296,6 +324,16 @@ impl eframe::App for App {
         });
         let scroll = transcript::ScrollInput { wheel, to_home: home, to_end: end };
 
+        // 搜索过滤：标题/轮数匹配即可（Web 侧按项目名+会话名匹配）
+        let needle = self.filter.trim().to_lowercase();
+        let _ = &needle;
+        let visible_sessions: Vec<sessions::SessionRow> = self
+            .sessions
+            .iter()
+            .filter(|row| sessions::matches(&self.filter, row))
+            .cloned()
+            .collect();
+
         let draw_start = Instant::now();
         let outcome = shell::draw(
             ui,
@@ -306,8 +344,10 @@ impl eframe::App for App {
             &mut self.view,
             scroll,
             self.render,
-            &self.sessions,
+            &visible_sessions,
             self.active.as_deref(),
+            &mut self.filter,
+            self.rail_active,
         );
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = outcome.send {
@@ -321,11 +361,22 @@ impl eframe::App for App {
                 }
             }
             if let Some(handle) = &self.handle {
-                let _ = handle.prompt_tx.send(text);
+                handle.prompt(text);
             }
         }
         if let Some(id) = outcome.switch {
             self.switch_to(id);
+        }
+        if outcome.new_session {
+            self.new_session();
+        }
+        if let Some(index) = outcome.rail {
+            self.rail_active = index;
+        }
+        if outcome.abort {
+            if let Some(handle) = &self.handle {
+                handle.abort();
+            }
         }
 
         self.frames += 1;
@@ -446,7 +497,7 @@ fn main() -> eframe::Result {
     // 通道无界，先发出去也没问题：接收端在内核线程里等
     if let (Some(handle), Some(text)) = (&handle, &args.prompt) {
         println!("自动 prompt：{text}");
-        let _ = handle.prompt_tx.send(text.clone());
+        handle.prompt(text.clone());
     }
 
     let snapshot = shared.lock().map(|g| g.snapshot()).unwrap_or_else(|_| state::Snapshot::idle(&session_dir));
@@ -491,6 +542,8 @@ fn main() -> eframe::Result {
                 live,
                 draft: String::new(),
                 sessions: Vec::new(),
+                filter: String::new(),
+                rail_active: 1,
                 active: None,
                 kernel: kernel_for_app.clone(),
                 cwd: cwd_for_app.clone(),

@@ -190,9 +190,14 @@ pub fn draw(
     render: crate::transcript::RenderOptions,
     sessions: &[crate::sessions::SessionRow],
     active: Option<&str>,
+    filter: &mut String,
+    rail_active: usize,
 ) -> ShellOutcome {
     let p = t.palette;
     let mut send: Option<String> = None;
+    let mut new_session = false;
+    let mut rail = None;
+    let mut composer_abort = false;
     let mut switch: Option<String> = None;
     {
             let painter = ui.painter().clone();
@@ -246,9 +251,25 @@ pub fn draw(
             painter.rect_stroke(nb, theme::corner(8.0), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
             // 按钮里的加号图标由 icons.rs 按真实 path 画（这里再画一遍就是双重绘制）
             text_b(&painter, 92.0, 56.0, 14.0, ink, "新建会话");
+            // Web 里这是 <button>：点了开新会话（空转录 + 新内核会话）
+            if ui.interact(nb, egui::Id::new("sidebar-new-session"), egui::Sense::click()).clicked() {
+                new_session = true;
+            }
             // 折叠侧栏 / 放大镜 / 段标题右侧两个小图标 —— 全部由 icons.rs 按真实 svg path 画，
             // 这里只留输入框的占位文字（图标是图形，不该手搓近似）
-            text(&painter, 38.0, 98.0, 12.5, faint, "搜索项目和会话…");
+            // 侧栏搜索：真实输入框（IME 由 egui 处理），空且未聚焦时画占位文字（与基线一致）
+            let search_rect = Rect::from_min_size(pos2(38.0, 90.0), vec2(203.0, 30.0));
+            let search = ui.put(
+                search_rect,
+                egui::TextEdit::singleline(filter)
+                    .frame(egui::Frame::NONE)
+                    .font(egui::FontId::new(12.5, egui::FontFamily::Proportional))
+                    .text_color(ink)
+                    .margin(egui::Margin::symmetric(0, 0)),
+            );
+            if filter.is_empty() && !search.has_focus() {
+                text(&painter, 38.0, 98.0, 12.5, faint, "搜索项目和会话…");
+            }
             text_b(&painter, 12.0, 136.0, 11.0, faint, "项目");
             if sessions.is_empty() {
                 // 空侧栏提示框：DOM 量到 (8,168) 243×38
@@ -304,6 +325,11 @@ pub fn draw(
             let x_icon = Rect::from_min_size(pos2(362.0, 51.0), vec2(11.0, 11.0));
             painter.line_segment([x_icon.left_top(), x_icon.right_bottom()], egui::Stroke::new(1.0, faint));
             painter.line_segment([x_icon.right_top(), x_icon.left_bottom()], egui::Stroke::new(1.0, faint));
+            // 关闭标签页：Web 点 × 关掉当前会话标签（这里等价于回到新会话）
+            let close_hit = Rect::from_min_size(pos2(358.0, 47.0), vec2(18.0, 18.0));
+            if ui.interact(close_hit, egui::Id::new("tab-close"), egui::Sense::click()).clicked() {
+                new_session = true;
+            }
             // 深色下这两个按钮有 bg-selected 底（浅色没有）：关闭按钮 18×18 r4、右端 28×28 r6。
             // DOM 实测：浅色两项都是 bg=-，深色是 rgb(30,44,69)=bg-selected —— 只在深色画。
             if dark {
@@ -360,7 +386,9 @@ pub fn draw(
             // 空态与 Composer 各自成模块（路径独立，后续可并行改）
             crate::transcript::draw(&painter, t, assets, canvas, snap, view, scroll, render);
             // Composer 要拿 &mut Ui 放真正的输入框（IME 靠它），所以在这里消化掉发送动作
-            send = crate::composer::draw(ui, &painter, t, snap, draft).send;
+            let outcome = crate::composer::draw(ui, &painter, t, snap, draft);
+            send = outcome.send;
+            composer_abort = outcome.abort;
 
 
             // ---- 右：面板 475×844 @x845 ----
@@ -378,12 +406,19 @@ pub fn draw(
             text(&painter, right.left() + RAIL_W + 12.0, 46.0, 11.0, faint, "暂无项目");
 
             // 右栏选中态层（任务 rail：背景 + 指示条）
-            crate::rail::draw(&painter, t);
+            crate::rail::draw(&painter, t, rail_active);
+            rail = crate::rail::hit(ui);
 
             // 图标最后画：几何与位置都来自 Web 侧 DOM（icons.rs 由 export-icons.mjs 生成）
             crate::svg::draw_all(&painter, t);
     }
-    ShellOutcome { send, switch }
+    ShellOutcome {
+        send,
+        switch,
+        new_session,
+        rail,
+        abort: composer_abort,
+    }
 }
 
 /// 壳这一帧产生的交互结果。
@@ -393,4 +428,10 @@ pub struct ShellOutcome {
     pub send: Option<String>,
     /// 要切换到的会话 id
     pub switch: Option<String>,
+    /// 新建会话（侧栏按钮 / 关闭标签页都走它）
+    pub new_session: bool,
+    /// 右栏点了哪一项
+    pub rail: Option<usize>,
+    /// 运行中点了停止键
+    pub abort: bool,
 }

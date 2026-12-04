@@ -29,6 +29,8 @@ const SEND_OFF_LIGHT: Color32 = Color32::from_rgb(0xe9, 0xe9, 0xe5);
 const SEND_OFF_DARK: Color32 = Color32::from_rgb(0x2e, 0x33, 0x3c);
 
 pub struct ComposerOutcome {
+    /// 运行中点了停止键（对应内核的 abort）
+    pub abort: bool,
     /// 要发给内核的文本（Enter 且非空且引擎就绪）
     pub send: Option<String>,
     pub focused: bool,
@@ -118,8 +120,26 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     }
 
     // ---- 发送键 ----
+    // Web 行为：agent 运行中这颗键变成「停止」，点了就 abort。
+    let running = snap.running();
+    let mut abort = false;
+    if hit_send && running {
+        abort = true;
+    }
+    // Esc 也能停（Web 侧同一习惯）
+    if running && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        abort = true;
+    }
     let can_send = ready && send.is_some();
-    if ready {
+    if running {
+        // 停止键：强调色圆 + 白色方块
+        painter.circle_filled(pos2(785.0, 543.0), 14.0, theme::color(p.accent));
+        painter.rect_filled(
+            Rect::from_min_size(pos2(780.0, 538.0), vec2(10.0, 10.0)),
+            theme::corner(2.0),
+            Color32::WHITE,
+        );
+    } else if ready {
         let accent = theme::color(p.accent);
         painter.circle_filled(pos2(785.0, 543.0), 14.0, if can_send { accent } else { theme::color(p.accent_soft) });
         painter.line_segment([pos2(785.0, 548.0), pos2(785.0, 538.0)], egui::Stroke::new(1.6, Color32::WHITE));
@@ -135,7 +155,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // 图标由 icons.rs 画；标签文字（Agent 模式 / 计划模式 / 思考强度）在 Web 里是 svg 旁边的
     // 11px 文本，DOM 里没有独立 text 节点（在 button 内部），所以这里不画。
 
-    ComposerOutcome { send, focused }
+    ComposerOutcome { send, focused, abort }
 }
 
 /// Enter 发送的判定（抽成纯函数是为了能单测：IME 组字/修饰键/空文本/引擎未就绪都不发）。

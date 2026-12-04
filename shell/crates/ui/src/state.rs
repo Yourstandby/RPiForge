@@ -91,6 +91,46 @@ impl UiState {
 
 pub type Shared = Arc<Mutex<UiState>>;
 
+/// 新建会话时重置界面状态（清转录、清流式、清错误、bump revision）。
+/// 抽出来是为了能单测：漏清一个字段，切会话后就会看到上一个会话的残留。
+pub fn reset_for_new_session(shared: &Shared) {
+    if let Ok(mut guard) = shared.lock() {
+        guard.messages = Arc::new(Vec::new());
+        guard.streaming = Arc::from("");
+        guard.revision += 1;
+        guard.prompt_error = None;
+        guard.events = 0;
+        guard.last_event.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 新建会话会清空转录与流式状态() {
+        let shared = UiState::shared(std::path::PathBuf::from("/tmp"));
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.messages = Arc::new(vec![Message { role: Role::User, text: "旧".into() }]);
+            guard.streaming = Arc::from("写一半");
+            guard.events = 9;
+            guard.last_event = "message_update".into();
+            guard.prompt_error = Some("上一个错误".into());
+        }
+        let before = shared.lock().unwrap().revision;
+        reset_for_new_session(&shared);
+        let snap = shared.lock().unwrap().snapshot();
+        assert!(snap.messages.is_empty(), "消息没清干净");
+        assert!(snap.streaming.is_empty(), "流式没清干净");
+        assert_eq!(snap.events, 0);
+        assert!(snap.last_event.is_empty());
+        assert!(snap.prompt_error.is_none());
+        assert_eq!(snap.revision, before + 1, "revision 要 +1 让排版缓存失效");
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub engine: Engine,
@@ -113,6 +153,11 @@ impl Snapshot {
 
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.streaming.trim().is_empty()
+    }
+
+    /// 引擎在跑（有流式输出或刚发出还没回）——发送键这时是「停止」。
+    pub fn running(&self) -> bool {
+        !self.streaming.trim().is_empty()
     }
 
     /// 消息数量：转录的虚拟化按它判断缓存是否过期（配合 revision）

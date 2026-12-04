@@ -50,6 +50,13 @@ impl SessionRow {
     }
 }
 
+/// 搜索过滤：标题包含关键词（大小写不敏感）。空关键词全通过。
+/// 抽成纯函数是为了能单测——Web 侧搜索框按项目名 + 会话名匹配。
+pub fn matches(filter: &str, row: &SessionRow) -> bool {
+    let needle = filter.trim().to_lowercase();
+    needle.is_empty() || row.title.to_lowercase().contains(&needle)
+}
+
 fn is_session_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     name.ends_with(".jsonl") && !name.ends_with(".progress.jsonl")
@@ -195,6 +202,21 @@ mod tests {
         let title = truncate(&format!("{long}\n第二行"), 42);
         assert!(title.chars().count() <= 43);
         assert!(!title.contains('\n'));
+    }
+
+    #[test]
+    fn 搜索按标题过滤且空关键词全通过() {
+        let row = SessionRow {
+            id: "s1".into(),
+            file: PathBuf::from("/tmp/s1.jsonl"),
+            title: "把工具条补齐".into(),
+            turns: 2,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        assert!(matches("", &row));
+        assert!(matches("  ", &row));
+        assert!(matches("工具条", &row));
+        assert!(!matches("别的", &row));
     }
 
     #[test]

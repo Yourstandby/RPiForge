@@ -29,14 +29,30 @@ pub struct RuntimeConfig {
     pub resume: Option<PathBuf>,
 }
 
-/// 界面 → 内核 的单向命令通道（目前只有 prompt）。
+/// 界面 → 内核 的命令。
+#[derive(Debug, Clone)]
+pub enum KernelCommand {
+    Prompt(String),
+    Abort,
+}
+
 #[derive(Clone)]
 pub struct RuntimeHandle {
-    pub prompt_tx: UnboundedSender<String>,
+    pub tx: UnboundedSender<KernelCommand>,
+}
+
+impl RuntimeHandle {
+    pub fn prompt(&self, text: impl Into<String>) {
+        let _ = self.tx.send(KernelCommand::Prompt(text.into()));
+    }
+
+    pub fn abort(&self) {
+        let _ = self.tx.send(KernelCommand::Abort);
+    }
 }
 
 pub fn start(config: RuntimeConfig, state: Shared) -> RuntimeHandle {
-    let (prompt_tx, prompt_rx) = unbounded_channel::<String>();
+    let (prompt_tx, prompt_rx) = unbounded_channel::<KernelCommand>();
     let session_dir = config.session_dir.clone();
     std::thread::Builder::new()
         .name("rpiforge-kernel".into())
@@ -55,7 +71,7 @@ pub fn start(config: RuntimeConfig, state: Shared) -> RuntimeHandle {
             runtime.block_on(drive(config, state, prompt_rx));
         })
         .expect("内核线程启动失败");
-    RuntimeHandle { prompt_tx }
+    RuntimeHandle { tx: prompt_tx }
 }
 
 fn set_failed(state: &Shared, reason: String) {
@@ -64,7 +80,7 @@ fn set_failed(state: &Shared, reason: String) {
     }
 }
 
-async fn drive(config: RuntimeConfig, state: Shared, mut prompt_rx: UnboundedReceiver<String>) {
+async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiver<KernelCommand>) {
     let mut options = LaunchOptions::new(&config.session_dir, &config.cwd);
     if let Some(resume) = &config.resume {
         options = options.with_resume(resume.clone());
@@ -110,12 +126,20 @@ async fn drive(config: RuntimeConfig, state: Shared, mut prompt_rx: UnboundedRec
                     return;
                 }
             },
-            text = prompt_rx.recv() => match text {
-                Some(text) => {
+            cmd = cmd_rx.recv() => match cmd {
+                Some(KernelCommand::Prompt(text)) => {
                     let result = session.call(json!({ "type": "prompt", "message": text })).await;
                     // 用户消息由界面乐观上屏（main.rs），这里只记错误，避免重复一条
                     if let Ok(mut guard) = state.lock() {
                         guard.prompt_error = result.err().map(|e| e.to_string());
+                    }
+                }
+                // Web 侧发送键在「运行中」变成停止键，对应内核的 abort
+                Some(KernelCommand::Abort) => {
+                    let result = session.call(json!({ "type": "abort" })).await;
+                    if let Ok(mut guard) = state.lock() {
+                        guard.prompt_error = result.err().map(|e| e.to_string());
+                        guard.last_event = "abort".to_string();
                     }
                 }
                 None => return,
