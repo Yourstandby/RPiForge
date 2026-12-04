@@ -71,3 +71,31 @@ setTimeout(() => {
   })();
 }, 3000);
 
+
+// 移植期：每 5 秒把「焦点在哪、输入框里有什么」写进日志，用于验证 UI 驱动是否到位。
+setInterval(() => {
+  const active = document.activeElement as HTMLElement | null;
+  const areas = [...document.querySelectorAll("textarea, input[type=text]")]
+    .slice(0, 3)
+    .map((node) => {
+      const el = node as HTMLTextAreaElement;
+      return `${el.tagName.toLowerCase()}[${el.value ? el.value.slice(0, 40) : ""}]`;
+    })
+    .join(",");
+  const label = active ? `${active.tagName.toLowerCase()}${active.className && typeof active.className === "string" ? "." + active.className.split(/\s+/)[0] : ""}` : "none";
+  void invoke("debug_log", { line: `tick active=${label} inputs=${areas || "-"} textLen=${document.body.innerText.length}` }).catch(() => {});
+}, 5000);
+
+// 逐个输入框的几何：用于把 CSS 坐标换算成屏幕物理坐标（我这边看不到窗口，只能靠它）。
+setInterval(() => {
+  const rects = [...document.querySelectorAll("textarea")]
+    .slice(0, 2)
+    .map((node) => {
+      const r = (node as HTMLElement).getBoundingClientRect();
+      return `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)}x${Math.round(r.height)}`;
+    })
+    .join(" | ");
+  void invoke("debug_log", {
+    line: `rect textareas=${rects || "-"} dpr=${window.devicePixelRatio} inner=${window.innerWidth}x${window.innerHeight}`,
+  }).catch(() => {});
+}, 6000);

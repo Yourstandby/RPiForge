@@ -33,7 +33,27 @@ pub async fn handle(
 
     // ---- 健康与就绪 ----
     if method == "GET" && route == "/api/health" {
-        return ok(json!({ "ok": true, "engine": "rpi", "bridged": true }));
+        // 形状照 PiForge 的 useHostHealth：它只认 `host: "ok"` —— 少这个字段，
+        // 界面就永远停在「后台引擎启动中」，发送按钮一直是禁用的（踩过）。
+        let sessions = state.ids().len();
+        return ok(json!({
+            "ok": true,
+            "host": "ok",
+            "hostState": "ready",
+            "hostDetail": {
+                "engine": "rpi",
+                "piBaseline": rpiforge_core_rpc::PI_BASELINE,
+                "binary": crate::commands::CoreStatus {
+                    binary: String::new(),
+                    pi_baseline: rpiforge_core_rpc::PI_BASELINE.to_string(),
+                    session_count: sessions,
+                }.binary,
+                "sessions": sessions,
+                "pid": std::process::id(),
+            },
+            "engine": "rpi",
+            "bridged": true,
+        }));
     }
 
     // ---- 会话列表 / 单个会话 ----
@@ -188,15 +208,19 @@ fn transcript_response(state: &AppState, session_id: &str) -> ApiResponse {
 
 async fn agent_new(app: &AppHandle, state: &AppState, payload: &Value) -> ApiResponse {
     let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("").to_string();
+    // UI 会带它自己选中的模型；没选时允许用环境变量兜底（开发/离线冒烟：
+    // RPI_FORGE_DEV_PROVIDER=mock RPI_FORGE_DEV_MODEL=smoke-model）。
     let provider = payload
         .get("provider")
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| std::env::var("RPI_FORGE_DEV_PROVIDER").ok());
     let model = payload
         .get("modelId")
         .or_else(|| payload.get("model"))
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| std::env::var("RPI_FORGE_DEV_MODEL").ok());
 
     let info = match create_session(app, state, Some(cwd), None, provider, model).await {
         Ok(info) => info,
