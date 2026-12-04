@@ -243,4 +243,27 @@ Web 落在常规与 YaHei Bold 之间（Chrome 对 CJK bold 的渲染比真 Bold
 同时删掉了一批「凭空造」的装饰：卡内工具行与底部工具条的 6 个按钮在 Web 里**没有边框**，
 之前我给它们画了 1px 方框；侧栏的加号/折叠/放大镜图标我手搓了近似版，而 icons.rs 里本来就有
 真实 path —— 双重绘制。这些都删了，那一带的 Δ 立刻下来。
-## 逐元素审计（parity）：SSIM 说不出「哪个元素没画」\n\n门禁只知道「整体 0.976」，说不出缺的是哪一行。工具里加了第二个 bin：\n\n    cargo run -p rpiforge-golden --bin parity -- \n      --dom build/golden/actual/dom-shell-light.json \n      --web build/golden/actual/shell-light.png.b64 \n      --native build/golden/native/shell-light.png.b64 \n      --out docs/dev/ui-parity.md\n\n做法：把 Web 的 DOM 快照当清单，对每个叶子节点（有文字 / 按钮 / 输入框 / 图片，\n容器节点先按深度算掉）在两张截图里各量一次「对比像素占比」（与整块中位亮度差 > 18 的像素）。\n输出三类：缺元素（Web 有、原生几乎没有）、多画（原生有、Web 没有）、偏差 > 3 个百分点。\n\n两条踩过的坑，写下来免得再踩：\n\n1. 容器不能参与比对：按钮本身没有墨迹（图标是子节点），拿按钮矩形比会把原生判成「多画」。\n   所以先用「下一个节点的深度更大」算掉所有容器。\n2. 阈值不能取大：Web 的 disabled 图标是 opacity-50 的淡灰，对比度只有 50 上下。\n   阈值 50 时整行工具按钮被判成「Web 没画」，改 18 才正确识别。\n\n结论（当前）：浅色 0 缺元素 / 0 多画 / 5 处偏差；深色最初的 3 处「缺元素」是工具条按钮\n缺实底（DOM 量到 rgb(39,44,52)），补上后深色 ssim 0.9717 → 0.9723、平均差 0.7047% → 0.6905%。\n\n
+
+## 逐元素审计（parity）：SSIM 说不出「哪个元素没画」
+
+门禁只知道「整体 0.976」，说不出缺的是哪一行。工具里加了第二个 bin：
+
+    cargo run -p rpiforge-golden --bin parity -- \
+      --dom build/golden/actual/dom-shell-light.json \
+      --web build/golden/actual/shell-light.png.b64 \
+      --native build/golden/native/shell-light.png.b64 \
+      --out docs/dev/ui-parity.md
+
+做法：把 Web 的 DOM 快照当清单，对每个叶子节点（有文字 / 按钮 / 输入框 / 图片，
+容器节点先按深度算掉）在两张截图里各量一次「对比像素占比」（与整块中位亮度差 > 18 的像素）。
+输出三类：缺元素（Web 有、原生几乎没有）、多画（原生有、Web 没有）、偏差 > 3 个百分点。
+
+两条踩过的坑，写下来免得再踩：
+
+1. 容器不能参与比对：按钮本身没有墨迹（图标是子节点），拿按钮矩形比会把原生判成「多画」。
+   所以先用「下一个节点的深度更大」算掉所有容器。
+2. 阈值不能取大：Web 的 disabled 图标是 opacity-50 的淡灰，对比度只有 50 上下。
+   阈值 50 时整行工具按钮被判成「Web 没画」，改 18 才正确识别。
+
+结论（当前）：浅色 0 缺元素 / 0 多画 / 5 处偏差；深色最初的 3 处「缺元素」是工具条按钮
+缺实底（DOM 量到 rgb(39,44,52)），补上后深色 ssim 0.9717 → 0.9723、平均差 0.7047% → 0.6905%。
