@@ -624,9 +624,12 @@ pub fn draw(
             );
             // 右栏内容：有 git 数据就画改动清单（只有 live 模式会去读 git，
             // shot 模式读不到 → 仍画「暂无项目」，金图基线不变）
-            let git_data: Option<(crate::git::Summary, std::path::PathBuf)> = ui
+            // 右栏所有数据来自后台线程的快照（绘制线程不做 IO，点击才不会卡在磁盘上）
+            let bg_view: crate::bg::BgView = ui
                 .ctx()
-                .data(|d| d.get_temp(egui::Id::new("rpiforge-git-summary")));
+                .data(|d| d.get_temp(crate::bg::view_id()))
+                .unwrap_or_default();
+            let git_data = bg_view.git.clone();
             // 面板内容必须跟选中项一致：只有「文件」这一项（默认选中）用 git 数据渲染，
             // 别的项还没做，就明说「还没做」，而不是把 Git 面板贴到每一项上。
             // 面板选择：rail 的「文件」项默认看文件面板；点工具条 Git 按钮可切到 Git 面板
@@ -654,7 +657,28 @@ pub fn draw(
                     .ctx()
                     .data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd")))
                 {
-                    crate::files::draw_tab(ui, &painter, t, panel, &cwd);
+                    let actions = crate::files::draw_tab(
+                        ui,
+                        &painter,
+                        t,
+                        panel,
+                        &cwd,
+                        &bg_view.files,
+                        bg_view.preview.as_ref().map(|text| text.as_str()),
+                    );
+                    // 取数请求写进队列，main 每帧统一派给后台线程
+                    let mut requests: Vec<crate::bg::Job> = ui
+                        .ctx()
+                        .data(|d| d.get_temp(crate::bg::request_id()))
+                        .unwrap_or_default();
+                    if let Some(path) = actions.preview {
+                        requests.push(crate::bg::Job::Preview(path));
+                    }
+                    if actions.back {
+                        requests.push(crate::bg::Job::Preview(std::path::PathBuf::new()));
+                    }
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(crate::bg::request_id(), requests));
                 }
             }
             match git_data.as_ref() {

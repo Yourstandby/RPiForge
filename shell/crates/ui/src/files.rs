@@ -93,13 +93,23 @@ pub fn query_id() -> egui::Id {
 }
 
 /// 画整个 files 标签：搜索框 / 树 / 预览（点文件进入预览，预览里可返回）
+/// 这一帧产生的动作（由 shell 写进 ShellOutcome，main 再派给后台线程）
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Actions {
+    pub preview: Option<std::path::PathBuf>,
+    pub back: bool,
+}
+
 pub fn draw_tab(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     t: &Theme,
     rect: Rect,
     cwd: &Path,
-) {
+    all: &[String],
+    preview: Option<&str>,
+) -> Actions {
+    let mut actions = Actions::default();
     let p = t.palette;
     let ink = theme::color(p.ink);
     let muted = theme::color(p.ink_muted);
@@ -107,10 +117,10 @@ pub fn draw_tab(
 
     let mut query: String = ui.ctx().data(|d| d.get_temp(query_id())).unwrap_or_default();
     let mut collapsed: Vec<String> = ui.ctx().data(|d| d.get_temp(collapsed_id())).unwrap_or_default();
-    let preview: Option<String> = ui.ctx().data(|d| d.get_temp(preview_id()));
+
 
     // 预览态：整块换成文件内容 + 返回
-    if let Some(path) = &preview {
+    if let Some(body) = preview {
         let back = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(56.0, 20.0));
         let resp = ui.interact(back, egui::Id::new("rpiforge-files-back"), egui::Sense::click());
         if resp.hovered() {
@@ -123,17 +133,14 @@ pub fn draw_tab(
             back.top() + 3.0,
             11.0,
             faint,
-            &crate::git::shorten(path, 34),
+            &crate::git::shorten(&cwd.to_string_lossy(), 30),
         );
         if resp.clicked() {
-            ui.ctx().data_mut(|d| d.insert_temp(preview_id(), Option::<String>::None));
+            actions.back = true;
         }
         let body_top = rect.top() + 32.0;
         let line_h = 14.0;
-        let lines = match read_preview(&cwd.join(path), ((rect.bottom() - body_top) / line_h) as usize) {
-            Ok(lines) => lines,
-            Err(error) => vec![format!("读不出来：{error}")],
-        };
+        let lines: Vec<String> = body.lines().map(str::to_string).collect();
         let clipped = painter.with_clip_rect(rect);
         let mut y = body_top;
         for (index, line) in lines.iter().enumerate() {
@@ -142,7 +149,7 @@ pub fn draw_tab(
             clipped.text(pos2(rect.left() + 44.0, y), egui::Align2::LEFT_TOP, line, egui::FontId::new(11.0, egui::FontFamily::Monospace), muted);
             y += line_h;
         }
-        return;
+        return actions;
     }
 
     // 搜索框
@@ -164,7 +171,6 @@ pub fn draw_tab(
     ui.ctx().data_mut(|d| d.insert_temp(query_id(), query.clone()));
 
     // 树
-    let all = crate::git::list_files(cwd);
     let needle = query.trim().to_lowercase();
     let filtered: Vec<String> = all
         .iter()
@@ -214,11 +220,12 @@ pub fn draw_tab(
         } else {
             text(painter, x, y, 11.0, muted, &node.name);
             if resp.clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(preview_id(), Some(node.path.clone())));
+                actions.preview = Some(cwd.join(&node.path));
             }
         }
         y += row_h;
     }
+    actions
 }
 
 #[cfg(test)]

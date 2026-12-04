@@ -271,11 +271,17 @@ pub fn draw_panel(
         let cached = ui
             .ctx()
             .data(|d| d.get_temp::<(String, Vec<DiffLine>)>(cache_key));
+        // 缓存命中就复用（**空 diff 也算命中**：之前空结果会被判成 miss，
+        // 于是没有改动的文件每帧都 fork 一次 git）
+        let now = std::time::Instant::now();
         let lines = match cached {
-            Some((cached_path, lines)) if cached_path == path && !lines.is_empty() => lines,
+            Some((cached_path, lines)) if cached_path == path => lines,
             _ => {
                 let lines = diff(cwd, &path);
-                ui.ctx().data_mut(|d| d.insert_temp(cache_key, (path.clone(), lines.clone())));
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(cache_key, (path.clone(), lines.clone()));
+                    d.insert_temp(egui::Id::new("rpiforge-git-diff-at"), now);
+                });
                 lines
             }
         };

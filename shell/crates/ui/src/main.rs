@@ -9,6 +9,7 @@
 //! 一旦 shot 顺手起了内核，画面会随引擎状态漂，门禁就不再是「同一帧」的对比。
 
 mod assets;
+mod bg;
 mod composer;
 mod controls;
 mod desktop;
@@ -198,6 +199,8 @@ struct App {
     render: transcript::RenderOptions,
     samples: Vec<f32>,
     bench_frames: usize,
+    /// 后台取数（扫会话、fork git、读预览、算 journal 统计）
+    background: bg::Background,
     /// 上次已经响过的轮次计数（0 = 还没响过）
     last_beep: u64,
 }
@@ -237,7 +240,7 @@ impl App {
         }
         self.active = None;
         self.view = transcript::View::default();
-        self.refresh_sessions();
+        // 会话列表由后台线程按 TTL 刷新（见 bg.rs），这里不再扫盘
     }
 
     /// 切到某个历史会话：回填转录 + 带 resume 重启内核。
@@ -270,7 +273,7 @@ impl App {
             ));
         }
         self.active = Some(id);
-        // 换会话要重建排版缓存并贴底
+        // 换会话要重建排版缓存并贴底（会话列表交给后台刷新）
         self.view = transcript::View::default();
     }
 
@@ -340,15 +343,40 @@ impl eframe::App for App {
         }
         // @ 引用补全要知道工作目录（composer 只拿到 painter，不从参数里再加一层）
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-cwd"), self.cwd.clone()));
-        if self.live && (self.frames == 0 || self.frames % 120 == 0) {
-            self.refresh_sessions();
-            // 右栏 git 面板：每 120 帧读一次（fork git 在 Windows 上 ~30ms，不能每帧做）
-            if let Some(summary) = git::summary(&self.cwd) {
-                ctx.data_mut(|d| {
-                    d.insert_temp(egui::Id::new("rpiforge-git-summary"), (summary, self.cwd.clone()))
-                });
+
+        // ---- 后台取数：请求 → 工作线程；结果快照每帧读一次给绘制用 ----
+        if self.live {
+            // 周期性刷新（TTL 在 Background 里判定，这里只管按需派）
+            self.background.request(bg::Job::Sessions(self.session_dir.clone()));
+            self.background.request(bg::Job::Git(self.cwd.clone()));
+            self.background.request(bg::Job::Files(self.cwd.clone()));
+            self.background.request(bg::Job::Journal(self.session_dir.clone()));
+            // 界面积累的请求（点文件看预览、返回列表）
+            let requests: Vec<bg::Job> = ctx
+                .data(|d| d.get_temp(bg::request_id()))
+                .unwrap_or_default();
+            for job in requests {
+                match &job {
+                    bg::Job::Preview(path) if path.as_os_str().is_empty() => {
+                        self.background.clear_preview()
+                    }
+                    _ => {
+                        self.background.request(job);
+                    }
+                }
             }
+            ctx.data_mut(|d| d.insert_temp(bg::request_id(), Vec::<bg::Job>::new()));
+            let data = self.background.data();
+            // 会话列表直接用后台那份（UI 线程不再扫盘）
+            self.sessions = (*data.sessions).clone();
+            ctx.data_mut(|d| d.insert_temp(bg::view_id(), data.view()));
+        } else {
+            // shot 模式（金图基线）必须完全静止：不扫会话、不取 git，否则那一帧会随
+            // 后台线程什么时候跑完而变——实测浅色没变、深色变了，就是一个竞态。
+            ctx.data_mut(|d| d.insert_temp(bg::view_id(), bg::BgView::default()));
         }
+        // 会话扫描 / git 取数 / 文件列表 / 预览 / journal 统计全部在后台线程（见 bg.rs）。
+        // 这里之前是同步扫盘 + fork git，一次点击要等几十毫秒——那才是「点了没反应」的元凶。
 
         // 事件线程写、这里读：每帧拷一份快照，绘制不持锁
         if let Some(shared) = &self.shared {
@@ -470,9 +498,7 @@ impl eframe::App for App {
                     ));
                 }
             }
-            if saved {
-                self.refresh_sessions();
-            }
+            let _ = saved;
         }
         if let Some(file) = outcome.delete {
             let removed = std::fs::remove_file(&file).is_ok();
@@ -486,7 +512,6 @@ impl eframe::App for App {
             }
             if removed {
                 self.active = None;
-                self.refresh_sessions();
             }
         }
         if outcome.abort {
@@ -707,6 +732,7 @@ fn main() -> eframe::Result {
                     transcript::RenderOptions::default()
                 },
                 samples: Vec::new(),
+                background: bg::Background::start(),
                 last_beep: 0,
                 bench_frames: args.bench,
             }))

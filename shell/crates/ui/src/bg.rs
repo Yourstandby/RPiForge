@@ -1,0 +1,252 @@
+//! 后台取数：所有会阻塞 UI 的 IO 都搬到一个工作线程。
+//!
+//! 为什么要它：一次点击的体感 = 「事件到达 → 重绘一帧」的时间。之前在**绘制线程**里
+//! 直接做了这些事：扫会话目录（每个会话都要读整份 jsonl）、fork git 取 status/numstat、
+//! fork git ls-files（文件面板开着就每帧一次）、读被预览的文件（每帧一次）、
+//! 读 journal 做命令统计（面板开着就每帧一次）。Windows 上 fork 一次 git 就是 30–80ms，
+//! 于是「点一下要等一会儿」——不是点击没生效，是那一帧在等磁盘。
+//!
+//! 现在：绘制线程只读内存里的快照；取数请求带 TTL，同一个 key 在 TTL 内不重复派活；
+//! 工作线程做完把结果写进共享结构，下一帧就能看到。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::git;
+use crate::sessions::{self, SessionRow};
+
+/// 各种数据的过期时间：点击体感优先，数据新鲜度够用就行
+pub const SESSIONS_TTL: Duration = Duration::from_millis(1500);
+pub const GIT_TTL: Duration = Duration::from_millis(1200);
+pub const FILES_TTL: Duration = Duration::from_millis(2000);
+pub const PREVIEW_TTL: Duration = Duration::from_millis(800);
+pub const JOURNAL_TTL: Duration = Duration::from_millis(2000);
+
+/// 工作线程要干的活（同一种活连续派多次只做最后一次）
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Job {
+    Sessions(PathBuf),
+    Git(PathBuf),
+    Files(PathBuf),
+    Preview(PathBuf),
+    Journal(PathBuf),
+}
+
+/// 绘制线程只读的一份视图（Arc 共享，不搬数据）
+#[derive(Clone, Default)]
+pub struct BgView {
+    pub sessions: Arc<Vec<SessionRow>>,
+    pub git: Option<(git::Summary, PathBuf)>,
+    pub files: Arc<Vec<String>>,
+    pub preview: Option<Arc<String>>,
+    pub journal: String,
+    pub jobs: u64,
+}
+
+impl Data {
+    pub fn view(&self) -> BgView {
+        BgView {
+            sessions: self.sessions.clone(),
+            git: self.git.clone(),
+            files: self.files.clone(),
+            preview: self.preview.as_ref().map(|(_, text)| text.clone()),
+            journal: self.journal.clone(),
+            jobs: self.jobs,
+        }
+    }
+}
+
+pub fn view_id() -> egui::Id {
+    egui::Id::new("rpiforge-bg-view")
+}
+
+/// 界面积累的取数请求（shell 只写意图，main 负责派活——Background 不是 Sync，进不了 egui 临时数据）
+pub fn request_id() -> egui::Id {
+    egui::Id::new("rpiforge-bg-request")
+}
+
+#[derive(Default)]
+pub struct Data {
+    pub sessions: Arc<Vec<SessionRow>>,
+    pub sessions_at: Option<Instant>,
+    pub git: Option<(git::Summary, PathBuf)>,
+    pub git_at: Option<Instant>,
+    pub files: Arc<Vec<String>>,
+    pub files_cwd: Option<PathBuf>,
+    pub files_at: Option<Instant>,
+    pub preview: Option<(PathBuf, Arc<String>)>,
+    pub preview_at: Option<Instant>,
+    pub journal: String,
+    pub journal_at: Option<Instant>,
+    /// 后台做过多少次活（排障/性能看板用）
+    pub jobs: u64,
+}
+
+#[derive(Clone)]
+pub struct Background {
+    shared: Arc<Mutex<Data>>,
+    tx: Sender<Job>,
+}
+
+fn fresh(last: Option<Instant>, ttl: Duration) -> bool {
+    match last {
+        Some(at) => at.elapsed() < ttl,
+        None => false,
+    }
+}
+
+impl Background {
+    pub fn start() -> Self {
+        let shared = Arc::new(Mutex::new(Data::default()));
+        let (tx, rx) = channel::<Job>();
+        let worker_state = shared.clone();
+        std::thread::Builder::new()
+            .name("rpiforge-bg".into())
+            .spawn(move || {
+                // 同一种活的去重：等一小会儿收集请求，只做最后一条
+                while let Ok(first) = rx.recv() {
+                    let mut pending: HashMap<u8, Job> = HashMap::new();
+                    pending.insert(kind(&first), first);
+                    while let Ok(next) = rx.try_recv() {
+                        pending.insert(kind(&next), next);
+                    }
+                    for (_, job) in pending {
+                        run(&worker_state, job);
+                    }
+                }
+            })
+            .expect("后台线程起不来");
+        Self { shared, tx }
+    }
+
+    /// 读一份快照（只拷 Arc 与少量标量，绘制线程不做 IO）
+    pub fn data(&self) -> Data {
+        match self.shared.lock() {
+            Ok(guard) => Data {
+                sessions: guard.sessions.clone(),
+                sessions_at: guard.sessions_at,
+                git: guard.git.clone(),
+                git_at: guard.git_at,
+                files: guard.files.clone(),
+                files_cwd: guard.files_cwd.clone(),
+                files_at: guard.files_at,
+                preview: guard.preview.clone(),
+                preview_at: guard.preview_at,
+                journal: guard.journal.clone(),
+                journal_at: guard.journal_at,
+                jobs: guard.jobs,
+            },
+            Err(_) => Data::default(),
+        }
+    }
+
+    /// 需要就派活（TTL 内不重复派）。返回 true 表示这次真的派了。
+    pub fn request(&self, job: Job) -> bool {
+        let stale = {
+            let Ok(guard) = self.shared.lock() else { return false };
+            match &job {
+                Job::Sessions(_) => !fresh(guard.sessions_at, SESSIONS_TTL),
+                Job::Git(_) => !fresh(guard.git_at, GIT_TTL),
+                Job::Files(cwd) => guard.files_cwd.as_ref() != Some(cwd) || !fresh(guard.files_at, FILES_TTL),
+                Job::Preview(path) => {
+                    guard.preview.as_ref().map(|(cached, _)| cached != path).unwrap_or(true)
+                        || !fresh(guard.preview_at, PREVIEW_TTL)
+                }
+                Job::Journal(_) => !fresh(guard.journal_at, JOURNAL_TTL),
+            }
+        };
+        if !stale {
+            return false;
+        }
+        self.tx.send(job).is_ok()
+    }
+
+    /// 预览清空（返回列表时用）
+    pub fn clear_preview(&self) {
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.preview = None;
+            guard.preview_at = None;
+        }
+    }
+}
+
+fn kind(job: &Job) -> u8 {
+    match job {
+        Job::Sessions(_) => 0,
+        Job::Git(_) => 1,
+        Job::Files(_) => 2,
+        Job::Preview(_) => 3,
+        Job::Journal(_) => 4,
+    }
+}
+
+fn run(shared: &Arc<Mutex<Data>>, job: Job) {
+    // 先把结果算在锁外：读盘/ fork git 不能占着锁
+    match job {
+        Job::Sessions(dir) => {
+            let rows = sessions::discover(&dir);
+            if let Ok(mut guard) = shared.lock() {
+                guard.sessions = Arc::new(rows);
+                guard.sessions_at = Some(Instant::now());
+                guard.jobs += 1;
+            }
+        }
+        Job::Git(cwd) => {
+            let summary = git::summary(&cwd);
+            if let Ok(mut guard) = shared.lock() {
+                guard.git = summary.map(|summary| (summary, cwd.clone()));
+                guard.git_at = Some(Instant::now());
+                guard.jobs += 1;
+            }
+        }
+        Job::Files(cwd) => {
+            let files = git::list_files(&cwd);
+            if let Ok(mut guard) = shared.lock() {
+                guard.files = Arc::new(files);
+                guard.files_cwd = Some(cwd.clone());
+                guard.files_at = Some(Instant::now());
+                guard.jobs += 1;
+            }
+        }
+        Job::Preview(path) => {
+            let text = crate::files::read_preview(&path, 400).unwrap_or_else(|error| vec![format!("读不出来：{error}")]);
+            if let Ok(mut guard) = shared.lock() {
+                guard.preview = Some((path.clone(), Arc::new(text.join("\n"))));
+                guard.preview_at = Some(Instant::now());
+                guard.jobs += 1;
+            }
+        }
+        Job::Journal(dir) => {
+            let summary = crate::journal::summarize(&dir);
+            if let Ok(mut guard) = shared.lock() {
+                guard.journal = summary;
+                guard.journal_at = Some(Instant::now());
+                guard.jobs += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_判定只认时间() {
+        assert!(!fresh(None, Duration::from_secs(1)), "没取过就得取");
+        assert!(fresh(Some(Instant::now()), Duration::from_secs(5)));
+        assert!(!fresh(Some(Instant::now() - Duration::from_secs(10)), Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn 同一类活只保留最后一条() {
+        let mut pending: HashMap<u8, Job> = HashMap::new();
+        pending.insert(kind(&Job::Files(PathBuf::from("a"))), Job::Files(PathBuf::from("a")));
+        pending.insert(kind(&Job::Files(PathBuf::from("b"))), Job::Files(PathBuf::from("b")));
+        assert_eq!(pending.len(), 1, "同类活去重");
+        assert_eq!(pending[&2], Job::Files(PathBuf::from("b")), "保留最后一条");
+    }
+}

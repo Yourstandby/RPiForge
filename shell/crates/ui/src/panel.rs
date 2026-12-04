@@ -109,6 +109,7 @@ pub fn draw(
         }
         6 => {
             // 监控：上下文占用 + 转录规模 + 最近事件（排障看这一屏）
+            let _ = &mut y;
             if let Some(context) = snap.control.context {
                 row("上下文", &format!("{:.1}k / {}k", context.tokens as f64 / 1000.0, context.window / 1000), muted, &mut y);
                 row("占用", &format!("{:.0}%", context.percent.max(0.0)), muted, &mut y);
@@ -129,6 +130,8 @@ pub fn draw(
             let line = missing(other);
             text(painter, left, y, 10.5, faint, line);
         }
+        #[allow(unreachable_patterns)]
+        _ => {}
     }
 }
 
