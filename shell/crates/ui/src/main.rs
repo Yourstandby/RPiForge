@@ -547,6 +547,14 @@ impl eframe::App for App {
                     _ => {}
                 }
             }
+            // 插件面板里点了包命令：直接下发 invoke_package_command（内核渲染成 prompt 再跑一轮）
+            let package_call: Option<String> = ctx.data(|d| d.get_temp(crate::panel::package_call_id()));
+            if let Some(command) = package_call {
+                ctx.data_mut(|d| d.insert_temp(crate::panel::package_call_id(), Option::<String>::None));
+                if let Some(handle) = &self.handle {
+                    handle.invoke_package(command);
+                }
+            }
             // 合并 worker 分支：后台线程跑 git merge，冲突就回滚并列文件（绝不在绘制线程等）
             let merge: Option<String> = ctx.data(|d| d.get_temp(fleet::merge_id()));
             if let Some(id) = merge {

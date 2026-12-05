@@ -103,15 +103,20 @@ pub fn label(index: usize) -> &'static str {
     }
 }
 
+/// 插件面板里点一行包命令 → 交给主循环下发（与设置里的 Plugins 分区同一条命令）
+pub fn package_call_id() -> egui::Id {
+    egui::Id::new("rpiforge-panel-package-call")
+}
+
 /// 内核/壳当前没有这个能力的面板，一句话说清缺什么
 fn missing(index: usize) -> &'static str {
     match index {
         3 => "内核没有浏览器能力：外部工具里只有桌面四件（打开链接/剪贴板/提示）",
         5 => "内核有 bash 工具，但没有「终端会话」接口；命令只能由模型通过工具调用执行",
-        7 => "舰队（多 agent 并行）需要子 Agent 派生，内核没有对应命令",
+        7 => "舰队：壳侧 worker 已接（独立 worktree + 独立内核进程），内核没有子 Agent 命令",
         8 => "服务网格：内核没有服务/节点概念",
-        9 => "编排：壳里有 orchestrator crate（worktree worker），还没接到界面上",
-        10 => "插件：扩展机制（rpi-plugin-sdk）还没接",
+        9 => "编排：worker 状态与「合并」已接；orchestrator crate 的调度器仍未用到",
+        10 => "插件：包命令可调用（已接）；rpi-plugin-sdk 的扩展运行时归内核侧",
         11 => "Agents：子 Agent 面板需要内核的派生与状态事件",
         _ => "该面板还没做（见 docs/decisions/0004-ui-scope.md）",
     }
@@ -589,11 +594,30 @@ pub fn draw(
             if snap.control.package_commands.is_empty() {
                 text(painter, left + 8.0, y, 10.5, muted, "内核没装任何包命令（list_package_commands 返回空）");
                 y += 16.0;
-                text(painter, left + 8.0, y, 10.5, faint, "装包后会列在这里；调用入口还没做（要权限与确认）");
+                text(painter, left + 8.0, y, 10.5, faint, "装包后会列在这里，点一行就调用（invoke_package_command）");
                 y += 16.0;
             } else {
-                for command in snap.control.package_commands.iter().take(10) {
-                    text(painter, left + 8.0, y, 10.5, muted, command);
+                for (index, command) in snap.control.package_commands.iter().take(10).enumerate() {
+                    let row = Rect::from_min_size(
+                        egui::pos2(left + 4.0, y - 2.0),
+                        egui::vec2(rect.width() - 16.0, 15.0),
+                    );
+                    let hover = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .map(|pos| row.contains(pos))
+                        .unwrap_or(false);
+                    if hover {
+                        painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_hover));
+                    }
+                    text(painter, left + 8.0, y, 10.5, if hover { ink } else { muted }, command);
+                    text(painter, rect.right() - 40.0, y, 10.0, faint, "调用");
+                    if ui
+                        .interact(row, egui::Id::new(("rpiforge-panel-pkg", index)), egui::Sense::click())
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(package_call_id(), Some(command.clone())));
+                    }
                     y += 16.0;
                 }
             }
