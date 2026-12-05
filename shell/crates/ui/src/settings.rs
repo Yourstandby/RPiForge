@@ -911,7 +911,7 @@ fn section_provider(v: &mut Cursor, snap: &Snapshot) {
     match crate::envprobe::models_json_path() {
         Some(path) => v.kv("models.json", &path.display().to_string()),
         None => v.para(
-            "没找到 %USERPROFILE%\\.rpi\\agent\\models.json —— 内核手上没有 provider 配置。",
+            crate::i18n::t("没找到 %USERPROFILE%\\.rpi\\agent\\models.json —— 内核手上没有 provider 配置。"),
             11.5,
             v.faint(),
         ),
@@ -963,7 +963,7 @@ fn section_provider(v: &mut Cursor, snap: &Snapshot) {
         }
     }
     v.y += 4.0;
-    v.gap("只读：这份文件归内核读，壳不改也不写（就算写了，也要重启内核才生效）。新增 Provider 请直接编辑上面那个文件；连通性以内核启动结果为准——起不来时它把 stderr 原样带到状态行。");
+    v.gap(crate::i18n::t("只读：这份文件归内核读，壳不改也不写（就算写了，也要重启内核才生效）。新增 Provider 请直接编辑上面那个文件；连通性以内核启动结果为准——起不来时它把 stderr 原样带到状态行。"));
 }
 
 /// Skills：扫磁盘上真实的技能目录（与内核同一批），只读。
@@ -980,7 +980,7 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
     v.title(&format!("技能库（{} 个，启用 {}）", list.len(), enabled));
     if list.is_empty() {
         v.para(
-            "四个技能根目录里都没有技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。下面可以从本地目录装一个。",
+            crate::i18n::t("四个技能根目录里都没有技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。下面可以从本地目录装一个。"),
             11.5,
             v.faint(),
         );
@@ -1173,7 +1173,7 @@ fn section_extensions(v: &mut Cursor, cwd: &std::path::Path, session_dir: &std::
     let servers = crate::mcp::load_config(session_dir);
     if servers.is_empty() {
         v.para(
-            "还没有配置。在 mcp.json 里写：{\"servers\":{\"fs\":{\"command\":\"npx\",\"args\":[\"-y\",\"@mcp/server-fs\"]}}}，然后回来点「连接并列出工具」。",
+            crate::i18n::t("还没有配置。在 mcp.json 里写：{\"servers\":{\"fs\":{\"command\":\"npx\",\"args\":[\"-y\",\"@mcp/server-fs\"]}}}，然后回来点「连接并列出工具」。"),
             10.5,
             v.faint(),
         );

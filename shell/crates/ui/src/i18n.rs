@@ -322,6 +322,10 @@ const TABLE: &[(&str, &str)] = &[
     ("快捷键", "Shortcuts"),
     ("输入命令、会话或面板…（↑↓ 选，Enter 执行）", "Type a command, session or panel… (↑↓ to pick, Enter to run)"),
     ("引用仓库里的文件", "Reference a file from the repo"),
+    ("没找到 %USERPROFILE%\\.rpi\\agent\\models.json —— 内核手上没有 provider 配置。", "No %USERPROFILE%\\\\.rpi\\\\agent\\\\models.json - the kernel has no provider config."),
+    ("只读：这份文件归内核读，壳不改也不写（就算写了，也要重启内核才生效）。新增 Provider 请直接编辑上面那个文件；连通性以内核启动结果为准——起不来时它把 stderr 原样带到状态行。", "Read-only: the kernel reads this file; the shell neither edits nor writes it (a write would need a kernel restart anyway). Add providers by editing that file above; connectivity is whatever the kernel reports on start."),
+    ("四个技能根目录里都没有技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。下面可以从本地目录装一个。", "No skills in any of the four roots: ~/.agents/skills, ~/.rpi/skills, <project>/.agents/skills, <project>/.rpi/skills. You can install one from a local folder below."),
+    ("还没有配置。在 mcp.json 里写：{\"servers\":{\"fs\":{\"command\":\"npx\",\"args\":[\"-y\",\"@mcp/server-fs\"]}}}，然后回来点「连接并列出工具」。", "Nothing configured yet. Add servers to mcp.json, then click Connect and list tools."),
 ];
 
 
