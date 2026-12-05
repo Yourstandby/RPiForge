@@ -244,6 +244,8 @@ pub fn draw(
             let drag = ui.interact(drag_zone, egui::Id::new("rpiforge-titlebar-drag"), egui::Sense::click_and_drag());
             let close_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 36.0, 4.0), vec2(28.0, 28.0));
             let min_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 68.0, 4.0), vec2(28.0, 28.0));
+            // 最大化 / 还原（Web 由系统标题栏提供；原生是无边框窗口，得自己画）
+            let max_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 100.0, 4.0), vec2(28.0, 28.0));
             if drag.drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -253,7 +255,7 @@ pub fn draw(
                 .unwrap_or(false);
             // 主题切换：只在鼠标进标题栏时出现（不污染金图基线那一帧）
             if hover_titlebar {
-                let theme_btn = Rect::from_min_size(pos2(VIEWPORT[0] - 100.0, 4.0), vec2(28.0, 28.0));
+                let theme_btn = Rect::from_min_size(pos2(VIEWPORT[0] - 132.0, 4.0), vec2(28.0, 28.0));
                 let resp = ui.interact(theme_btn, egui::Id::new("rpiforge-theme-btn"), egui::Sense::click());
                 if resp.hovered() {
                     painter.rect_filled(theme_btn, theme::corner(6.0), theme::color(p.bg_hover));
@@ -277,7 +279,11 @@ pub fn draw(
                 }
             }
             if hover_titlebar {
-                for (rect, id) in [(min_rect, "rpiforge-win-min"), (close_rect, "rpiforge-win-close")] {
+                for (rect, id) in [
+                    (max_rect, "rpiforge-win-max"),
+                    (min_rect, "rpiforge-win-min"),
+                    (close_rect, "rpiforge-win-close"),
+                ] {
                     let resp = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
                     if resp.hovered() {
                         painter.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_hover));
@@ -293,6 +299,21 @@ pub fn draw(
                 }
                 if min.clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                // 最大化 / 还原：当前是不是最大化以窗口自己的回读为准，不记本地布尔
+                let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
+                let max = ui.interact(max_rect, egui::Id::new("rpiforge-win-max-draw"), egui::Sense::click());
+                if maximized {
+                    let back = Rect::from_min_size(max_rect.center() - vec2(4.5, 4.5), vec2(7.0, 7.0));
+                    let front = Rect::from_min_size(max_rect.center() - vec2(2.5, 2.5), vec2(7.0, 7.0));
+                    painter.rect_stroke(back, theme::corner(1.5), egui::Stroke::new(1.1, ink_soft), egui::StrokeKind::Inside);
+                    painter.rect_stroke(front, theme::corner(1.5), egui::Stroke::new(1.1, ink_soft), egui::StrokeKind::Inside);
+                } else {
+                    let frame = Rect::from_min_size(max_rect.center() - vec2(5.0, 5.0), vec2(10.0, 10.0));
+                    painter.rect_stroke(frame, theme::corner(1.5), egui::Stroke::new(1.1, ink_soft), egui::StrokeKind::Inside);
+                }
+                if max.clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
                 }
             }
             // 右上角 24×24 按钮（DOM: button 111,6 24x24 br6）+ 5×5 强调色小圆点
@@ -575,14 +596,25 @@ pub fn draw(
                 .ctx()
                 .data(|d| d.get_temp(egui::Id::new("rpiforge-right-width")))
                 .unwrap_or(RIGHT_W);
+            // 右栏开关（tab 栏右端 811,41 的 28×28 按钮）：Web 点它折叠整块 aside。
+            // 折叠后右栏与图标栏一起移出视口，475px 全给画布——不画假的占位。
+            let right_hidden: bool = ui
+                .ctx()
+                .data(|d| d.get_temp(egui::Id::new("rpiforge-right-hidden")))
+                .unwrap_or(false);
+            if right_hidden {
+                right_w = 0.0;
+            }
             let panel_left = VIEWPORT[0] - right_w;
             let rail_shift = panel_left - (VIEWPORT[0] - RIGHT_W);
             let handle = Rect::from_min_size(pos2(panel_left - 3.0, body_top), vec2(6.0, VIEWPORT[1] - body_top));
             let handle_resp = ui.interact(handle, egui::Id::new("rpiforge-right-resize"), egui::Sense::drag());
-            if handle_resp.hovered() || handle_resp.dragged() {
+            if right_hidden {
+                // 折叠时没有分隔条可拖
+            } else if handle_resp.hovered() || handle_resp.dragged() {
                 painter.rect_filled(handle, theme::corner(2.0), theme::color(p.accent_soft));
             }
-            if handle_resp.dragged() {
+            if handle_resp.dragged() && !right_hidden {
                 if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                     let next = (VIEWPORT[0] - pointer.x).clamp(380.0, 760.0);
                     right_w = next;
@@ -616,6 +648,38 @@ pub fn draw(
             let close_hit = Rect::from_min_size(pos2(358.0, 47.0), vec2(18.0, 18.0));
             if ui.interact(close_hit, egui::Id::new("tab-close"), egui::Sense::click()).clicked() {
                 new_session = true;
+            }
+            // 右栏开关（DOM: button 811,41 28×28）。折叠后图标跟着走到画布右端，
+            // 原来那个位置（818,47.5）的图标从 icons.rs 的绘制里跳过。
+            let panel_btn = if right_hidden {
+                Rect::from_min_size(pos2(VIEWPORT[0] - 40.0, 41.0), vec2(28.0, 28.0))
+            } else {
+                Rect::from_min_size(pos2(811.0, 41.0), vec2(28.0, 28.0))
+            };
+            let panel_resp = ui.interact(panel_btn, egui::Id::new("rpiforge-panel-toggle"), egui::Sense::click());
+            if panel_resp.hovered() {
+                painter.rect_filled(panel_btn, theme::corner(6.0), theme::color(p.bg_hover));
+            }
+            if right_hidden {
+                let glyph = Rect::from_min_size(
+                    pos2(panel_btn.center().x - 7.0, panel_btn.center().y - 7.0),
+                    vec2(14.0, 14.0),
+                );
+                painter.rect_stroke(
+                    glyph,
+                    theme::corner(2.0),
+                    egui::Stroke::new(1.2, faint),
+                    egui::StrokeKind::Inside,
+                );
+                painter.line_segment(
+                    [pos2(glyph.left() + 4.5, glyph.top()), pos2(glyph.left() + 4.5, glyph.bottom())],
+                    egui::Stroke::new(1.2, faint),
+                );
+            }
+            if panel_resp.clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::new("rpiforge-right-hidden"), !right_hidden)
+                });
             }
             // 深色下这两个按钮有 bg-selected 底（浅色没有）：关闭按钮 18×18 r4、右端 28×28 r6。
             // DOM 实测：浅色两项都是 bg=-，深色是 rgb(30,44,69)=bg-selected —— 只在深色画。
@@ -1032,6 +1096,10 @@ pub fn draw(
                 Rect::from_min_size(pos2(742.0, 531.0), vec2(40.0, 40.0)),
                 Rect::from_min_size(pos2(774.0, 531.0), vec2(40.0, 40.0)),
             ];
+            // 右栏折叠后，tab 栏那颗按钮的图标跟着换位置（自己画），旧位置不能留一个幽灵
+            if right_hidden {
+                skip.push(Rect::from_min_size(pos2(806.0, 36.0), vec2(40.0, 40.0)));
+            }
             let scroll_hint = !snap.is_empty() && view.max_scroll() - view.scroll > 4.0;
             if !scroll_hint {
                 skip.push(Rect::from_min_size(pos2(786.0, 418.0), vec2(10.0, 10.0)));

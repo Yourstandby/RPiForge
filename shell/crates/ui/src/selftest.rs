@@ -61,17 +61,18 @@ pub fn run() -> Result<(), String> {
         ("工具条：权限档", pos2(300.0, 592.0)),
         ("工具条：计划模式", pos2(347.0, 592.0)),
         ("工具条：思考强度", pos2(380.0, 592.0)),
-        ("工具条：压缩上下文", pos2(425.0, 592.0)),
         ("工具条：提示音", pos2(485.0, 592.0)),
-        ("发送键（空草稿）", pos2(785.0, 543.0)),
         ("右栏：第 2 项（搜索）", pos2(865.0, 131.0)),
         ("右栏：第 3 项（任务）", pos2(865.0, 169.0)),
         ("右栏：第 4 项（Git）", pos2(865.0, 207.0)),
         ("右栏：第 5 项（事件）", pos2(865.0, 245.0)),
         ("右栏：第 8 项（进程）", pos2(865.0, 359.0)),
         ("标签栏：协作", pos2(786.0, 55.0)),
-        ("标题栏：主题切换", pos2(1206.0, 18.0)),
-        ("标题栏：关闭", pos2(1270.0, 18.0)),
+        // 标题栏右侧四个（28×28 @y4）：主题 1188 / 最大化 1220 / 最小化 1252 / 关闭 1284
+        ("标题栏：主题切换", pos2(1202.0, 18.0)),
+        ("标题栏：最大化", pos2(1234.0, 18.0)),
+        ("标题栏：最小化", pos2(1266.0, 18.0)),
+        ("标题栏：关闭", pos2(1298.0, 18.0)),
         // 侧栏底部四颗（DOM: 按钮 32×32 @y840，x=28.59/85.2/141.8/198.39）
         ("侧栏底：插件", pos2(44.6, 856.0)),
         ("侧栏底：Agents", pos2(101.2, 856.0)),
@@ -81,12 +82,36 @@ pub fn run() -> Result<(), String> {
         // 弹窗（card 280,120；nav 从 290,172 起，每行 30）第 4 项 Aux 在 y≈276
         ("设置菜单：Models", pos2(130.0, 544.0)),
         ("设置弹窗：导航 Aux", pos2(350.0, 276.0)),
+        // 放最后：折叠右栏会改变后面的布局
+        ("tab 栏：右栏开关", pos2(825.0, 55.0)),
     ];
 
     let mut missed: Vec<&str> = Vec::new();
     for (name, pos) in targets {
+        // 每个目标开始前把上一轮的残留效果清掉：collab / sound / pending / 弹层 / 设置
+        // 都是跨帧存活的，不清的话一次「协作」命中会让后面所有目标都算命中（假绿）。
+        if let Ok(mut guard) = shared.lock() {
+            guard.control.collab = false;
+            guard.control.sound = false;
+            guard.control.pending = None;
+        }
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("rpiforge-controls-open"), crate::controls::Open::None);
+            // 设置弹窗开着会吃掉后面所有点击（遮罩），所以默认关掉；
+            // 但「设置菜单 / 设置弹窗」这两个目标本来就是连着点的，别把前一步的结果擦了
+            if !name.starts_with("设置") {
+                d.insert_temp(egui::Id::new("rpiforge-settings-open"), false);
+            }
+        });
+        // 指纹：把「这一帧之后会变的界面状态」拍成一行。按钮改的是临时数据
+        // （菜单开没开、右栏折没折、设置停在哪一页），不是 ShellOutcome，
+        // 光看 outcome 会把它们全判成「没反应」。
+        let before = fingerprint(&ctx, &shared);
         let mut last: Option<crate::shell::ShellOutcome> = None;
         let mut closed = false;
+        // 发出去过窗口命令（最大化 / 最小化 / 关闭 / 拖动）也算「有反应」：
+        // 无窗口模式下这些命令没有接收方，只能看 FullOutput 里有没有。
+        let mut window_cmd = false;
         // 连点两轮：第一次可能只是「拿到焦点/建立 hover」，第二轮才是真正的点击
         for phase in 0..3u8 {
             let mut raw = egui::RawInput::default();
@@ -147,6 +172,9 @@ pub fn run() -> Result<(), String> {
                 }
             }
 
+            if output.viewport_output.values().any(|v| !v.commands.is_empty()) {
+                window_cmd = true;
+            }
             if ctx.input(|i| i.viewport().close_requested()) {
                 closed = true;
             }
@@ -162,8 +190,11 @@ pub fn run() -> Result<(), String> {
         let collab = shared.lock().map(|g| g.control.collab).unwrap_or(false);
         let sound = shared.lock().map(|g| g.control.sound).unwrap_or(false);
         let pending = shared.lock().map(|g| g.control.pending.is_some()).unwrap_or(false);
+        let after = fingerprint(&ctx, &shared);
         let settings_open = crate::settings::is_open(&ctx);
-        let touched = settings_open
+        let touched = after != before
+            || settings_open
+            || o.theme_toggle
             || !matches!(menu, crate::controls::Open::None)
             || collab
             || sound
@@ -178,7 +209,8 @@ pub fn run() -> Result<(), String> {
             || o.delete.is_some()
             || o.rename.is_some()
             || o.abort
-            || closed;
+            || closed
+            || window_cmd;
         if !touched {
             missed.push(name);
         }
@@ -199,6 +231,14 @@ pub fn run() -> Result<(), String> {
         );
     }
 
+    // 这两处要真的内核 handle 才有反应（这里传的是 None），列出来而不是假装测过
+    for name in [
+        "工具条：压缩上下文（需要内核 handle）",
+        "发送键（需要内核 handle + 非空草稿）",
+    ] {
+        println!("跳过  {name}");
+    }
+
     println!();
     if missed.is_empty() {
         println!("自检通过：所有点击都有反应");
@@ -207,4 +247,35 @@ pub fn run() -> Result<(), String> {
         println!("没反应的点击 {} 处：{}", missed.len(), missed.join("、"));
         Err(format!("{} 处点击没有反应", missed.len()))
     }
+}
+
+/// 界面状态的指纹：菜单 / 设置弹窗停在哪个分区 / 右栏是否折叠 / 壳侧偏好 / 会话控件。
+/// 两帧之间这一行变了，就说明刚才那一下点到了东西。
+fn fingerprint(ctx: &egui::Context, shared: &crate::state::Shared) -> String {
+    let open = ctx.data(|d| d.get_temp::<crate::controls::Open>(egui::Id::new("rpiforge-controls-open")));
+    let footer_menu = ctx
+        .data(|d| d.get_temp::<bool>(egui::Id::new("rpiforge-footer-settings-open")))
+        .unwrap_or(false);
+    let settings_open = crate::settings::is_open(ctx);
+    let section = ctx
+        .data(|d| d.get_temp::<String>(egui::Id::new("rpiforge-settings-section")))
+        .unwrap_or_default();
+    let right_hidden = ctx
+        .data(|d| d.get_temp::<bool>(egui::Id::new("rpiforge-right-hidden")))
+        .unwrap_or(false);
+    let help = ctx
+        .data(|d| d.get_temp::<bool>(egui::Id::new("rpiforge-help")))
+        .unwrap_or(false);
+    let (collab, sound, pending, tier) = shared
+        .lock()
+        .map(|g| {
+            (
+                g.control.collab,
+                g.control.sound,
+                g.control.pending.clone().unwrap_or_default(),
+                g.control.io_tier.label(),
+            )
+        })
+        .unwrap_or((false, false, String::new(), "?"));
+    format!("{open:?}|{footer_menu}|{settings_open}|{section}|{right_hidden}|{help}|{collab}|{sound}|{pending}|{tier}")
 }
