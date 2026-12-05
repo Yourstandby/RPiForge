@@ -214,6 +214,7 @@ pub fn draw(
         "general" => section_general(&mut cursor, snap, handle, shared, session_dir),
         "models" => section_models(&mut cursor, snap, handle),
         "scene" => section_scene(&mut cursor, snap, shared, session_dir),
+        "auto" => section_auto(&mut cursor, snap, shared, session_dir),
         "provider" => section_provider(&mut cursor, snap),
         "skills" => section_skills(&mut cursor, cwd),
         "dev" => section_dev(&mut cursor),
@@ -608,6 +609,117 @@ fn section_scene(
 }
 
 /// Provider：读内核自己那份 models.json 的真实 provider 表（只读，含本地/内网判定）。
+/// Auto：壳侧按复杂度在快档 / 强档之间切模型（发送前 set_model，状态行给理由）。
+fn section_auto(
+    v: &mut Cursor,
+    snap: &Snapshot,
+    shared: Option<&Shared>,
+    session_dir: &std::path::Path,
+) {
+    let route = snap.control.auto.clone();
+    v.title("Auto 路由");
+    let on = route.on;
+    if v.segmented("启用", "auto-on", &[("开", on), ("关", !on)], "").is_some() {
+        let mut next = route.clone();
+        next.on = !on;
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.auto = next.clone();
+                guard.control.notify(if next.on {
+                    "Auto 路由：开（发送前按规则切模型）"
+                } else {
+                    "Auto 路由：关"
+                });
+            }
+            state::save_ui_auto(session_dir, &next);
+        }
+    }
+    let name_of = |model: &Option<crate::auto::ModelRef>| {
+        model
+            .as_ref()
+            .map(|m| format!("{} · {}", m.provider, m.model_id))
+            .unwrap_or_else(|| "未选".to_string())
+    };
+    v.kv("快档", &name_of(&route.fast));
+    v.kv("强档", &name_of(&route.strong));
+    v.kv("状态", if route.ready() { "可路由" } else { "两档没配齐，暂不干预" });
+    v.y += 4.0;
+
+    // 目标档位：下面的模型行点一下就赋给选中的档
+    let target_key = egui::Id::new("rpiforge-settings-auto-target");
+    let mut target: u8 = v.ui.ctx().data(|d| d.get_temp(target_key)).unwrap_or(0);
+    if let Some(index) = v.segmented("把模型设为", "auto-target", &[("快档", target == 0), ("强档", target == 1)], "") {
+        target = index as u8;
+        v.ui.ctx().data_mut(|d| d.insert_temp(target_key, target));
+    }
+    v.title("内核声明的模型");
+    if snap.control.models.is_empty() {
+        v.para("内核还没回读模型表（未连接或凭据缺失）。", 11.5, v.faint());
+    } else {
+        let models: Vec<crate::state::ModelOption> = snap.control.models.iter().cloned().collect();
+        for (index, model) in models.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 24.0));
+            let is_fast = route.fast.as_ref().map(|m| m.model_id == model.model_id).unwrap_or(false);
+            let is_strong = route.strong.as_ref().map(|m| m.model_id == model.model_id).unwrap_or(false);
+            if is_fast || is_strong {
+                v.painter.rect_filled(row, theme::corner(6.0), theme::color(v.t.palette.bg_selected));
+            }
+            text(v.painter, row.left() + 8.0, row.top() + 4.0, 11.5, v.ink(), &model.name);
+            let tag = if is_fast && is_strong {
+                "快 + 强"
+            } else if is_fast {
+                "快档"
+            } else if is_strong {
+                "强档"
+            } else {
+                ""
+            };
+            if !tag.is_empty() {
+                text(
+                    v.painter,
+                    row.right() - 58.0,
+                    row.top() + 5.0,
+                    10.5,
+                    theme::color(v.t.palette.accent_strong),
+                    tag,
+                );
+            }
+            if v.ui
+                .interact(row, egui::Id::new(("rpiforge-settings-auto-model", index)), egui::Sense::click())
+                .clicked()
+            {
+                if let Some(shared) = shared {
+                    let picked = crate::auto::ModelRef {
+                        provider: model.provider.clone(),
+                        model_id: model.model_id.clone(),
+                    };
+                    let mut next = route.clone();
+                    if target == 0 {
+                        next.fast = Some(picked);
+                    } else {
+                        next.strong = Some(picked);
+                    }
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.control.auto = next.clone();
+                        guard.control.notify(format!(
+                            "Auto {}：{}",
+                            if target == 0 { "快档" } else { "强档" },
+                            model.model_id
+                        ));
+                    }
+                    state::save_ui_auto(session_dir, &next);
+                }
+            }
+            v.y += 26.0;
+        }
+    }
+    v.y += 4.0;
+    v.gap(&format!(
+        "规则写死在壳里（可单测）：≥{} 字 → 强档；命中复杂词（重构 / 架构 / 设计 / 迁移 / 评审 / review / 调试 / 排查 / 优化 / 计划）→ 强档；其余 → 快档。命中时先发内核 set_model 再发 prompt，状态行标出理由。Web 侧由服务端分配模型，内核 v0.36.0 没有路由命令，所以这是壳侧规则，不假装内核有能力。",
+        crate::auto::LONG_PROMPT
+    ));
+}
+
 fn section_provider(v: &mut Cursor, snap: &Snapshot) {
     v.title("内核读的配置");
     match crate::envprobe::models_json_path() {

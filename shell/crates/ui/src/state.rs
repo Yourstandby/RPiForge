@@ -196,6 +196,19 @@ pub fn save_ui_scene(session_dir: &std::path::Path, private: bool) {
     merge_ui_pref(session_dir, "scene", serde_json::json!(if private { "private" } else { "normal" }));
 }
 
+/// Auto 路由配置（快档 / 强档 / 开关）。与缩放、场景共用 ui.json。
+pub fn load_ui_auto(session_dir: &std::path::Path) -> crate::auto::AutoRoute {
+    std::fs::read_to_string(session_dir.join("ui.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("auto").map(crate::auto::AutoRoute::from_json))
+        .unwrap_or_default()
+}
+
+pub fn save_ui_auto(session_dir: &std::path::Path, route: &crate::auto::AutoRoute) {
+    merge_ui_pref(session_dir, "auto", route.to_json());
+}
+
 /// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
 fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
     let path = session_dir.join("ui.json");
@@ -287,6 +300,8 @@ pub struct Control {
     pub scene_private: bool,
     /// models.json 里真实的 provider 表：Scene 的闸门与 Provider 分区的数据源
     pub providers: Arc<Vec<crate::envprobe::ProviderInfo>>,
+    /// Auto 路由：快档 / 强档 / 开关（壳侧规则，发送前 set_model）
+    pub auto: crate::auto::AutoRoute,
 }
 
 /// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
@@ -326,6 +341,7 @@ impl Default for Control {
             pending_io: Arc::new(Vec::new()),
             scene_private: false,
             providers: Arc::new(Vec::new()),
+            auto: crate::auto::AutoRoute::default(),
         }
     }
 }

@@ -10,6 +10,7 @@
 //! 一旦 shot 顺手起了内核，画面会随引擎状态漂，门禁就不再是「同一帧」的对比。
 
 mod assets;
+mod auto;
 mod bg;
 mod composer;
 mod controls;
@@ -609,6 +610,18 @@ impl eframe::App for App {
 
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = outcome.send {
+            // Auto 路由：命中规则就先切模型再发（set_model 与 prompt 同一通道，顺序有保证），
+            // 理由写进状态行——切了哪个模型、为什么切，用户当场能看见
+            if let Some(handle) = &self.handle {
+                if let Some((target, reason)) = auto::decide(&self.snap.control.auto, &text) {
+                    handle.set_model(Some(target.provider.clone()), target.model_id.clone());
+                    if let Some(shared) = &self.shared {
+                        if let Ok(mut guard) = shared.lock() {
+                            guard.control.notify(format!("Auto：{} · {}", target.model_id, reason.label()));
+                        }
+                    }
+                }
+            }
             // 乐观上屏：用户消息立刻进转录，不等内核回来
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
@@ -922,6 +935,7 @@ fn main() -> eframe::Result {
     if let Ok(mut guard) = shared.lock() {
         guard.control.providers = std::sync::Arc::new(envprobe::providers());
         guard.control.scene_private = state::load_ui_scene(&session_dir);
+        guard.control.auto = state::load_ui_auto(&session_dir);
     }
     if args.stress > 0 {
         // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）
