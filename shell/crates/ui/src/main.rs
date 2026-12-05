@@ -270,9 +270,51 @@ struct App {
     fleet: std::sync::Arc<fleet::Fleet>,
     /// 上次已经响过的轮次计数（0 = 还没响过）
     last_beep: u64,
+    /// 已经让辅助模型试过起标题的会话（一个会话只试一次，失败不重试到打脸）
+    aux_tried: std::collections::HashSet<String>,
 }
 
 impl App {
+    /// 辅助模型自动起标题：一个会话只试一次，已经有壳侧标题（用户重命名过）就不动。
+    fn auto_title(&mut self) {
+        let config = self.snap.control.aux.clone();
+        if !config.on || !config.ready() {
+            return;
+        }
+        let Some(session) = self.active.clone() else {
+            return;
+        };
+        if session.is_empty() || self.aux_tried.contains(&session) {
+            return;
+        }
+        if crate::sessions::load_titles(&self.session_dir).contains_key(&session) {
+            return;
+        }
+        let prompt = self
+            .snap
+            .messages
+            .iter()
+            .find(|message| matches!(message.role, state::Role::User))
+            .map(|message| message.text.clone())
+            .unwrap_or_default();
+        if prompt.trim().is_empty() {
+            return;
+        }
+        let Some((base, key)) = envprobe::provider_auth(&config.provider) else {
+            return;
+        };
+        self.aux_tried.insert(session.clone());
+        auxmodel::spawn_title_job(
+            self.session_dir.clone(),
+            session,
+            base,
+            key,
+            config.model_id.clone(),
+            prompt,
+            self.shared.clone(),
+        );
+    }
+
     fn refresh_sessions(&mut self) {
         if !self.live {
             return;
@@ -540,9 +582,13 @@ impl eframe::App for App {
         }
         // 完成提示音：内核跑完一轮（agent_settled）且开关打开。判断放在绘制线程，
         // 事件线程只加计数——响铃不该占内核线程的时间。
-        if self.snap.control.sound && self.snap.control.beeps > self.last_beep {
+        if self.snap.control.beeps > self.last_beep {
             self.last_beep = self.snap.control.beeps;
-            controls::beep();
+            if self.snap.control.sound {
+                controls::beep();
+            }
+            // 一轮跑完：如果辅助模型开着、这个会话还没有壳侧标题，就让 Aux 起一个
+            self.auto_title();
         }
 
         if self.frames == 0 || (self.frames < 4) {
@@ -1141,6 +1187,7 @@ fn main() -> eframe::Result {
                     cwd_for_app.clone(),
                 )),
                 last_beep: 0,
+                aux_tried: std::collections::HashSet::new(),
                 bench_frames: args.bench,
             }))
         }),
