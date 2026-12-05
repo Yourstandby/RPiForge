@@ -45,7 +45,7 @@ pub fn draw_all_with_rail(painter: &egui::Painter, t: &Theme, rail_shift: f32) {
             theme::color(t.palette.get(icon.tok).unwrap_or(fallback))
         };
         let dx = if icon.x >= 845.0 && icon.x <= 890.0 { rail_shift } else { 0.0 };
-        draw_icon_shifted(painter, &cache[idx], icon, color, dx);
+        draw_icon_shifted(painter, &cache[idx], icon, color, dx, icon_dy(icon));
     }
 }
 
@@ -69,12 +69,24 @@ pub fn draw_all_except(painter: &egui::Painter, t: &Theme, skip: &[egui::Rect]) 
             let fallback = rpiforge_theme::Rgba::opaque(icon.rgb[0], icon.rgb[1], icon.rgb[2]);
             theme::color(t.palette.get(icon.tok).unwrap_or(fallback))
         };
-        draw_icon(painter, &cache[idx], icon, color);
+        draw_icon(painter, &cache[idx], icon, color, icon_dy(icon));
     }
 }
 
-fn draw_icon(painter: &egui::Painter, polys: &[Vec<(f32, f32)>], icon: &Icon, color: Color32) {
-    draw_icon_shifted(painter, polys, icon, color, 0.0);
+/// 图标的竖直偏移：工具栏 / 输入卡 / 侧栏底部那一排要跟着窗口下边缘走，
+/// 右栏图标栏（x≥845）是竖直排布的，不跟着动。
+fn icon_dy(icon: &Icon) -> f32 {
+    if icon.x >= 845.0 {
+        0.0
+    } else if icon.y >= 430.0 {
+        crate::shell::dy()
+    } else {
+        0.0
+    }
+}
+
+fn draw_icon(painter: &egui::Painter, polys: &[Vec<(f32, f32)>], icon: &Icon, color: Color32, dy: f32) {
+    draw_icon_shifted(painter, polys, icon, color, 0.0, dy);
 }
 
 fn draw_icon_shifted(
@@ -83,12 +95,13 @@ fn draw_icon_shifted(
     icon: &Icon,
     color: Color32,
     dx: f32,
+    dy: f32,
 ) {
     let sx = icon.w / 24.0;
     let sy = icon.h / 24.0;
     let scale = sx.min(sy);
     let stroke = Stroke::new((icon.stroke * scale).max(0.6), color);
-    let map = |x: f32, y: f32| pos2(icon.x + dx + x * sx, icon.y + y * sy);
+    let map = |x: f32, y: f32| pos2(icon.x + dx + x * sx, icon.y + dy + y * sy);
     for poly in polys {
         let pts: Vec<Pos2> = poly.iter().map(|(x, y)| map(*x, *y)).collect();
         match pts.len() {

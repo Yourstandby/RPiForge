@@ -128,15 +128,18 @@ pub fn draw(
         return;
     }
 
-    // 遮罩：点空白关窗（Web 的 ModalSurface 同语义）
-    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1320.0, 880.0));
+    // 遮罩：点空白关窗（Web 的 ModalSurface 同语义）；尺寸跟窗口走
+    let (vp_w, vp_h) = crate::shell::viewport();
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(vp_w, vp_h));
     painter.rect_filled(screen, 0.0, Color32::from_black_alpha(28));
     if ui.interact(screen, egui::Id::new("rpiforge-settings-backdrop"), egui::Sense::click()).clicked() {
         close(ui.ctx());
         return;
     }
 
-    let card = Rect::from_min_size(pos2(280.0, 120.0), vec2(760.0, 600.0));
+    // 居中，但不超出窗口（最大化/缩小都还在窗口里）
+    let card_size = vec2(760.0f32.min(vp_w - 40.0), 600.0f32.min(vp_h - 60.0));
+    let card = Rect::from_center_size(pos2(vp_w * 0.5, vp_h * 0.5), card_size);
     soft_shadow(painter, card, 16.0, 6.0, 16.0, 3);
     painter.rect_filled(card, theme::corner(14.0), theme::color(p.bg_elevated));
     painter.rect_stroke(

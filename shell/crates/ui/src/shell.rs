@@ -14,6 +14,32 @@ use crate::theme::{self, Theme};
 /// 视口契约：CSS 像素。金图按 1320×880@2x 比对，这里必须一致。
 pub const VIEWPORT: [f32; 2] = [1320.0, 880.0];
 
+/// 窗口此刻的实际尺寸（css px），每帧开头由 main 写入。
+/// 设计稿 1320×880 只是基线：多出来的宽度给画布（右栏贴右边缘），
+/// 多出来的高度给转录区（状态行 / 输入卡 / 工具条那一排贴下边缘）。
+static VP_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static VP_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_viewport(w: f32, h: f32) {
+    VP_W.store(w.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    VP_H.store(h.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn viewport() -> (f32, f32) {
+    let w = f32::from_bits(VP_W.load(std::sync::atomic::Ordering::Relaxed));
+    let h = f32::from_bits(VP_H.load(std::sync::atomic::Ordering::Relaxed));
+    if w <= 0.0 || h <= 0.0 {
+        (VIEWPORT[0], VIEWPORT[1])
+    } else {
+        (w, h)
+    }
+}
+
+/// 底部那一排（状态行 / 输入卡 / 工具条）相对设计稿的竖直偏移
+pub fn dy() -> f32 {
+    viewport().1 - VIEWPORT[1]
+}
+
 const TITLEBAR_H: f32 = 36.0;
 const SIDEBAR_W: f32 = 260.0;
 const RIGHT_W: f32 = 475.0;
@@ -209,7 +235,8 @@ pub fn draw(
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
             // 用视口契约，而不是 ui.max_rect()：窗口若被系统缩放改变，布局不能跟着漂。
-            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(VIEWPORT[0], VIEWPORT[1]));
+            let (vp_w, vp_h) = viewport();
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(vp_w, vp_h));
             let ink_soft = theme::color(p.ink_soft);
             let ink = theme::color(p.ink);
             let faint = theme::color(p.ink_faint);
@@ -218,10 +245,10 @@ pub fn draw(
             let dark = matches!(t.mode, rpiforge_theme::Mode::Dark);
 
             // ---- 标题栏 1320×36 ----
-            let titlebar = Rect::from_min_size(screen.min, vec2(VIEWPORT[0], TITLEBAR_H));
+            let titlebar = Rect::from_min_size(screen.min, vec2(vp_w, TITLEBAR_H));
             fill(&painter, titlebar, surface(t, Surface::Titlebar));
             painter.line_segment(
-                [pos2(0.0, TITLEBAR_H - 0.5), pos2(VIEWPORT[0], TITLEBAR_H - 0.5)],
+                [pos2(0.0, TITLEBAR_H - 0.5), pos2(vp_w, TITLEBAR_H - 0.5)],
                 // DOM: border-b oklab(0 0 0 / 0.06) —— 中性 6% 黑，不是 border-subtle
                 egui::Stroke::new(1.0, Color32::from_black_alpha(15)),
             );
@@ -240,12 +267,12 @@ pub fn draw(
             // ---- 标题栏拖动 + 窗口按钮 ----
             // 无边框窗口（decorations=false）必须自己给拖动区，否则窗口根本挪不动。
             // 右侧两个按钮只在鼠标进标题栏时出现，所以金图基线（无指针）不变。
-            let drag_zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(VIEWPORT[0] - 96.0, TITLEBAR_H));
+            let drag_zone = Rect::from_min_size(pos2(0.0, 0.0), vec2(vp_w - 96.0, TITLEBAR_H));
             let drag = ui.interact(drag_zone, egui::Id::new("rpiforge-titlebar-drag"), egui::Sense::click_and_drag());
-            let close_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 36.0, 4.0), vec2(28.0, 28.0));
-            let min_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 68.0, 4.0), vec2(28.0, 28.0));
+            let close_rect = Rect::from_min_size(pos2(vp_w - 36.0, 4.0), vec2(28.0, 28.0));
+            let min_rect = Rect::from_min_size(pos2(vp_w - 68.0, 4.0), vec2(28.0, 28.0));
             // 最大化 / 还原（Web 由系统标题栏提供；原生是无边框窗口，得自己画）
-            let max_rect = Rect::from_min_size(pos2(VIEWPORT[0] - 100.0, 4.0), vec2(28.0, 28.0));
+            let max_rect = Rect::from_min_size(pos2(vp_w - 100.0, 4.0), vec2(28.0, 28.0));
             if drag.drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
             }
@@ -255,7 +282,7 @@ pub fn draw(
                 .unwrap_or(false);
             // 主题切换：只在鼠标进标题栏时出现（不污染金图基线那一帧）
             if hover_titlebar {
-                let theme_btn = Rect::from_min_size(pos2(VIEWPORT[0] - 132.0, 4.0), vec2(28.0, 28.0));
+                let theme_btn = Rect::from_min_size(pos2(vp_w - 132.0, 4.0), vec2(28.0, 28.0));
                 let resp = ui.interact(theme_btn, egui::Id::new("rpiforge-theme-btn"), egui::Sense::click());
                 if resp.hovered() {
                     painter.rect_filled(theme_btn, theme::corner(6.0), theme::color(p.bg_hover));
@@ -278,7 +305,8 @@ pub fn draw(
                     theme_toggle = true;
                 }
             }
-            if hover_titlebar {
+            // 窗口按钮常显：Web 由系统标题栏提供，原生无边框窗口里藏起来会找不到
+            {
                 for (rect, id) in [
                     (max_rect, "rpiforge-win-max"),
                     (min_rect, "rpiforge-win-min"),
@@ -327,10 +355,10 @@ pub fn draw(
 
             // ---- 左：会话侧栏 260×844 @y36 ----
             let body_top = TITLEBAR_H;
-            let sidebar = Rect::from_min_size(pos2(0.0, body_top), vec2(SIDEBAR_W, VIEWPORT[1] - body_top));
+            let sidebar = Rect::from_min_size(pos2(0.0, body_top), vec2(SIDEBAR_W, vp_h - body_top));
             fill(&painter, sidebar, surface(t, Surface::Sidebar));
             painter.line_segment(
-                [pos2(SIDEBAR_W - 0.5, body_top), pos2(SIDEBAR_W - 0.5, VIEWPORT[1])],
+                [pos2(SIDEBAR_W - 0.5, body_top), pos2(SIDEBAR_W - 0.5, vp_h)],
                 egui::Stroke::new(1.0, line),
             );
             // 新建会话按钮 (10,46) 199×36 r8：白底 + 1px 边 + 1px 阴影
@@ -386,7 +414,7 @@ pub fn draw(
             } else {
                 // 会话列表：行高 36，滚轮滚动（超出视口就裁掉），悬停行显示删除按钮
                 // 底部 44px 是设置/帮助那一行图标，列表不能压上去（之前压到 870 有重叠）
-                let list_rect = Rect::from_min_size(pos2(8.0, 166.0), vec2(243.0, VIEWPORT[1] - 166.0 - 44.0));
+                let list_rect = Rect::from_min_size(pos2(8.0, 166.0), vec2(243.0, vp_h - 166.0 - 44.0));
                 let armed: Option<String> = ui
                     .ctx()
                     .data(|d| d.get_temp(egui::Id::new("rpiforge-delete-armed")));
@@ -605,9 +633,9 @@ pub fn draw(
             if right_hidden {
                 right_w = 0.0;
             }
-            let panel_left = VIEWPORT[0] - right_w;
-            let rail_shift = panel_left - (VIEWPORT[0] - RIGHT_W);
-            let handle = Rect::from_min_size(pos2(panel_left - 3.0, body_top), vec2(6.0, VIEWPORT[1] - body_top));
+            let panel_left = vp_w - right_w;
+            let rail_shift = panel_left - (vp_w - RIGHT_W);
+            let handle = Rect::from_min_size(pos2(panel_left - 3.0, body_top), vec2(6.0, vp_h - body_top));
             let handle_resp = ui.interact(handle, egui::Id::new("rpiforge-right-resize"), egui::Sense::drag());
             if right_hidden {
                 // 折叠时没有分隔条可拖
@@ -616,13 +644,13 @@ pub fn draw(
             }
             if handle_resp.dragged() && !right_hidden {
                 if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                    let next = (VIEWPORT[0] - pointer.x).clamp(380.0, 760.0);
+                    let next = (vp_w - pointer.x).clamp(380.0, 760.0);
                     right_w = next;
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-right-width"), next));
                 }
             }
             let center_x = SIDEBAR_W;
-            let center_w = VIEWPORT[0] - SIDEBAR_W - right_w;
+            let center_w = vp_w - SIDEBAR_W - right_w;
             let tabs = Rect::from_min_size(pos2(center_x, body_top), vec2(center_w, TABS_H));
             fill(&painter, tabs, surface(t, Surface::Tabs));
             painter.line_segment(
@@ -652,7 +680,7 @@ pub fn draw(
             // 右栏开关（DOM: button 811,41 28×28）。折叠后图标跟着走到画布右端，
             // 原来那个位置（818,47.5）的图标从 icons.rs 的绘制里跳过。
             let panel_btn = if right_hidden {
-                Rect::from_min_size(pos2(VIEWPORT[0] - 40.0, 41.0), vec2(28.0, 28.0))
+                Rect::from_min_size(pos2(vp_w - 40.0, 41.0), vec2(28.0, 28.0))
             } else {
                 Rect::from_min_size(pos2(811.0, 41.0), vec2(28.0, 28.0))
             };
@@ -743,7 +771,7 @@ pub fn draw(
 
             let canvas = Rect::from_min_size(
                 pos2(center_x, body_top + TABS_H),
-                vec2(center_w, VIEWPORT[1] - body_top - TABS_H),
+                vec2(center_w, vp_h - body_top - TABS_H),
             );
             empty_canvas(&painter, canvas, t.mode);
 
@@ -767,8 +795,10 @@ pub fn draw(
             ];
             let hover_pos = ui.input(|i| i.pointer.hover_pos());
             let settings_key = egui::Id::new("rpiforge-footer-settings-open");
+            // 底部那一排贴窗口下边缘（窗口比 880 高时整体下移）
+            let dy_bottom = crate::shell::dy();
             for (x, label, id) in footer {
-                let rect = Rect::from_min_size(pos2(x, 840.0), vec2(32.0, 32.0));
+                let rect = Rect::from_min_size(pos2(x, 840.0 + dy_bottom), vec2(32.0, 32.0));
                 let hovered = hover_pos.map(|pos| rect.contains(pos)).unwrap_or(false);
                 if hovered {
                     painter.rect_filled(rect, theme::corner(8.0), theme::color(p.bg_hover));
@@ -808,22 +838,22 @@ pub fn draw(
             let menu_open = ui.ctx().data(|d| d.get_temp::<bool>(settings_key)).unwrap_or(false)
                 && !crate::settings::is_open(ui.ctx());
             if menu_open {
-                crate::settings::menu(ui, &painter, t, hover_pos, 836.0);
+                crate::settings::menu(ui, &painter, t, hover_pos, 836.0 + dy_bottom);
             }
             if crate::settings::is_open(ui.ctx()) {
                 ui.ctx().data_mut(|d| d.insert_temp(settings_key, false));
             }
 
             // ---- 右：面板 475×844 @x845 ----
-            let right = Rect::from_min_size(pos2(VIEWPORT[0] - right_w, body_top), vec2(right_w, VIEWPORT[1] - body_top));
+            let right = Rect::from_min_size(pos2(vp_w - right_w, body_top), vec2(right_w, vp_h - body_top));
             fill(&painter, right, surface(t, Surface::Panel));
             painter.line_segment(
-                [pos2(right.left() + 0.5, body_top), pos2(right.left() + 0.5, VIEWPORT[1])],
+                [pos2(right.left() + 0.5, body_top), pos2(right.left() + 0.5, vp_h)],
                 egui::Stroke::new(1.0, line),
             );
             // 图标栏 44px
             painter.line_segment(
-                [pos2(right.left() + RAIL_W + 0.5, body_top), pos2(right.left() + RAIL_W + 0.5, VIEWPORT[1])],
+                [pos2(right.left() + RAIL_W + 0.5, body_top), pos2(right.left() + RAIL_W + 0.5, vp_h)],
                 egui::Stroke::new(1.0, soft_line),
             );
             // 右栏内容：有 git 数据就画改动清单（只有 live 模式会去读 git，
@@ -855,7 +885,7 @@ pub fn draw(
                 // files 标签交给 files.rs：目录树 + 点文件看内容（对齐 Web 的 FileExplorer + FileViewer）
                 let panel = Rect::from_min_size(
                     pos2(right.left() + RAIL_W, body_top),
-                    vec2(right_w - RAIL_W, VIEWPORT[1] - body_top),
+                    vec2(right_w - RAIL_W, vp_h - body_top),
                 );
                 if let Some(cwd) = ui
                     .ctx()
@@ -942,7 +972,7 @@ pub fn draw(
                         t,
                         Rect::from_min_size(
                             pos2(right.left() + RAIL_W, body_top),
-                            vec2(right_w - RAIL_W, VIEWPORT[1] - body_top),
+                            vec2(right_w - RAIL_W, vp_h - body_top),
                         ),
                         cwd,
                         summary,
@@ -1035,7 +1065,7 @@ pub fn draw(
                         t,
                         Rect::from_min_size(
                             pos2(right.left() + RAIL_W, body_top),
-                            vec2(right_w - RAIL_W, VIEWPORT[1] - body_top),
+                            vec2(right_w - RAIL_W, vp_h - body_top),
                         ),
                         effective,
                         snap,
@@ -1075,7 +1105,7 @@ pub fn draw(
 
             // 后台写操作的回执（新建/重命名/删除/暂存/提交都走这条：静悄悄成功也是没反馈）
             if let Some(text_value) = &bg_view.last_action {
-                let toast = Rect::from_min_size(pos2(VIEWPORT[0] - right_w - 268.0, 72.0), vec2(256.0, 30.0));
+                let toast = Rect::from_min_size(pos2(vp_w - right_w - 268.0, 72.0), vec2(256.0, 30.0));
                 soft_shadow(&painter, toast, 10.0, 4.0, 10.0, 2);
                 painter.rect_filled(toast, theme::corner(10.0), theme::color(p.bg_elevated));
                 painter.rect_stroke(

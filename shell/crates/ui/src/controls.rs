@@ -459,6 +459,17 @@ pub fn apply(
 ) {
     let painter = ui.painter().clone();
     let p = t.palette;
+    // 窗口比设计稿高时，底部这一簇（状态行 / 工具条 / 它们的弹层）整体贴下边缘
+    let dy = crate::shell::dy();
+    let shift = |rect: Rect| rect.translate(vec2(0.0, dy));
+    let model_anchor = shift(MODEL_ANCHOR);
+    let shield_btn = shift(SHIELD_BTN);
+    let plan_btn = shift(PLAN_BTN);
+    let thinking_btn = shift(THINKING_BTN);
+    let compact_btn = shift(COMPACT_BTN);
+    let sound_btn = shift(SOUND_BTN);
+    let git_btn = shift(GIT_BTN);
+    let attach_btn = shift(ATTACH_BTN);
     let ctx = ui.ctx().clone();
     let mut open = ctx.data(|d| d.get_temp::<Open>(open_id())).unwrap_or(Open::None);
     // 这一帧刚打开菜单：下面「点外面就关」必须让一步，否则同一次点击既开又关，
@@ -478,7 +489,7 @@ pub fn apply(
 
     // ---- 工具条按钮：思考强度（h28 命中区，含图标与 chevron）----
     if ui
-        .interact(THINKING_BTN, egui::Id::new("rpiforge-thinking-btn"), egui::Sense::click())
+        .interact(thinking_btn, egui::Id::new("rpiforge-thinking-btn"), egui::Sense::click())
         .clicked()
     {
         open = if open == Open::Thinking { Open::None } else { Open::Thinking };
@@ -487,7 +498,7 @@ pub fn apply(
     // 工具条按钮的悬停反馈：这些按钮在 Web 里是 hover:bg 的，原生之前完全没画，
     // 点了之后画面只有一小行状态行文字，观感就是「点了没反应」。
     // Git 按钮：切右栏面板（0=跟随 rail 选中项，1=Git）
-    if ui.interact(GIT_BTN, egui::Id::new("rpiforge-git-btn"), egui::Sense::click()).clicked() {
+    if ui.interact(git_btn, egui::Id::new("rpiforge-git-btn"), egui::Sense::click()).clicked() {
         let flag: u8 = ui
             .ctx()
             .data(|d| d.get_temp(egui::Id::new("rpiforge-right-panel")))
@@ -497,15 +508,15 @@ pub fn apply(
     }
 
     // 附件按钮：悬停有底，点了弹出仓库文件列表（选一个就 @ 进草稿）
-    let attach = ui.interact(ATTACH_BTN, egui::Id::new("rpiforge-attach"), egui::Sense::click());
+    let attach = ui.interact(attach_btn, egui::Id::new("rpiforge-attach"), egui::Sense::click());
     if attach.hovered() {
-        painter.rect_filled(ATTACH_BTN, theme::corner(6.0), theme::color(p.bg_hover));
+        painter.rect_filled(attach_btn, theme::corner(6.0), theme::color(p.bg_hover));
         attach.clone().on_hover_text("引用仓库里的文件");
     }
     // 加号只在「引擎就绪」时画：Web 在未就绪那一帧这几个按钮是空的，
     // 无条件画出来会让金图基线多一笔（一开始就是这么被门禁抓到的）
     if snap.is_ready() {
-        let center = ATTACH_BTN.center();
+        let center = attach_btn.center();
         painter.line_segment(
             [pos2(center.x - 5.0, center.y), pos2(center.x + 5.0, center.y)],
             egui::Stroke::new(1.4, theme::color(p.ink_faint)),
@@ -654,12 +665,12 @@ pub fn apply(
     }
 
     let hints = [
-        (SHIELD_BTN, format!("文件权限：{}（点击切换）", snap.control.io_tier.label())),
-        (PLAN_BTN, if snap.control.plan_mode { "计划模式：开（只读工具）".to_string() } else { "计划模式：关".to_string() }),
-        (THINKING_BTN, format!("思考强度：{}", level_label(&snap.control.thinking))),
-        (COMPACT_BTN, "压缩上下文".to_string()),
-        (SOUND_BTN, if snap.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() }),
-        (GIT_BTN, "右栏切到 Git 改动与 diff".to_string()),
+        (shield_btn, format!("文件权限：{}（点击切换）", snap.control.io_tier.label())),
+        (plan_btn, if snap.control.plan_mode { "计划模式：开（只读工具）".to_string() } else { "计划模式：关".to_string() }),
+        (thinking_btn, format!("思考强度：{}", level_label(&snap.control.thinking))),
+        (compact_btn, "压缩上下文".to_string()),
+        (sound_btn, if snap.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() }),
+        (git_btn, "右栏切到 Git 改动与 diff".to_string()),
     ];
     for (rect, hint) in hints {
         let resp = ui.interact(rect, egui::Id::new(("rpiforge-hover", rect.left() as i32)), egui::Sense::hover());
@@ -671,7 +682,10 @@ pub fn apply(
     // 一次性提示做成右侧 toast：状态行那 12px 小字看不见，反馈等于没有
     if let Some((notice, at)) = &snap.control.notice {
         if at.elapsed() < std::time::Duration::from_secs(4) {
-            let toast = Rect::from_min_size(pos2(VIEWPORT_RIGHT - 268.0, 72.0), vec2(256.0, 30.0));
+            let toast = Rect::from_min_size(
+                pos2(crate::shell::viewport().0 - 268.0, 72.0),
+                vec2(256.0, 30.0),
+            );
             crate::shell::soft_shadow(&painter, toast, 10.0, 4.0, 10.0, 2);
             painter.rect_filled(toast, theme::corner(10.0), theme::color(p.bg_elevated));
             painter.rect_stroke(
@@ -687,7 +701,7 @@ pub fn apply(
 
     // ---- 工具条：权限档位（盾牌按钮，切文件 IO 能力声明）----
     if ui
-        .interact(SHIELD_BTN, egui::Id::new("rpiforge-shield-btn"), egui::Sense::click())
+        .interact(shield_btn, egui::Id::new("rpiforge-shield-btn"), egui::Sense::click())
         .clicked()
     {
         open = if open == Open::Io { Open::None } else { Open::Io };
@@ -697,7 +711,7 @@ pub fn apply(
     // ---- 工具条：计划模式（切真实工具集）、压缩上下文（compact）----
     if snap.is_ready()
         && ui
-            .interact(PLAN_BTN, egui::Id::new("rpiforge-plan-btn"), egui::Sense::click())
+            .interact(plan_btn, egui::Id::new("rpiforge-plan-btn"), egui::Sense::click())
             .clicked()
     {
         if let Some(handle) = handle {
@@ -712,7 +726,7 @@ pub fn apply(
     }
     if snap.is_ready()
         && ui
-            .interact(COMPACT_BTN, egui::Id::new("rpiforge-compact-btn"), egui::Sense::click())
+            .interact(compact_btn, egui::Id::new("rpiforge-compact-btn"), egui::Sense::click())
             .clicked()
     {
         if let Some(handle) = handle {
@@ -722,7 +736,7 @@ pub fn apply(
 
     // ---- 工具条：完成提示音（壳侧偏好，不下发内核）----
     if ui
-        .interact(SOUND_BTN, egui::Id::new("rpiforge-sound-btn"), egui::Sense::click())
+        .interact(sound_btn, egui::Id::new("rpiforge-sound-btn"), egui::Sense::click())
         .clicked()
     {
         if let Some(shared) = shared {
@@ -737,7 +751,7 @@ pub fn apply(
     // ---- 状态行模型文本：点击切模型（内核已就绪才给点）----
     if snap.is_ready()
         && ui
-            .interact(MODEL_ANCHOR, egui::Id::new("rpiforge-model-btn"), egui::Sense::click())
+            .interact(model_anchor, egui::Id::new("rpiforge-model-btn"), egui::Sense::click())
             .clicked()
     {
         open = if open == Open::Model { Open::None } else { Open::Model };
@@ -804,9 +818,9 @@ pub fn apply(
 
     // ---- 弹层 ----
     let (items, anchor) = match open {
-        Open::Thinking => (thinking_items(snap), THINKING_BTN),
-        Open::Model => (model_items(snap), MODEL_ANCHOR),
-        Open::Io => (io_items(snap), SHIELD_BTN),
+        Open::Thinking => (thinking_items(snap), thinking_btn),
+        Open::Model => (model_items(snap), model_anchor),
+        Open::Io => (io_items(snap), shield_btn),
         Open::Files => {
             let cwd: Option<std::path::PathBuf> =
                 ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-cwd")));
@@ -819,9 +833,9 @@ pub fn apply(
             if items.is_empty() {
                 items.push(Item::header("仓库里没有可引用的文件"));
             }
-            (items, ATTACH_BTN)
+            (items, attach_btn)
         }
-        Open::None => (Vec::new(), THINKING_BTN),
+        Open::None => (Vec::new(), thinking_btn),
     };
     // 只有「@ 文件补全」这种纯列表才需要「没有可选项就别弹」。
     // 模型 / 思考 / 权限三档弹层即使只有表头也要开——「内核未返回可用模型」这句

@@ -550,6 +550,9 @@ impl eframe::App for App {
             }
         }
 
+        // 实际窗口尺寸：布局按它分配多出来的宽（给画布）与高（给转录区）
+        let frame_rect = ui.max_rect();
+        shell::set_viewport(frame_rect.width(), frame_rect.height());
         let draw_start = Instant::now();
         let outcome = shell::draw(
             ui,

@@ -41,6 +41,8 @@ pub struct ComposerOutcome {
 }
 
 pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapshot, draft: &mut String) -> ComposerOutcome {
+    // 窗口比设计稿高时，整簇（状态行 / 输入卡 / 工具条）贴下边缘
+    let dy = crate::shell::dy();
     let p = t.palette;
     let faint = theme::color(p.ink_faint);
     let soft_line = theme::color(p.border_subtle);
@@ -53,18 +55,18 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     let connecting = matches!(snap.engine, Engine::Connecting);
     let accent = theme::color(p.danger);
     let mark = if failed || connecting { accent } else { theme::color(p.ink_faint) };
-    painter.circle_stroke(pos2(302.5, 465.5), 5.5, egui::Stroke::new(1.0, mark));
-    painter.line_segment([pos2(302.5, 462.0), pos2(302.5, 466.0)], egui::Stroke::new(1.0, mark));
-    painter.circle_filled(pos2(302.5, 469.0), 0.7, mark);
+    painter.circle_stroke(pos2(302.5, 465.5 + dy), 5.5, egui::Stroke::new(1.0, mark));
+    painter.line_segment([pos2(302.5, 462.0 + dy), pos2(302.5, 466.0 + dy)], egui::Stroke::new(1.0, mark));
+    painter.circle_filled(pos2(302.5, 469.0 + dy), 0.7, mark);
     // y 由墨迹探针校准：LEFT_TOP 落笔后实际墨迹比 web 高 1.5px（web 墨迹顶 460.0）
     let color = if failed || connecting { accent } else { theme::color(p.ink_muted) };
-    text(painter, 315.0, 458.5, 12.0, color, &snap.status_line());
+    text(painter, 315.0, 458.5 + dy, 12.0, color, &snap.status_line());
     if !ready {
-        text(painter, 559.0, 459.5, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
+        text(painter, 559.0, 459.5 + dy, 12.0, faint, "（发送已停用；引擎恢复后自动可用）");
     } else if let Some(note) = snap.status_note() {
         // 控制面的实话：正在切换 / 命令失败 / 协作缺内核能力。不写这句，
         // 用户点了菜单看到画面没变就会以为卡死。
-        text(painter, 559.0, 459.5, 12.0, theme::color(p.ink_faint), note);
+        text(painter, 559.0, 459.5 + dy, 12.0, theme::color(p.ink_faint), note);
     }
 
     // ---- 输入卡 ----
@@ -109,11 +111,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // 原生没画，于是整块看着少一层。浅色下这些按钮是透明的，所以只在深色画。
     if matches!(t.mode, rpiforge_theme::Mode::Dark) {
         for (rect, radius) in [
-            (Rect::from_min_size(pos2(306.0, 528.75), vec2(28.0, 28.0)), 6.0),
-            (Rect::from_min_size(pos2(338.0, 528.75), vec2(28.0, 28.0)), 6.0),
-            (Rect::from_min_size(pos2(771.0, 528.75), vec2(28.0, 28.0)), 14.0),
-            (Rect::from_min_size(pos2(294.0, 578.75), vec2(40.0, 28.0)), 6.0),
-            (Rect::from_min_size(pos2(363.0, 578.75), vec2(40.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(306.0, 528.75 + dy), vec2(28.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(338.0, 528.75 + dy), vec2(28.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(771.0, 528.75 + dy), vec2(28.0, 28.0)), 14.0),
+            (Rect::from_min_size(pos2(294.0, 578.75 + dy), vec2(40.0, 28.0)), 6.0),
+            (Rect::from_min_size(pos2(363.0, 578.75 + dy), vec2(40.0, 28.0)), 6.0),
         ] {
             painter.rect_filled(rect, theme::corner(radius), TOOL_BTN_DARK_BG);
         }
@@ -124,7 +126,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // 图标由 icons.rs 按真实 path 画。之前我给它们画了边框，等于凭空造了三块方块。
     let _ = soft_line;
     // 11px 小字：试过按墨迹探针 +1.5 对齐 web，SSIM 反而 -0.0005，保持原值（AA 差异大于位置差）
-    text(painter, 370.0, 535.0, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
+    text(painter, 370.0, 535.0 + dy, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
 
     // ---- 发送：Enter 发送、Shift+Enter 换行 ----
     let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
@@ -154,7 +156,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     let hit_send = ui.input(|i| i.pointer.any_click())
         && ui
             .input(|i| i.pointer.interact_pos())
-            .map(|pos| pos.distance(pos2(785.0, 543.0)) <= 14.0)
+            .map(|pos| pos.distance(pos2(785.0, 543.0 + dy)) <= 14.0)
             .unwrap_or(false);
     if hit_send && ready && !draft.trim().is_empty() {
         let body = draft.trim_end().to_string();
@@ -176,21 +178,21 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     let can_send = ready && send.is_some();
     if running {
         // 停止键：强调色圆 + 白色方块
-        painter.circle_filled(pos2(785.0, 543.0), 14.0, theme::color(p.accent));
+        painter.circle_filled(pos2(785.0, 543.0 + dy), 14.0, theme::color(p.accent));
         painter.rect_filled(
-            Rect::from_min_size(pos2(780.0, 538.0), vec2(10.0, 10.0)),
+            Rect::from_min_size(pos2(780.0, 538.0 + dy), vec2(10.0, 10.0)),
             theme::corner(2.0),
             Color32::WHITE,
         );
     } else if ready {
         let accent = theme::color(p.accent);
-        painter.circle_filled(pos2(785.0, 543.0), 14.0, if can_send { accent } else { theme::color(p.accent_soft) });
-        painter.line_segment([pos2(785.0, 548.0), pos2(785.0, 538.0)], egui::Stroke::new(1.6, Color32::WHITE));
-        painter.line_segment([pos2(781.5, 541.5), pos2(785.0, 538.0)], egui::Stroke::new(1.6, Color32::WHITE));
-        painter.line_segment([pos2(788.5, 541.5), pos2(785.0, 538.0)], egui::Stroke::new(1.6, Color32::WHITE));
+        painter.circle_filled(pos2(785.0, 543.0 + dy), 14.0, if can_send { accent } else { theme::color(p.accent_soft) });
+        painter.line_segment([pos2(785.0, 548.0 + dy), pos2(785.0, 538.0 + dy)], egui::Stroke::new(1.6, Color32::WHITE));
+        painter.line_segment([pos2(781.5, 541.5 + dy), pos2(785.0, 538.0 + dy)], egui::Stroke::new(1.6, Color32::WHITE));
+        painter.line_segment([pos2(788.5, 541.5 + dy), pos2(785.0, 538.0 + dy)], egui::Stroke::new(1.6, Color32::WHITE));
     } else {
         let off = if matches!(t.mode, rpiforge_theme::Mode::Dark) { SEND_OFF_DARK } else { SEND_OFF_LIGHT };
-        painter.circle_filled(pos2(785.0, 543.0), 14.0, off);
+        painter.circle_filled(pos2(785.0, 543.0 + dy), 14.0, off);
     }
 
     // ---- 底部工具条 ----
