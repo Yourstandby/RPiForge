@@ -667,7 +667,8 @@ pub fn draw(
                         panel,
                         &cwd,
                         &bg_view.files,
-                        bg_view.preview.as_ref().map(|text| text.as_str()),
+                        // 浮层 viewer 已经承担了看内容，面板内不再替换列表
+                        None,
                         &statuses,
                     );
                     // 取数请求写进队列，main 每帧统一派给后台线程
@@ -676,6 +677,8 @@ pub fn draw(
                         .data(|d| d.get_temp(crate::bg::request_id()))
                         .unwrap_or_default();
                     if let Some(path) = actions.preview {
+                        // 点文件 → 浮层打开（对齐 Web 的 FloatingFileViewer），列表不被替换
+                        crate::viewer::open(ui, path.clone());
                         requests.push(crate::bg::Job::Preview(path));
                     }
                     if actions.back {
@@ -721,6 +724,7 @@ pub fn draw(
                         ),
                         cwd,
                         summary,
+                        &bg_view.log,
                     );
                     // 暂存 / 取消暂存 / 提交都派给后台线程（UI 线程不跑 git）
                     if actions.stage.is_some()

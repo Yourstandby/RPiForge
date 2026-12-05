@@ -187,6 +187,7 @@ pub fn draw_panel(
     rect: egui::Rect,
     cwd: &Path,
     summary: &Summary,
+    log: &[String],
 ) -> Actions {
     let mut actions = Actions::default();
     use crate::shell::text;
@@ -200,6 +201,46 @@ pub fn draw_panel(
     let danger = theme::color(p.danger);
 
     text(painter, rect.left() + 12.0, rect.top() + 10.0, 11.0, faint, &format!("分支 {}", summary.branch));
+
+    // ---- 「改动 / 历史」小标签（Web 的 GitPanel 也有提交历史）----
+    let tab_key = egui::Id::new("rpiforge-git-tab");
+    let history: bool = ui.ctx().data(|d| d.get_temp(tab_key)).unwrap_or(false);
+    let mut x = rect.left() + 12.0;
+    for (label, want_history) in [("改动", false), ("历史", true)] {
+        let tab = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 26.0), egui::vec2(36.0, 16.0));
+        let active = history == want_history;
+        let color = if active { ink } else { faint };
+        if active {
+            painter.rect_filled(tab, theme::corner(4.0), theme::color(p.bg_selected));
+        }
+        text(painter, tab.left() + 6.0, tab.top() + 2.0, 10.5, color, label);
+        if ui.interact(tab, egui::Id::new(("rpiforge-git-tab", label)), egui::Sense::click()).clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(tab_key, want_history));
+        }
+        x += 42.0;
+    }
+    if history {
+        let top = rect.top() + 48.0;
+        let clipped = painter.with_clip_rect(rect);
+        if log.is_empty() {
+            text(&clipped, rect.left() + 12.0, top, 11.0, faint, "读不到提交历史（还没有提交 / 不是 git 仓库）");
+        }
+        let mut y = top;
+        for line in log.iter().take(20) {
+            if y + 15.0 > rect.bottom() - 8.0 {
+                break;
+            }
+            clipped.text(
+                egui::pos2(rect.left() + 12.0, y),
+                egui::Align2::LEFT_TOP,
+                line,
+                egui::FontId::new(11.0, egui::FontFamily::Monospace),
+                muted,
+            );
+            y += 15.0;
+        }
+        return actions;
+    }
     if summary.files.is_empty() {
         text(painter, rect.left() + 12.0, rect.top() + 32.0, 11.0, faint, "工作区干净");
         return actions;
@@ -214,7 +255,7 @@ pub fn draw_panel(
     let mut diff_scroll = ui.ctx().data(|d| d.get_temp::<f32>(diff_key)).unwrap_or(0.0);
     let selected: Option<String> = ui.ctx().data(|d| d.get_temp(selected_key));
 
-    let list_top = rect.top() + 30.0;
+    let list_top = rect.top() + 48.0;
     let list_bottom = rect.bottom() - 8.0;
     let row_h = 18.0;
     let visible_rows = (((list_bottom - list_top) / row_h) as usize).min(summary.files.len());

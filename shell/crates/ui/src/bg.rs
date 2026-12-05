@@ -39,6 +39,8 @@ pub enum Job {
     Reveal(PathBuf),
     /// 文件的增删改（新建 / 重命名 / 删除）
     FsAction { op: FsOp, path: PathBuf, to: Option<PathBuf> },
+    /// 最近提交（git log --oneline）
+    Log(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,6 +67,7 @@ pub struct BgView {
     pub git: Option<(git::Summary, PathBuf)>,
     pub files: Arc<Vec<String>>,
     pub preview: Option<Arc<String>>,
+    pub log: Arc<Vec<String>>,
     pub journal: String,
     /// 最近一次写操作的结果（4 秒内有效）
     pub last_action: Option<String>,
@@ -78,6 +81,7 @@ impl Data {
             git: self.git.clone(),
             files: self.files.clone(),
             preview: self.preview.as_ref().map(|(_, text)| text.clone()),
+            log: self.log.clone(),
             journal: self.journal.clone(),
             last_action: self
                 .last_action
@@ -109,6 +113,8 @@ pub struct Data {
     pub files_at: Option<Instant>,
     pub preview: Option<(PathBuf, Arc<String>)>,
     pub preview_at: Option<Instant>,
+    pub log: Arc<Vec<String>>,
+    pub log_at: Option<Instant>,
     pub journal: String,
     pub journal_at: Option<Instant>,
     /// 最近一次写操作的结果（toast 用）
@@ -167,6 +173,8 @@ impl Background {
                 files_at: guard.files_at,
                 preview: guard.preview.clone(),
                 preview_at: guard.preview_at,
+                log: guard.log.clone(),
+                log_at: guard.log_at,
                 journal: guard.journal.clone(),
                 journal_at: guard.journal_at,
                 jobs: guard.jobs,
@@ -193,6 +201,7 @@ impl Background {
                 Job::GitAction { .. } => true,
                 Job::Reveal(_) => true,
                 Job::FsAction { .. } => true,
+                Job::Log(_) => !fresh(guard.log_at, GIT_TTL),
             }
         };
         if !stale {
@@ -220,6 +229,7 @@ fn kind(job: &Job) -> u8 {
         Job::GitAction { .. } => 5,
         Job::Reveal(_) => 6,
         Job::FsAction { .. } => 7,
+        Job::Log(_) => 8,
     }
 }
 
@@ -315,6 +325,26 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                     .spawn()
             };
             if let Ok(mut guard) = shared.lock() {
+                guard.jobs += 1;
+            }
+        }
+        Job::Log(cwd) => {
+            let lines = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(["log", "--oneline", "-14", "--decorate"])
+                .output()
+                .ok()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Ok(mut guard) = shared.lock() {
+                guard.log = Arc::new(lines);
+                guard.log_at = Some(Instant::now());
                 guard.jobs += 1;
             }
         }

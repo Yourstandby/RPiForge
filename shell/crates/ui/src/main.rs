@@ -30,6 +30,7 @@ mod shot;
 mod state;
 mod svg;
 mod theme;
+mod viewer;
 mod transcript;
 
 use std::path::PathBuf;
@@ -351,6 +352,7 @@ impl eframe::App for App {
             self.background.request(bg::Job::Git(self.cwd.clone()));
             self.background.request(bg::Job::Files(self.cwd.clone()));
             self.background.request(bg::Job::Journal(self.session_dir.clone()));
+            self.background.request(bg::Job::Log(self.cwd.clone()));
             // 界面积累的请求（点文件看预览、返回列表）
             let requests: Vec<bg::Job> = ctx
                 .data(|d| d.get_temp(bg::request_id()))
@@ -462,6 +464,14 @@ impl eframe::App for App {
             self.handle.as_ref(),
             Some(&mut self.draft),
         );
+        // 浮层文件查看器：画在最后（盖住面板与菜单），Esc / × 关闭
+        let viewer_text: Option<String> = ctx
+            .data(|d| d.get_temp::<bg::BgView>(bg::view_id()))
+            .and_then(|view| view.preview.map(|text| text.to_string()));
+        let viewer_painter = ui.painter().clone();
+        if viewer::draw(ui, &viewer_painter, &control_theme, viewer_text.as_deref()) {
+            self.background.clear_preview();
+        }
 
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = outcome.send {

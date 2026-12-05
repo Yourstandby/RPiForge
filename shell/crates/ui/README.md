@@ -31,7 +31,8 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 | `controls.rs` | 控制面：模型菜单（set_model）+ 思考强度菜单（set_thinking_level）+ 分段控件；值以内核回读为准 |
 | `rail.rs` | 右侧图标栏的选中态（bg-selected 底 + 2×24 强调色指示条） |
 | `git.rs` | 右栏 Git 面板后端：跑 git 取 status/numstat、解析（区分已暂存/未暂存）、画改动清单与 diff |
-| `files.rs` | files 标签：由 git ls-files 推导目录树（可折叠）、过滤、点文件看内容预览 |
+| `files.rs` | files 标签：由 git ls-files 推导目录树（可折叠）、过滤、状态点、新建/重命名/删除 |
+| `viewer.rs` | 浮层文件查看器：可拖动的标题栏、行号、滚轮、Esc/× 关闭；内容由后台线程读 |
 | `bg.rs` | 后台取数：会话扫描 / git status / ls-files / 文件预览 / 命令统计都在工作线程，按 TTL 去重；绘制线程零 IO |
 
 实测（本仓库 fork 一次 git）：`git status` 820ms · `git ls-files` 400ms · `git diff --numstat` 660ms。这些以前都在绘制线程里（files 面板**每帧**一次 ls-files），现在是 0——「点击没反应」的解药就是这一条。
@@ -226,7 +227,7 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 | F1 | 快捷键帮助 | 居中卡片列出 Enter/Esc/@/拖拽/Home/End/双击改名/F1，Esc 或点空白关闭 |
 | 工具调用行 | 看调了什么、结果如何 | 结构化存 `ToolCall{id,name,args,result,is_error}`；结果**按 toolCallId 配对**挂回调用（并行调用也不会串），默认 ✓/✗ + 摘要，点一行展开完整参数与结果 |
 | 工具条 Git 按钮 | 看 git diff | 右栏在「文件」与「Git」面板之间切换（面板选择独立于图标栏选中项） |
-| 右栏各面板 | 对齐 Web 的 FilePanel 标签 | 1 files（目录树：可折叠 + 过滤 + 状态点 + 点文件看内容 + 右键复制/定位 + 新建/重命名/删除（删除二次确认））/ 2 git（已暂存/未暂存分段 + 逐文件 diff + 每行暂存/取消/丢弃 + 底部提交框）/ 3 browser / 4 processes（PID·内核·目录·事件）/ 5 terminal / 6 monitor（上下文·转录规模·最近事件）/ 7 fleet / 8 fabric / 9 orchestrator / 10 plugins / 11 agents。后 7 项内核没有能力，面板里逐条写明缺什么，不画空壳 |
+| 右栏各面板 | 对齐 Web 的 FilePanel 标签 | 1 files（目录树：可折叠 + 过滤 + 状态点 + 点文件在**浮层**打开 + 右键复制/定位 + 新建/重命名/删除（二次确认））/ 2 git（改动/历史两个视图：已暂存/未暂存分段 + diff + 暂存/取消/丢弃 + 提交框 + 最近 14 条提交）/ 3 browser / 4 processes（PID·内核·目录·事件）/ 5 terminal / 6 monitor（上下文·转录规模·最近事件）/ 7 fleet / 8 fabric / 9 orchestrator / 10 plugins / 11 agents。后 7 项内核没有能力，面板里逐条写明缺什么，不画空壳 |
 | @ 补全 + Enter | 选文件而不是发出去 | 补全浮层开着时 Enter 采纳第一条，不发送 |
 | 状态行 | 看上下文占用 | `上下文 12.3k/200k（6%）`，tokens 来自 get_state.context |
 
