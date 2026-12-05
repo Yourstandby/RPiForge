@@ -77,6 +77,10 @@ pub fn run() -> Result<(), String> {
         ("侧栏底：Agents", pos2(101.2, 856.0)),
         ("侧栏底：设置", pos2(157.8, 856.0)),
         ("侧栏底：帮助", pos2(214.4, 856.0)),
+        // 设置：菜单（bottom=836，11 项 × 30 + 12）第 2 项 Models 在 y≈544；
+        // 弹窗（card 280,120；nav 从 290,172 起，每行 30）第 4 项 Aux 在 y≈276
+        ("设置菜单：Models", pos2(130.0, 544.0)),
+        ("设置弹窗：导航 Aux", pos2(350.0, 276.0)),
     ];
 
     let mut missed: Vec<&str> = Vec::new();
@@ -123,6 +127,16 @@ pub fn run() -> Result<(), String> {
                     1,
                 ));
                 crate::controls::apply(ui, &theme, &snap, Some(&shared), None, Some(&mut local_draft));
+                // 设置弹窗也要一起跑：菜单点开后它才是接住点击的那一层
+                crate::settings::draw(
+                    ui,
+                    &ui.painter().clone(),
+                    &theme,
+                    &snap,
+                    None,
+                    Some(&shared),
+                    std::path::Path::new(".pi/native-session"),
+                );
             });
             // 无窗口模式：纹理增量没有上传目标，显式清掉（否则 epaint 会在 drop 时 panic）
             output.textures_delta.clear();
@@ -148,7 +162,9 @@ pub fn run() -> Result<(), String> {
         let collab = shared.lock().map(|g| g.control.collab).unwrap_or(false);
         let sound = shared.lock().map(|g| g.control.sound).unwrap_or(false);
         let pending = shared.lock().map(|g| g.control.pending.is_some()).unwrap_or(false);
-        let touched = !matches!(menu, crate::controls::Open::None)
+        let settings_open = crate::settings::is_open(&ctx);
+        let touched = settings_open
+            || !matches!(menu, crate::controls::Open::None)
             || collab
             || sound
             || pending

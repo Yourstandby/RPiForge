@@ -12,9 +12,10 @@
 
 use eframe::egui::{self, pos2, vec2, Color32, FontFamily, FontId, Rect};
 
+use crate::fileio::Tier;
 use crate::runtime::RuntimeHandle;
 use crate::shell::{soft_shadow, text, text_b, text_center};
-use crate::state::Snapshot;
+use crate::state::{self, Shared, Snapshot};
 use crate::theme::{self, Theme};
 
 pub struct Section {
@@ -105,7 +106,15 @@ pub fn menu(ui: &egui::Ui, painter: &egui::Painter, t: &Theme, hover_pos: Option
 }
 
 /// 弹窗本体。Esc / 点遮罩 / 点 × 关闭。
-pub fn draw(ui: &egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
+pub fn draw(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    t: &Theme,
+    snap: &Snapshot,
+    handle: Option<&RuntimeHandle>,
+    shared: Option<&Shared>,
+    session_dir: &std::path::Path,
+) {
     if !is_open(ui.ctx()) {
         return;
     }
@@ -198,7 +207,7 @@ pub fn draw(ui: &egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapshot, 
         y: start_y,
     };
     match section.as_str() {
-        "general" => section_general(&mut cursor, snap, handle),
+        "general" => section_general(&mut cursor, snap, handle, shared, session_dir),
         "models" => section_models(&mut cursor, snap, handle),
         "plugins" => section_plugins(&mut cursor, snap),
         "help" => section_help(&mut cursor),
@@ -299,7 +308,13 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn section_general(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
+fn section_general(
+    v: &mut Cursor,
+    snap: &Snapshot,
+    handle: Option<&RuntimeHandle>,
+    shared: Option<&Shared>,
+    session_dir: &std::path::Path,
+) {
     let dark = matches!(v.t.mode, rpiforge_theme::Mode::Dark);
     v.title("外观");
     if v.segmented("主题", "theme", &[("浅色", !dark), ("深色", dark)], "").is_some() {
@@ -315,9 +330,12 @@ fn section_general(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandl
         ("110%", (zoom - 1.1).abs() < 0.01),
     ];
     if let Some(index) = v.segmented("界面缩放", "zoom", &options, "") {
-        v.ui.ctx().set_zoom_factor([0.9, 1.0, 1.1][index]);
+        let zoom = [0.9, 1.0, 1.1][index];
+        v.ui.ctx().set_zoom_factor(zoom);
+        // 与右栏宽度共用 session_dir/ui.json（读改写，别把 rightWidth 抹掉）
+        state::save_ui_zoom(session_dir, zoom);
     }
-    v.gap("Web 把缩放写进 localStorage；原生壳只保留到本次运行（面板宽度写 session_dir/ui.json，缩放还没写）。");
+    v.gap("缩放写 session_dir/ui.json（与右栏宽度同一个文件），下次启动沿用；Web 是写 localStorage，语义一样。");
     v.y += 4.0;
 
     v.title("思考强度");
@@ -348,6 +366,34 @@ fn section_general(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandl
         let now = if snap.control.thinking.is_empty() { "未知" } else { snap.control.thinking.as_str() };
         v.para(&format!("当前：{now}（值以内核 get_state 回读为准）"), 11.0, v.faint());
     }
+    v.y += 4.0;
+
+    v.title("行为");
+    // 完成提示音：壳侧偏好，与工具条最后一颗是同一个开关
+    if v
+        .segmented("完成提示音", "sound", &[("开", snap.control.sound), ("关", !snap.control.sound)], "")
+        .is_some()
+    {
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.sound = !snap.control.sound;
+                let label = if guard.control.sound { "完成提示音：开" } else { "完成提示音：关" };
+                guard.control.notify(label);
+            }
+        }
+    }
+    // 权限档：只读 / 可写 / 询问，走 configure_file_io 告知内核
+    let tiers = [Tier::ReadOnly, Tier::Write, Tier::Ask];
+    let options: Vec<(&str, bool)> = tiers
+        .iter()
+        .map(|tier| (tier.label(), snap.control.io_tier == *tier))
+        .collect();
+    if let Some(index) = v.segmented("文件权限", "io-tier", &options, "") {
+        if let Some(handle) = handle {
+            handle.set_io_tier(tiers[index]);
+        }
+    }
+    v.gap("权限档会 configure_file_io 告知内核；询问档的请求进画布顶部审批卡片（允许 / 拒绝）。");
     v.y += 4.0;
 
     v.title("输入");

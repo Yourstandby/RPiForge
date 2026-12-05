@@ -590,6 +590,8 @@ impl eframe::App for App {
             &control_theme,
             &self.snap,
             self.handle.as_ref(),
+            self.shared.as_ref(),
+            &self.session_dir,
         );
 
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
@@ -977,6 +979,13 @@ fn main() -> eframe::Result {
             println!("fonts: {}", if loaded.is_empty() { "（只用内置字体）".to_string() } else { loaded.join(" ") });
             let assets = assets::Assets::load(&cc.egui_ctx);
             println!("assets: logo={}", assets.logo.is_some());
+            // 缩放跨启动保留（与右栏宽度同一个 ui.json）。shot 模式不套用：
+            // 金图基线必须是 1.0 那一帧，本地偏好不能把门禁带偏
+            if shot.is_none() {
+                if let Some(zoom) = state::load_ui_zoom(&session_dir_for_app) {
+                    cc.egui_ctx.set_zoom_factor(zoom);
+                }
+            }
             Ok(Box::new(App {
                 assets,
                 mode,

@@ -167,10 +167,34 @@ pub fn load_ui_prefs(session_dir: &std::path::Path) -> Option<f32> {
 }
 
 pub fn save_ui_prefs(session_dir: &std::path::Path, right_width: f32) {
+    merge_ui_pref(session_dir, "rightWidth", serde_json::json!(right_width));
+}
+
+/// 界面缩放（Ctrl+滚轮或设置里的 90/100/110%）。与右栏宽度共用 ui.json。
+pub fn load_ui_zoom(session_dir: &std::path::Path) -> Option<f32> {
+    let text = std::fs::read_to_string(session_dir.join("ui.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("zoom").and_then(|v| v.as_f64()).map(|v| v as f32)
+}
+
+pub fn save_ui_zoom(session_dir: &std::path::Path, zoom: f32) {
+    merge_ui_pref(session_dir, "zoom", serde_json::json!(zoom));
+}
+
+/// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
+fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
+    let path = session_dir.join("ui.json");
+    let mut prefs: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !prefs.is_object() {
+        prefs = serde_json::json!({});
+    }
+    prefs[key] = value;
     let _ = std::fs::create_dir_all(session_dir);
-    let value = serde_json::json!({ "rightWidth": right_width });
-    if let Ok(text) = serde_json::to_string_pretty(&value) {
-        let _ = std::fs::write(session_dir.join("ui.json"), text);
+    if let Ok(text) = serde_json::to_string_pretty(&prefs) {
+        let _ = std::fs::write(path, text);
     }
 }
 
