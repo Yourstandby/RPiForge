@@ -107,7 +107,7 @@ pub fn menu(ui: &egui::Ui, painter: &egui::Painter, t: &Theme, hover_pos: Option
 
 /// 弹窗本体。Esc / 点遮罩 / 点 × 关闭。
 pub fn draw(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     painter: &egui::Painter,
     t: &Theme,
     snap: &Snapshot,
@@ -205,7 +205,7 @@ pub fn draw(
     let start_y = content.top() - scroll;
     let mut cursor = Cursor {
         painter: &clipped,
-        ui,
+        ui: &mut *ui,
         t,
         content,
         y: start_y,
@@ -217,7 +217,7 @@ pub fn draw(
         "auto" => section_auto(&mut cursor, snap, shared, session_dir),
         "aux" => section_aux(&mut cursor, snap, shared, session_dir),
         "provider" => section_provider(&mut cursor, snap),
-        "skills" => section_skills(&mut cursor, cwd),
+        "skills" => section_skills(&mut cursor, cwd, shared),
         "dev" => section_dev(&mut cursor),
         "plugins" => section_plugins(&mut cursor, snap, handle),
         "extensions" => section_extensions(&mut cursor, cwd),
@@ -232,7 +232,7 @@ pub fn draw(
 /// 内容区绘制用的坐标上下文：y 自上而下推进。
 struct Cursor<'a> {
     painter: &'a egui::Painter,
-    ui: &'a egui::Ui,
+    ui: &'a mut egui::Ui,
     t: &'a Theme,
     content: Rect,
     y: f32,
@@ -316,6 +316,25 @@ impl<'a> Cursor<'a> {
         text_b(self.painter, self.content.left(), self.y, 11.5, self.muted(), key);
         text(self.painter, self.content.left() + 96.0, self.y, 11.5, self.ink(), value);
         self.y += 20.0;
+    }
+
+    /// 单行输入框（值存 egui 临时数据，跨帧保留），返回当前文本
+    fn input(&mut self, id: &str, hint: &str) -> String {
+        let key = egui::Id::new(("rpiforge-settings-input", id));
+        let mut buf: String = self.ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
+        let rect = Rect::from_min_size(pos2(self.content.left(), self.y), vec2(self.content.width(), 24.0));
+        self.painter
+            .rect_filled(rect, theme::corner(6.0), theme::color(self.t.palette.bg_subtle));
+        self.ui.put(
+            rect.shrink2(vec2(6.0, 3.0)),
+            egui::TextEdit::singleline(&mut buf)
+                .hint_text(hint)
+                .desired_width(rect.width() - 12.0)
+                .text_color(self.ink()),
+        );
+        self.ui.ctx().data_mut(|d| d.insert_temp(key, buf.clone()));
+        self.y += 30.0;
+        buf
     }
 
     /// 内容区里的小按钮（重新检测 / 刷新这类），返回 true = 点了
@@ -920,29 +939,118 @@ fn section_provider(v: &mut Cursor, snap: &Snapshot) {
 }
 
 /// Skills：扫磁盘上真实的技能目录（与内核同一批），只读。
-fn section_skills(v: &mut Cursor, cwd: &std::path::Path) {
+fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>) {
+    fn notify(shared: Option<&Shared>, text: String) {
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.notify(text);
+            }
+        }
+    }
     let list = crate::envprobe::skills(cwd);
-    v.title(&format!("技能库（{} 个）", list.len()));
+    let enabled = list.iter().filter(|skill| skill.enabled).count();
+    v.title(&format!("技能库（{} 个，启用 {}）", list.len(), enabled));
     if list.is_empty() {
         v.para(
-            "四个技能根目录里都没有带 SKILL.md 的技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。",
+            "四个技能根目录里都没有技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。下面可以从本地目录装一个。",
             11.5,
             v.faint(),
         );
     } else {
-        for skill in &list {
+        for (index, skill) in list.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 20.0));
+            let color = if skill.enabled { v.ink() } else { v.faint() };
+            text_b(v.painter, row.left(), row.top() + 2.0, 11.5, color, &skill.name);
             let scope = if skill.scope == "project" { "项目" } else { "全局" };
-            text_b(v.painter, v.content.left(), v.y, 11.5, v.ink(), &skill.name);
-            text(v.painter, v.content.right() - 26.0, v.y + 1.0, 10.0, v.faint(), scope);
-            v.y += 16.0;
-            if !skill.description.is_empty() {
-                v.para(&skill.description, 10.5, v.faint());
+            text(v.painter, row.left() + 176.0, row.top() + 3.0, 10.0, v.faint(), scope);
+            if !skill.enabled {
+                text(v.painter, row.left() + 208.0, row.top() + 3.0, 10.0, v.faint(), "已停用");
             }
-            v.y += 4.0;
+            // 启用 / 停用：改文件名（内核按 SKILL.md 找技能）
+            let toggle = Rect::from_min_size(pos2(row.right() - 112.0, row.top()), vec2(52.0, 16.0));
+            let hover_toggle = v
+                .ui
+                .input(|i| i.pointer.hover_pos())
+                .map(|pos| toggle.contains(pos))
+                .unwrap_or(false);
+            let fill = if hover_toggle { v.t.palette.bg_hover } else { v.t.palette.bg_subtle };
+            v.painter.rect_filled(toggle, theme::corner(5.0), theme::color(fill));
+            text_center(
+                v.painter,
+                toggle.center().x,
+                toggle.top() + 1.0,
+                10.0,
+                v.muted(),
+                if skill.enabled { "停用" } else { "启用" },
+            );
+            if v.ui
+                .interact(toggle, egui::Id::new(("rpiforge-skill-toggle", index)), egui::Sense::click())
+                .clicked()
+            {
+                match crate::envprobe::set_skill_enabled(&skill.dir, !skill.enabled) {
+                    Ok(()) => notify(
+                        shared,
+                        format!("技能 {} 已{}", skill.name, if skill.enabled { "停用" } else { "启用" }),
+                    ),
+                    Err(error) => notify(shared, format!("改不动：{error}")),
+                }
+            }
+            // 删除：按两下才真删（第二下变「确认删除」）
+            let armed_key = egui::Id::new(("rpiforge-skill-del-armed", index));
+            let armed: bool = v.ui.ctx().data(|d| d.get_temp(armed_key)).unwrap_or(false);
+            let delete = Rect::from_min_size(pos2(row.right() - 54.0, row.top()), vec2(54.0, 16.0));
+            let hover_delete = v
+                .ui
+                .input(|i| i.pointer.hover_pos())
+                .map(|pos| delete.contains(pos))
+                .unwrap_or(false);
+            let delete_fill = if hover_delete { v.t.palette.bg_hover } else { v.t.palette.bg_subtle };
+            v.painter.rect_filled(delete, theme::corner(5.0), theme::color(delete_fill));
+            let delete_color = if armed { theme::color(v.t.palette.danger) } else { v.muted() };
+            text_center(
+                v.painter,
+                delete.center().x,
+                delete.top() + 1.0,
+                10.0,
+                delete_color,
+                if armed { "确认删除" } else { "删除" },
+            );
+            if v.ui
+                .interact(delete, egui::Id::new(("rpiforge-skill-del", index)), egui::Sense::click())
+                .clicked()
+            {
+                if armed {
+                    match crate::envprobe::remove_skill(&skill.dir) {
+                        Ok(()) => notify(shared, format!("技能 {} 已删除", skill.name)),
+                        Err(error) => notify(shared, format!("删不掉：{error}")),
+                    }
+                    v.ui.ctx().data_mut(|d| d.insert_temp(armed_key, false));
+                } else {
+                    v.ui.ctx().data_mut(|d| d.insert_temp(armed_key, true));
+                }
+            }
+            v.y += 22.0;
+            if !skill.description.is_empty() {
+                v.para(&skill.description, 10.0, v.faint());
+            }
+            v.y += 3.0;
         }
     }
-    v.y += 2.0;
-    v.gap("列的是磁盘上真实存在的技能（带 SKILL.md 才算，与内核同一批目录）。安装 / 停用要写这些目录并让内核重载技能表，属于内核改动范围：壳只读，不摆假开关。");
+    v.y += 4.0;
+    v.title("从本地目录安装（复制到 ~/.agents/skills）");
+    let path = v.input("skill-install", "技能目录绝对路径（必须含 SKILL.md）");
+    if v.button("skill-install-go", "安装") {
+        let trimmed = path.trim().to_string();
+        if trimmed.is_empty() {
+            notify(shared, "技能安装：先填一个目录路径".to_string());
+        } else {
+            match crate::envprobe::install_skill(std::path::Path::new(&trimmed), "global") {
+                Ok(target) => notify(shared, format!("已安装到 {}", target.display())),
+                Err(error) => notify(shared, format!("安装失败：{error}")),
+            }
+        }
+    }
+    v.gap("停用是真的：把 SKILL.md 改名成 SKILL.md.disabled（内核按 SKILL.md 找技能，下次加载技能表就不再带上它），启用是改回来。删除按两下才动手（第二下变「确认删除」）。安装是把目录复制到 ~/.agents/skills，同名不覆盖。");
 }
 
 /// Dev：工具链走真实进程探测（后台线程 + 缓存，绘制不等它）；内置浏览器权限本机没有执行者。

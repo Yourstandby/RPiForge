@@ -311,6 +311,8 @@ pub struct SkillInfo {
     /// global | project（与 Web /api/skills 的 scope 同义）
     pub scope: &'static str,
     pub dir: PathBuf,
+    /// SKILL.md 在 = 启用；只剩 SKILL.md.disabled = 停用
+    pub enabled: bool,
 }
 
 /// 与内核同源的四个技能根目录：全局两份、项目两份。
@@ -337,7 +339,10 @@ pub fn skills(cwd: &Path) -> Vec<SkillInfo> {
             if !dir.is_dir() {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+            let live = dir.join("SKILL.md");
+            let parked = dir.join("SKILL.md.disabled");
+            let enabled = live.is_file();
+            let Ok(text) = std::fs::read_to_string(if enabled { &live } else { &parked }) else {
                 continue;
             };
             let (name, description) = parse_skill_md(&text);
@@ -347,6 +352,7 @@ pub fn skills(cwd: &Path) -> Vec<SkillInfo> {
                 description: description.unwrap_or_default(),
                 scope,
                 dir,
+                enabled,
             });
         }
     }
@@ -404,6 +410,83 @@ fn unquote(value: &str) -> String {
     let value = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(value);
     let value = value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(value);
     value.trim().to_string()
+}
+
+
+/// 停用 / 启用：把 SKILL.md 改成 SKILL.md.disabled（内核按 SKILL.md 找技能，改名它就看不见了）。
+/// 这不是「假装停用」——文件真的换了名字，内核下次加载技能表就不会带上它。
+pub fn set_skill_enabled(dir: &Path, enabled: bool) -> Result<(), String> {
+    let live = dir.join("SKILL.md");
+    let parked = dir.join("SKILL.md.disabled");
+    if enabled {
+        if live.is_file() {
+            return Ok(());
+        }
+        if !parked.is_file() {
+            return Err(format!("{} 里既没有 SKILL.md 也没有 SKILL.md.disabled", dir.display()));
+        }
+        std::fs::rename(&parked, &live).map_err(|error| format!("改名失败：{error}"))
+    } else {
+        if parked.is_file() {
+            return Ok(());
+        }
+        if !live.is_file() {
+            return Err(format!("{} 里没有 SKILL.md", dir.display()));
+        }
+        std::fs::rename(&live, &parked).map_err(|error| format!("改名失败：{error}"))
+    }
+}
+
+/// 安装：把一个本地技能目录（必须带 SKILL.md）复制到全局技能根 ~/.agents/skills/<名字>。
+/// 同名已存在就拒——不静默覆盖别人的技能。
+pub fn install_skill(src: &Path, scope: &str) -> Result<PathBuf, String> {
+    if !src.join("SKILL.md").is_file() {
+        return Err(format!("{} 里没有 SKILL.md，不是技能目录", src.display()));
+    }
+    if scope == "project" {
+        return Err("项目级安装要显式给项目目录（当前只支持全局）".to_string());
+    }
+    let root = home_dir()
+        .ok_or_else(|| "找不到用户目录".to_string())?
+        .join(".agents")
+        .join("skills");
+    let name = src
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| "源目录没有名字".to_string())?;
+    let target = root.join(&name);
+    if target.exists() {
+        return Err(format!("{} 已存在，先删掉或换个名字", target.display()));
+    }
+    copy_dir(src, &target)?;
+    Ok(target)
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|error| format!("建目录失败：{error}"))?;
+    for entry in std::fs::read_dir(src).map_err(|error| format!("读目录失败：{error}"))?.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to).map_err(|error| format!("复制 {} 失败：{error}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// 删除：整个技能目录一起删（递归）。调用方负责二次确认。
+pub fn remove_skill(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} 不是目录", dir.display()));
+    }
+    let has_marker = dir.join("SKILL.md").is_file() || dir.join("SKILL.md.disabled").is_file();
+    if !has_marker {
+        return Err("这个目录里没有 SKILL.md，不敢删".to_string());
+    }
+    std::fs::remove_dir_all(dir).map_err(|error| format!("删除失败：{error}"))
 }
 
 // ---- 扩展目录 ----
@@ -598,6 +681,38 @@ mod tests {
         );
         assert_eq!(parse_models_body("{\"models\":[{\"id\":\"a\"}]}").unwrap(), "可达：1 个模型");
         assert!(parse_models_body("not json").is_err());
+    }
+
+    #[test]
+    fn 技能能停用启用安装删除() {
+        let root = std::env::temp_dir().join(format!("rpiforge-skill-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skill = root.join("rpiforge-skill-demo");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: rpiforge-skill-demo\ndescription: 演示\n---\n")
+            .unwrap();
+        // 停用 → 只剩 .disabled，扫出来不该再有它
+        set_skill_enabled(&skill, false).unwrap();
+        assert!(skill.join("SKILL.md.disabled").is_file() && !skill.join("SKILL.md").is_file());
+        assert!(!skills(&root).iter().any(|info| info.name == "rpiforge-skill-demo"));
+        set_skill_enabled(&skill, true).unwrap();
+        assert!(skill.join("SKILL.md").is_file());
+        // 安装：成功则复制出 SKILL.md；目标已存在要明确拒
+        match install_skill(&skill, "global") {
+            Ok(path) => {
+                assert!(path.join("SKILL.md").is_file());
+                assert!(install_skill(&skill, "global").is_err());
+                remove_skill(&path).unwrap();
+            }
+            Err(error) => assert!(error.contains("已存在"), "{error}"),
+        }
+        // 没有 SKILL.md 的目录不敢删
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(remove_skill(&empty).is_err());
+        remove_skill(&skill).unwrap();
+        assert!(!skill.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
