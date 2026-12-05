@@ -37,7 +37,7 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
 
 实测（本仓库 fork 一次 git）：`git status` 820ms · `git ls-files` 400ms · `git diff --numstat` 660ms。这些以前都在绘制线程里（files 面板**每帧**一次 ls-files），现在是 0——「点击没反应」的解药就是这一条。
 | `fileio.rs` | 文件 IO 服务：内核派 read/write 时按权限档位真去读写并应答（形状照 rpc/file_io.rs） |
-| `markdown.rs` | 轻量 markdown（标题/列表/引用/粗体/行内代码）+ 代码高亮 8 类 token（含类型/函数/属性、跨行三引号、Rust 原始字符串） |
+| `markdown.rs` | 轻量 markdown（标题/列表/引用/粗体/行内代码）+ 代码高亮 8 类 token（含类型/函数/属性、跨行三引号、Rust 原始字符串）+ diff/patch 行分类（转录按行上色） |
 | `desktop.rs` | 桌面工具宿主：向内核注册并执行 open_url / clipboard_read / clipboard_write / notify |
 | `journal.rs` | 壳侧日志：命令落盘 + 事件离线重放（--replay / --journal 排障入口） |
 | `icons.rs` | **生成文件**：Web 侧 39 个 svg 的位置/描边/颜色/path（scripts/export-icons.mjs） |

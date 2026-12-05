@@ -3,7 +3,7 @@
 ## 一条命令验完
 
     sh scripts/verify-all.sh          # 全量：内核零改动 → 单测 → 金图 → parity → 真内核探针 → live 冒烟
-    sh scripts/verify-all.sh --fast   # 快循环：跳过金图抓图与 live 冒烟（改代码时用）
+    sh scripts/verify-all.sh --fast   # 快循环：跳过金图抓图与 live 冒烟（多 agent 冒烟仍跑，二十来秒）
 
 任何一步红就整体红。实测（本次）：6 步全绿，
 浅色 ssim 0.9760 / 深色 0.9723，parity 双主题缺元素 0。
