@@ -103,7 +103,7 @@ cargo run -p rpiforge-ui -- --journal --session-dir .pi/native-session  # 这次
 
 - 外部工具只有桌面集成那四个；浏览器自动化、多机协作没有宿主实现
 - 协作模式的内核侧命令不存在（v0.36.0），开关只到「标签状态 + 状态行提示」
-- 打包只做过 `cargo build --release` 演练，还没做安装包/签名
+- 可分发包有了（`sh scripts/package.sh` 出 `dist/RPiForge-win64/` 与 zip，壳与内核并排、双击即跑）；安装包/签名/自动更新还没做
 - 会话删除是不可撤销的磁盘删除（没有回收站）
 
 ## 目录

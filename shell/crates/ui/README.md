@@ -15,7 +15,12 @@ PiForge 界面的原生复刻。用 egui/eframe 0.38 画，几何与颜色全部
     sh scripts/smoke-native-live.sh
 
 参数：`--theme light|dark`、`--shot <path>`、`--live`、`--wait-events N`、
-`--model <id>`、`--prompt <text>`、`--kernel <rpi>`、`--session-dir <dir>`。
+`--model <id>`、`--prompt <text>`、`--kernel <rpi>`、`--session-dir <dir>`、
+`--where-kernel`（只打印内核解析结果，排障/打包自检，不开窗口）。
+
+内核查找顺序：`PI_RPI_BINARY` / `RPI_BINARY_PATH` → 与壳同目录 → 同目录下的 `rpi/` → 仓库布局
+`core/pi-rust/target/release`。后三条让`dist/RPiForge-win64/` 这种「壳与内核并排」的包双击即可跑，
+开发时（exe 在 `target/debug`）仍落到仓库路径，行为不变。
 
 **硬约定**：`--shot` 默认不启动内核。金图基线是在没有内核的情况下抓的，
 一旦 shot 顺手起了内核，画面会随引擎状态漂，门禁就不再是同一帧对比。

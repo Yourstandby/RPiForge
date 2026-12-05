@@ -22,6 +22,24 @@
 
 产物路径：`target/release/rpiforge-ui.exe`（Windows）。
 
+## 可分发包（一条命令）
+
+    sh scripts/package.sh            # 用已建好的 release 产物
+    sh scripts/package.sh --build    # 先重建壳与内核
+
+装配结果 `dist/RPiForge-win64/`：`rpiforge-ui.exe` + `rpi.exe` + `RPiForge.ico` +
+`LICENSE-core.txt` + `README.txt`（怎么跑、凭据归谁、三条排障入口），再用 PowerShell
+`Compress-Archive` 压成 `dist/RPiForge-win64.zip`。
+
+自检有两条，都不开窗口、不需要凭据：
+
+1. **从包外目录**跑 `--where-kernel`，输出必须指向包内 `rpi.exe`（证明双击即跑，
+   不依赖 `PI_RPI_BINARY`；这条同时看住 `resolve_kernel` 的「与壳同目录」回退）；
+2. 跑 `--journal`，证明 exe 在干净目录里能起来。
+
+没做安装包与签名：不出 MSI/NSIS，也不签 exe，所以首次运行 Windows 会拦一次
+（「更多信息 → 仍要运行」）。自动更新同样没做。
+
 **必须先 `. scripts/dev-env.sh`**：本机环境里有一个全局 `CARGO_TARGET_DIR` 指向别的项目，
 不先 source 的话 cargo 照样打印 `Finished release`，但产物落在仓库外，
 `target/release` 里看不到新 exe。本次演练第一次就是这么「成功」的（踩坑记录）。

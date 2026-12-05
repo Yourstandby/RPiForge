@@ -67,6 +67,8 @@ struct Args {
     selftest: bool,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
+    /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
+    where_kernel: bool,
 }
 
 fn parse_args() -> Args {
@@ -87,6 +89,7 @@ fn parse_args() -> Args {
         journal: false,
         selftest: false,
         fleet_smoke: false,
+        where_kernel: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -149,6 +152,10 @@ fn parse_args() -> Args {
                 args.fleet_smoke = true;
                 i += 1;
             }
+            "--where-kernel" => {
+                args.where_kernel = true;
+                i += 1;
+            }
             "--baseline-render" => {
                 args.baseline_render = true;
                 i += 1;
@@ -167,12 +174,36 @@ fn parse_args() -> Args {
 }
 
 fn default_kernel() -> PathBuf {
-    for key in ["PI_RPI_BINARY", "RPI_BINARY_PATH"] {
-        if let Ok(value) = std::env::var(key) {
+    resolve_kernel(
+        std::env::var("PI_RPI_BINARY").ok(),
+        std::env::var("RPI_BINARY_PATH").ok(),
+        std::env::current_exe().ok(),
+    )
+}
+
+/// 内核二进制的查找顺序：显式环境变量 → 与壳同目录 → 壳同目录下的 `rpi/` → 仓库开发布局。
+///
+/// 「与壳同目录」是为可分发的包存在：`dist/RPiForge/` 里并排放 `rpiforge-ui.exe` 与
+/// `rpi.exe`，双击即可跑，不要求用户配 `PI_RPI_BINARY`。开发时（`cargo run` 出来的
+/// exe 在 `target/debug`）前两条不命中，仍落到仓库相对路径，行为与之前一致。
+fn resolve_kernel(
+    pi_binary: Option<String>,
+    rpi_binary_path: Option<String>,
+    exe: Option<PathBuf>,
+) -> PathBuf {
+    for value in [pi_binary, rpi_binary_path].into_iter().flatten() {
+        if !value.is_empty() {
             return PathBuf::from(value);
         }
     }
     let name = if cfg!(windows) { "rpi.exe" } else { "rpi" };
+    if let Some(dir) = exe.as_deref().and_then(|path| path.parent()) {
+        for candidate in [dir.join(name), dir.join("rpi").join(name)] {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
     PathBuf::from("core/pi-rust/target/release").join(name)
 }
 
@@ -746,6 +777,17 @@ fn main() -> eframe::Result {
         .unwrap_or_else(|| PathBuf::from(".pi/native-session"));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
+    // 内核路径自检：打包后从任意目录跑一次就知道会不会找到内核（不开窗口）
+    if args.where_kernel {
+        let kernel = args.kernel.clone().unwrap_or_else(default_kernel);
+        let exists = kernel.is_file();
+        println!("内核 {}（{}）", kernel.display(), if exists { "存在" } else { "缺失" });
+        if !exists {
+            std::process::exit(3);
+        }
+        return Ok(());
+    }
+
     if args.list_sessions {
         let rows = sessions::discover(&session_dir);
         println!("会话目录 {}：{} 个", session_dir.display(), rows.len());
@@ -949,4 +991,41 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core_name() -> &'static str {
+        if cfg!(windows) { "rpi.exe" } else { "rpi" }
+    }
+
+    #[test]
+    fn 环境变量优先于同目录内核() {
+        let path = resolve_kernel(Some("/x/rpi".into()), Some("/y/rpi".into()), None);
+        assert_eq!(path, PathBuf::from("/x/rpi"));
+    }
+
+    #[test]
+    fn 空白环境变量被忽略() {
+        let path = resolve_kernel(Some(String::new()), None, None);
+        assert_eq!(path, PathBuf::from("core/pi-rust/target/release").join(core_name()));
+    }
+
+    #[test]
+    fn 与壳同目录的内核能被找到() {
+        let dir = std::env::temp_dir().join(format!("rpiforge-kernel-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(if cfg!(windows) { "rpiforge-ui.exe" } else { "rpiforge-ui" });
+        std::fs::write(dir.join(core_name()), b"").unwrap();
+        assert_eq!(resolve_kernel(None, None, Some(exe.clone())), dir.join(core_name()));
+        // 平放找不到时，再看一层 rpi/ 子目录（安装包常见的 layout）
+        std::fs::remove_file(dir.join(core_name())).unwrap();
+        std::fs::create_dir_all(dir.join("rpi")).unwrap();
+        std::fs::write(dir.join("rpi").join(core_name()), b"").unwrap();
+        assert_eq!(resolve_kernel(None, None, Some(exe)), dir.join("rpi").join(core_name()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
