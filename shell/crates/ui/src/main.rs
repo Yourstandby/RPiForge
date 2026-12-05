@@ -296,26 +296,149 @@ struct App {
     last_beep: u64,
     /// 已经让辅助模型试过起标题的会话（一个会话只试一次，失败不重试到打脸）
     aux_tried: std::collections::HashSet<String>,
-    /// 多标签：本进程打开过的会话 (id, 标题)。一次只活一个内核，切标签走 --resume 重启
-    tabs: Vec<(String, String)>,
+    /// 多标签：非活动标签各自压着自己的一套内核 + 状态 + 视图（真并发，最多 MAX_TABS 个）
+    parked: Vec<ParkedTab>,
+    /// 截图核对用的假标签（--tabs a,b,c），正常运行为空
+    debug_tabs: Vec<(String, String)>,
+}
+
+/// 同时最多几个标签（每个标签一个内核进程 + 一份 UiState）
+const MAX_TABS: usize = 3;
+
+/// 一个非活动标签：它的内核还在跑，只是不画。
+struct ParkedTab {
+    /// 会话 id；未落盘的新会话用 tab-<n> 占位
+    id: String,
+    title: String,
+    shared: state::Shared,
+    handle: Option<runtime::RuntimeHandle>,
+    snap: state::Snapshot,
+    view: transcript::View,
+    draft: String,
 }
 
 impl App {
-    /// 记录一个打开过的会话（多标签栏用它）。已经在了就只更新标题。
-    fn open_tab(&mut self, id: &str) {
-        if id.is_empty() {
-            return;
+    /// 当前标签数（活动 + 停放）
+    fn tab_count(&self) -> usize {
+        self.parked.len() + usize::from(self.shared.is_some())
+    }
+
+    /// 标签栏要画的列表：停放的那些 + 当前这个（调试用假标签另算）
+    fn tab_labels(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .parked
+            .iter()
+            .map(|tab| (tab.id.clone(), tab.title.clone()))
+            .collect();
+        if let Some(id) = &self.active {
+            out.push((id.clone(), self.tab_title(id)));
         }
-        let title = self
-            .sessions
+        out.extend(self.debug_tabs.iter().cloned());
+        out
+    }
+
+    fn tab_title(&self, id: &str) -> String {
+        self.sessions
             .iter()
             .find(|row| row.id == id)
             .map(|row| row.title.clone())
-            .unwrap_or_else(|| id.chars().take(12).collect());
-        match self.tabs.iter_mut().find(|(tab_id, _)| tab_id == id) {
-            Some((_, existing)) => *existing = title,
-            None => self.tabs.push((id.to_string(), title)),
+            .unwrap_or_else(|| id.chars().take(12).collect())
+    }
+
+    /// 把当前这套（内核 + 状态 + 视图 + 草稿）收进停放区：内核继续跑，只是不画。
+    fn park_active(&mut self) {
+        let Some(shared) = self.shared.take() else {
+            return;
+        };
+        if let Ok(guard) = shared.lock() {
+            self.snap = guard.snapshot();
         }
+        let id = self.active.clone().unwrap_or_else(|| format!("tab-{}", self.parked.len() + 1));
+        let title = match &self.active {
+            Some(active) => self.tab_title(active),
+            None => "New session".to_string(),
+        };
+        self.parked.push(ParkedTab {
+            id,
+            title,
+            shared,
+            handle: self.handle.take(),
+            snap: std::mem::replace(&mut self.snap, state::Snapshot::idle(&self.session_dir)),
+            view: std::mem::take(&mut self.view),
+            draft: std::mem::take(&mut self.draft),
+        });
+        self.active = None;
+        self.last_beep = 0;
+    }
+
+    /// 把某个停放标签换成当前标签：纯内存交换，不重启内核
+    fn activate(&mut self, index: usize) {
+        if index >= self.parked.len() {
+            return;
+        }
+        self.park_active();
+        let tab = self.parked.remove(index);
+        self.shared = Some(tab.shared);
+        self.handle = tab.handle;
+        self.snap = tab.snap;
+        self.view = tab.view;
+        self.draft = tab.draft;
+        self.active = if tab.id.starts_with("tab-") { None } else { Some(tab.id) };
+        // 停放期间事件还在跑：激活时补一次最新快照，beeps 基线跟着对齐
+        if let Some(shared) = &self.shared {
+            if let Ok(guard) = shared.lock() {
+                self.snap = guard.snapshot();
+            }
+        }
+        self.last_beep = self.snap.control.beeps;
+    }
+
+    /// 起一个新标签：resume = None 为新会话，Some(id) 为接着某条历史会话聊
+    fn start_tab(&mut self, resume: Option<String>) {
+        let resume_file = resume.as_ref().and_then(|id| {
+            self.sessions.iter().find(|row| &row.id == id).map(|row| row.file.clone())
+        });
+        let shared = state::UiState::shared(self.session_dir.clone());
+        if let Ok(mut guard) = shared.lock() {
+            guard.control.providers = std::sync::Arc::new(envprobe::providers());
+            guard.control.scene_private = state::load_ui_scene(&self.session_dir);
+            guard.control.auto = state::load_ui_auto(&self.session_dir);
+            guard.control.aux = state::load_ui_aux(&self.session_dir);
+            guard.control.enter_queue = state::load_ui_enter_queue(&self.session_dir);
+            guard.control.lang = state::load_ui_lang(&self.session_dir);
+            if let Some(row) = resume
+                .as_ref()
+                .and_then(|id| self.sessions.iter().find(|row| &row.id == id))
+            {
+                let history = sessions::history(&row.file);
+                guard.messages = std::sync::Arc::new(history);
+                guard.revision += 1;
+            }
+        }
+        self.snap = shared
+            .lock()
+            .map(|guard| guard.snapshot())
+            .unwrap_or_else(|_| state::Snapshot::idle(&self.session_dir));
+        self.view = transcript::View::default();
+        self.draft = resume
+            .as_ref()
+            .and_then(|id| self.drafts.get(id).cloned())
+            .unwrap_or_default();
+        self.handle = match (&self.kernel, self.live) {
+            (Some(kernel), true) => Some(runtime::start(
+                runtime::RuntimeConfig {
+                    kernel: kernel.clone(),
+                    session_dir: self.session_dir.clone(),
+                    cwd: self.cwd.clone(),
+                    model: self.model.clone(),
+                    resume: resume_file,
+                },
+                shared,
+            )),
+            _ => None,
+        };
+        self.active = resume;
+        self.last_beep = 0;
     }
 
     /// 辅助模型自动起标题：一个会话只试一次，已经有壳侧标题（用户重命名过）就不动。
@@ -374,67 +497,54 @@ impl App {
     /// 新建会话：清空转录、丢掉旧内核会话、重启一个不带 resume 的内核。
     /// Web 侧「侧栏新建会话」与「关闭标签页 ×」都归到这里。
     fn new_session(&mut self) {
-        // 切会话先把当前草稿存下来（按会话 id，新会话用空字符串作 key）
+        // 草稿按会话存（新会话用空 key）
         let key = self.active.clone().unwrap_or_default();
         self.drafts.insert(key, std::mem::take(&mut self.draft));
         self.draft = String::new();
-        if let Some(shared) = &self.shared {
-            state::reset_for_new_session(shared);
+        // 一个标签一个内核进程：满了就先把话说清楚，不偷偷顶掉别人的会话
+        if self.tab_count() >= MAX_TABS {
+            if let Some(shared) = &self.shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notify(format!(
+                        "最多 {MAX_TABS} 个标签（每个标签一个内核进程），先关一个再新建"
+                    ));
+                }
+            }
+            return;
         }
-        self.handle = None;
-        if let (Some(kernel), Some(shared)) = (&self.kernel, &self.shared) {
-            self.handle = Some(runtime::start(
-                runtime::RuntimeConfig {
-                    kernel: kernel.clone(),
-                    session_dir: self.session_dir.clone(),
-                    cwd: self.cwd.clone(),
-                    model: self.model.clone(),
-                    resume: None,
-                },
-                shared.clone(),
-            ));
-        }
-        self.active = None;
-        self.view = transcript::View::default();
+        // 当前这套收进停放区（内核继续跑），再起一个新标签
+        self.park_active();
+        self.start_tab(None);
         // 会话列表由后台线程按 TTL 刷新（见 bg.rs），这里不再扫盘
     }
 
     /// 切到某个历史会话：回填转录 + 带 resume 重启内核。
     fn switch_to(&mut self, id: String) {
-        let Some(row) = self.sessions.iter().find(|row| row.id == id).cloned() else {
+        // 已经在某个标签里（转后台跑着）：直接换回来，内核不用重启
+        if let Some(index) = self.parked.iter().position(|tab| tab.id == id) {
+            self.activate(index);
             return;
-        };
+        }
+        if self.tab_count() >= MAX_TABS {
+            if let Some(shared) = &self.shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notify(format!(
+                        "最多 {MAX_TABS} 个标签（每个标签一个内核进程），先关一个再打开"
+                    ));
+                }
+            }
+            return;
+        }
+        if !self.sessions.iter().any(|row| row.id == id) {
+            return;
+        }
         // 草稿按会话存：切走时存当前的，切回来时恢复
         let previous = self.active.clone().unwrap_or_default();
         self.drafts.insert(previous, std::mem::take(&mut self.draft));
-        self.draft = self.drafts.get(&id).cloned().unwrap_or_default();
-        let history = sessions::history(&row.file);
-        if let Some(shared) = &self.shared {
-            if let Ok(mut guard) = shared.lock() {
-                guard.messages = std::sync::Arc::new(history);
-                guard.streaming = std::sync::Arc::from("");
-                guard.revision += 1;
-                guard.prompt_error = None;
-                guard.events = 0;
-            }
-        }
-        // 丢掉旧句柄：发送端析构后内核线程的 select 收到 None 会退出，子进程随之收尾
-        self.handle = None;
-        if let (Some(kernel), Some(shared)) = (&self.kernel, &self.shared) {
-            self.handle = Some(runtime::start(
-                runtime::RuntimeConfig {
-                    kernel: kernel.clone(),
-                    session_dir: self.session_dir.clone(),
-                    cwd: self.cwd.clone(),
-                    model: self.model.clone(),
-                    resume: Some(row.file.clone()),
-                },
-                shared.clone(),
-            ));
-        }
-        self.active = Some(id);
-        // 换会话要重建排版缓存并贴底（会话列表交给后台刷新）
-        self.view = transcript::View::default();
+        self.draft = String::new();
+        // 新开一个标签接这条历史会话（带 resume）
+        self.park_active();
+        self.start_tab(Some(id));
     }
 
     fn report_bench(&self) {
@@ -700,12 +810,12 @@ impl eframe::App for App {
         let draw_start = Instant::now();
         // 标签标题跟会话列表同步（重命名后标签跟着变）；clone 一份避开借用冲突
         let sessions_snapshot = self.sessions.clone();
-        for (id, title) in self.tabs.iter_mut() {
-            if let Some(row) = sessions_snapshot.iter().find(|row| &row.id == id) {
-                *title = row.title.clone();
+        for tab in self.parked.iter_mut() {
+            if let Some(row) = sessions_snapshot.iter().find(|row| row.id == tab.id) {
+                tab.title = row.title.clone();
             }
         }
-        let tabs_snapshot = self.tabs.clone();
+        let tabs_snapshot = self.tab_labels();
         let outcome = shell::draw(
             ui,
             &theme::Theme::new(self.mode),
@@ -879,18 +989,38 @@ impl eframe::App for App {
             }
         }
         if let Some(id) = outcome.switch {
-            self.open_tab(&id);
             self.switch_to(id);
         }
-        // 点了标签：切过去（已打开过的会话，不重复入列表）
+        // 点了标签：停放的那套直接换回来（内核一直在跑，不重启）
         if let Some(id) = outcome.tab {
             self.switch_to(id);
         }
-        // 标签上的 ×：从标签栏移除；关的是当前会话就回到新会话
+        // 标签上的 ×：关掉那个标签（内核句柄一丢，内核线程 select 收到 None 后退出）
         if let Some(id) = outcome.tab_close {
-            self.tabs.retain(|(tab_id, _)| tab_id != &id);
-            if self.active.as_deref() == Some(id.as_str()) {
-                self.new_session();
+            match self.parked.iter().position(|tab| tab.id == id) {
+                Some(index) => {
+                    let tab = self.parked.remove(index);
+                    if let Some(handle) = &tab.handle {
+                        handle.shutdown();
+                    }
+                }
+                None => {
+                    // 关的是当前标签：结束它的内核，再切到最近一个停放标签；没有就新起一个
+                    if let Some(handle) = &self.handle {
+                        handle.shutdown();
+                    }
+                    self.shared = None;
+                    self.handle = None;
+                    self.active = None;
+                    self.draft.clear();
+                    self.snap = state::Snapshot::idle(&self.session_dir);
+                    self.view = transcript::View::default();
+                    if !self.parked.is_empty() {
+                        self.activate(0);
+                    } else if self.live {
+                        self.start_tab(None);
+                    }
+                }
             }
         }
         if outcome.new_session {
@@ -1299,7 +1429,8 @@ fn main() -> eframe::Result {
                 )),
                 last_beep: 0,
                 aux_tried: std::collections::HashSet::new(),
-                tabs: tabs_for_app.clone(),
+                parked: Vec::new(),
+                debug_tabs: tabs_for_app.clone(),
                 bench_frames: args.bench,
             }))
         }),

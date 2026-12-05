@@ -46,6 +46,8 @@ pub enum KernelCommand {
     Compact,
     /// 调一个包命令（内核 invoke_package_command，结果是正常 prompt 流程）
     InvokePackage(String),
+    /// 关标签：真的结束这个内核（退出 drive 循环 → session drop → 子进程收尾）
+    Shutdown,
     /// 文件 IO 权限档位（内核 configure_file_io）
     SetIoTier(crate::fileio::Tier),
     /// 询问档下用户点了允许/拒绝
@@ -68,6 +70,11 @@ impl RuntimeHandle {
 
     pub fn invoke_package(&self, command: impl Into<String>) {
         let _ = self.tx.send(KernelCommand::InvokePackage(command.into()));
+    }
+
+    /// 关标签时调：结束内核线程与子进程（只 drop 句柄不够——select 里的分支会静默禁用）
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(KernelCommand::Shutdown);
     }
 
     pub fn abort(&self) {
@@ -261,6 +268,8 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         guard.prompt_error = result.err().map(|e| e.to_string());
                     }
                 }
+                // 关标签：跳出事件循环，session 随之 drop，内核子进程收尾
+                Some(KernelCommand::Shutdown) => break,
                 // 排队：本体不打断当前这一轮，内核把它挂到 nextTurn，本轮结束自动发出
                 Some(KernelCommand::QueuePrompt(text)) => {
                     if !session.supports_command("queue_message") {
