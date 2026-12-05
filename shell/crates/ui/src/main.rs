@@ -499,6 +499,14 @@ impl eframe::App for App {
             self.rail_active = index;
         }
         // 改名/删除都要有回执：静悄悄成功也是「没反馈」
+        if outcome.theme_toggle {
+            self.mode = match self.mode {
+                rpiforge_theme::Mode::Light => rpiforge_theme::Mode::Dark,
+                rpiforge_theme::Mode::Dark => rpiforge_theme::Mode::Light,
+            };
+            // 排版缓存里烤进了颜色，换主题必须让它失效
+            self.view = transcript::View::default();
+        }
         if let Some((id, title)) = outcome.rename {
             let saved = crate::sessions::save_title(&self.session_dir, &id, &title).is_ok();
             if let Some(shared) = &self.shared {

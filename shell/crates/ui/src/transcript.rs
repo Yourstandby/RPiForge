@@ -177,7 +177,7 @@ pub fn draw(
         view.blocks.clear();
         view.total_h = 0.0;
         view.key = None;
-        draw_empty(painter, t, assets, canvas);
+        draw_empty(painter, t, assets, canvas, snap);
         return;
     }
 
@@ -694,7 +694,45 @@ fn paint_code(
 }
 
 /// 空态：hero + 一句话。
-pub fn draw_empty(painter: &egui::Painter, t: &Theme, assets: &Assets, canvas: Rect) {
+pub fn draw_empty(
+    painter: &egui::Painter,
+    t: &Theme,
+    assets: &Assets,
+    canvas: Rect,
+    snap: &Snapshot,
+) {
+    // 引擎起不来时，别只留一句状态行小字：把原因摊开写在画布中间
+    if let crate::state::Engine::Failed { reason } = &snap.engine {
+        let card = Rect::from_min_size(
+            pos2(canvas.center().x - 240.0, canvas.center().y - 90.0),
+            vec2(480.0, 180.0),
+        );
+        crate::shell::soft_shadow(painter, card, 14.0, 6.0, 16.0, 2);
+        painter.rect_filled(card, theme::corner(14.0), theme::color(t.palette.bg_elevated));
+        painter.rect_stroke(
+            card,
+            theme::corner(14.0),
+            egui::Stroke::new(1.0, theme::color(t.palette.danger_border)),
+            egui::StrokeKind::Inside,
+        );
+        text(painter, card.left() + 18.0, card.top() + 14.0, 14.0, theme::color(t.palette.danger), "引擎不可用");
+        let body = painter.layout(
+            reason.clone(),
+            FontId::new(12.0, FontFamily::Proportional),
+            theme::color(t.palette.ink_muted),
+            444.0,
+        );
+        painter.galley(pos2(card.left() + 18.0, card.top() + 40.0), body, theme::color(t.palette.ink_muted));
+        text(
+            painter,
+            card.left() + 18.0,
+            card.bottom() - 26.0,
+            11.0,
+            theme::color(t.palette.ink_faint),
+            "检查 PI_RPI_BINARY / 凭据；原始帧在 .pi/native-session/events.jsonl",
+        );
+        return;
+    }
     let faint = theme::color(t.palette.ink_faint);
     if let Some(logo) = &assets.logo {
         painter.image(

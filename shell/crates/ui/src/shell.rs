@@ -201,6 +201,7 @@ pub fn draw(
     let mut switch: Option<String> = None;
     let mut delete: Option<std::path::PathBuf> = None;
     let mut rename: Option<(String, String)> = None;
+    let mut theme_toggle = false;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -247,6 +248,31 @@ pub fn draw(
                 .input(|i| i.pointer.hover_pos())
                 .map(|pos| pos.y < TITLEBAR_H)
                 .unwrap_or(false);
+            // 主题切换：只在鼠标进标题栏时出现（不污染金图基线那一帧）
+            if hover_titlebar {
+                let theme_btn = Rect::from_min_size(pos2(VIEWPORT[0] - 100.0, 4.0), vec2(28.0, 28.0));
+                let resp = ui.interact(theme_btn, egui::Id::new("rpiforge-theme-btn"), egui::Sense::click());
+                if resp.hovered() {
+                    painter.rect_filled(theme_btn, theme::corner(6.0), theme::color(p.bg_hover));
+                }
+                // 月亮（当前浅色）/ 太阳（当前深色）
+                let center = theme_btn.center();
+                if dark {
+                    painter.circle_filled(center, 4.0, ink_soft);
+                    for step in 0..8 {
+                        let angle = step as f32 * std::f32::consts::PI / 4.0;
+                        let inner = pos2(center.x + angle.cos() * 6.5, center.y + angle.sin() * 6.5);
+                        let outer = pos2(center.x + angle.cos() * 8.5, center.y + angle.sin() * 8.5);
+                        painter.line_segment([inner, outer], egui::Stroke::new(1.1, ink_soft));
+                    }
+                } else {
+                    painter.circle_filled(center, 5.0, ink_soft);
+                    painter.circle_filled(pos2(center.x + 3.0, center.y - 2.0), 4.0, theme::color(p.bg_elevated));
+                }
+                if resp.clicked() {
+                    theme_toggle = true;
+                }
+            }
             if hover_titlebar {
                 for (rect, id) in [(min_rect, "rpiforge-win-min"), (close_rect, "rpiforge-win-close")] {
                     let resp = ui.interact(rect, egui::Id::new(id), egui::Sense::click());
@@ -940,6 +966,7 @@ pub fn draw(
         abort: composer_abort,
         delete,
         rename,
+        theme_toggle,
     }
 }
 
@@ -960,4 +987,6 @@ pub struct ShellOutcome {
     pub delete: Option<std::path::PathBuf>,
     /// 重命名会话：(id, 新标题)。落盘到壳侧 titles.json，不动内核会话文件
     pub rename: Option<(String, String)>,
+    /// 点了标题栏的主题切换
+    pub theme_toggle: bool,
 }
