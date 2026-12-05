@@ -15,6 +15,7 @@ mod controls;
 mod desktop;
 mod fileio;
 mod files;
+mod fleet;
 mod fonts;
 mod git;
 mod icons;
@@ -204,6 +205,8 @@ struct App {
     background: bg::Background,
     /// 上一次落盘的右栏宽度（变了才写文件）
     right_width_saved: f32,
+    /// 壳侧多 agent（fleet / agents / fabric 面板）
+    fleet: fleet::Fleet,
     /// 上次已经响过的轮次计数（0 = 还没响过）
     last_beep: u64,
 }
@@ -383,6 +386,16 @@ impl eframe::App for App {
                 }
             }
             ctx.data_mut(|d| d.insert_temp(bg::request_id(), Vec::<bg::Job>::new()));
+            // fleet 快照给面板读；面板派发请求写进队列，这里统一执行
+            let workers = self.fleet.snapshot();
+            ctx.data_mut(|d| d.insert_temp(fleet::view_id(), workers));
+            let spawn: Option<String> = ctx.data(|d| d.get_temp(fleet::spawn_id()));
+            if let Some(prompt) = spawn {
+                ctx.data_mut(|d| d.insert_temp(fleet::spawn_id(), Option::<String>::None));
+                if !prompt.trim().is_empty() {
+                    self.fleet.spawn(prompt);
+                }
+            }
             let data = self.background.data();
             // 会话列表直接用后台那份（UI 线程不再扫盘）
             self.sessions = (*data.sessions).clone();
@@ -805,6 +818,11 @@ fn main() -> eframe::Result {
                 background: bg::Background::start(),
                 // 右栏宽度跨启动保留（壳侧偏好，写 session_dir/ui.json）
                 right_width_saved: state::load_ui_prefs(&session_dir_for_app).unwrap_or(475.0),
+                fleet: fleet::Fleet::new(
+                    kernel_for_app.clone().unwrap_or_else(|| PathBuf::from("rpi")),
+                    session_dir_for_app.join("fleet-sessions"),
+                    cwd_for_app.clone(),
+                ),
                 last_beep: 0,
                 bench_frames: args.bench,
             }))

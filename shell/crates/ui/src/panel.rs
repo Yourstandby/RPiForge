@@ -350,6 +350,107 @@ pub fn draw(
             y += 6.0;
             text(painter, left, y, 10.5, faint, "任务流（worker/merge）还没接：orchestrator crate 在，UI 未连");
         }
+        7 => {
+            // 舰队：壳侧多 agent（每个 worker 一份 worktree + 一个内核进程）
+            let workers = ui
+                .ctx()
+                .data(|d| d.get_temp::<Vec<crate::fleet::Worker>>(crate::fleet::view_id()))
+                .unwrap_or_default();
+            text(painter, left, y, 11.0, faint, &format!("worker {} 个", workers.len()));
+            y += 18.0;
+            // 派发输入框
+            let input_key = egui::Id::new("rpiforge-fleet-prompt");
+            let mut prompt: String = ui.ctx().data(|d| d.get_temp(input_key)).unwrap_or_default();
+            let box_rect = Rect::from_min_size(egui::pos2(left, y), egui::vec2(rect.width() - 24.0, 24.0));
+            painter.rect_filled(box_rect, theme::corner(6.0), theme::color(p.bg_subtle));
+            let resp = ui.put(
+                Rect::from_min_size(egui::pos2(box_rect.left() + 6.0, box_rect.top() + 3.0), egui::vec2(box_rect.width() - 12.0, 18.0)),
+                egui::TextEdit::singleline(&mut prompt)
+                    .frame(egui::Frame::NONE)
+                    .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                    .text_color(ink)
+                    .margin(egui::Margin::symmetric(0, 0)),
+            );
+            if prompt.is_empty() {
+                text(painter, box_rect.left() + 6.0, box_rect.top() + 4.0, 10.5, faint, "派个任务给新 worker（回车，起 worktree + 内核进程）…");
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(input_key, prompt.clone()));
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !prompt.trim().is_empty() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(crate::fleet::spawn_id(), Some(prompt.clone()));
+                    d.insert_temp(input_key, String::new());
+                });
+            }
+            y = box_rect.bottom() + 8.0;
+            if workers.is_empty() {
+                text(painter, left, y, 10.5, muted, "还没有 worker；派一个任务就会看到它的状态与输出");
+                y += 16.0;
+            }
+            for worker in workers.iter().take(5) {
+                let color = match worker.status {
+                    crate::fleet::Status::Running => theme::color(p.accent),
+                    crate::fleet::Status::Done => theme::color(p.success),
+                    crate::fleet::Status::Failed => theme::color(p.danger),
+                    crate::fleet::Status::Starting => faint,
+                };
+                painter.circle_filled(egui::pos2(left + 3.0, y + 5.0), 2.5, color);
+                text(painter, left + 12.0, y, 10.5, muted, &format!("{} · {}", worker.id, worker.status.label()));
+                y += 15.0;
+                let line = worker.text.lines().last().unwrap_or(&worker.prompt);
+                text(painter, left + 12.0, y, 10.0, faint, &crate::git::shorten(line, 46));
+                y += 16.0;
+            }
+        }
+        8 => {
+            // 服务网格：跨项目视图。单项目下只能汇总：本项目 worker + worktree 数
+            let workers = ui
+                .ctx()
+                .data(|d| d.get_temp::<Vec<crate::fleet::Worker>>(crate::fleet::view_id()))
+                .unwrap_or_default();
+            let workspaces = ui
+                .ctx()
+                .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
+                .map(|view| view.worktrees)
+                .unwrap_or_default();
+            row("本项目 worker", &workers.len().to_string(), muted, &mut y);
+            row("worktree", &workspaces.len().to_string(), muted, &mut y);
+            row(
+                "运行中",
+                &workers.iter().filter(|w| w.status == crate::fleet::Status::Running).count().to_string(),
+                muted,
+                &mut y,
+            );
+            y += 6.0;
+            text(painter, left, y, 10.5, faint, "fabric 在 Web 里是跨项目的 agent 网格；");
+            y += 15.0;
+            text(painter, left, y, 10.5, faint, "壳现在只登记了当前项目，多项目要加一张登记表");
+        }
+        11 => {
+            // Agents：worker 详情（输出 + worktree），比舰队面板多给几行
+            let workers = ui
+                .ctx()
+                .data(|d| d.get_temp::<Vec<crate::fleet::Worker>>(crate::fleet::view_id()))
+                .unwrap_or_default();
+            if workers.is_empty() {
+                text(painter, left, y, 10.5, muted, "没有派生过 agent（在舰队面板里派一个任务）");
+                y += 16.0;
+            }
+            for worker in workers.iter().take(3) {
+                text(painter, left, y, 10.5, muted, &format!("{} · {}", worker.id, worker.status.label()));
+                y += 15.0;
+                text(painter, left + 8.0, y, 10.0, faint, &crate::git::shorten(&worker.worktree, 44));
+                y += 14.0;
+                for line in worker.text.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev() {
+                    text(painter, left + 8.0, y, 10.0, muted, &crate::git::shorten(line, 48));
+                    y += 13.0;
+                }
+                if !worker.detail.is_empty() {
+                    text(painter, left + 8.0, y, 10.0, theme::color(p.danger), &crate::git::shorten(&worker.detail, 48));
+                    y += 13.0;
+                }
+                y += 4.0;
+            }
+        }
         10 => {
             // 插件：内核的包命令 + 壳自己的桌面工具
             text(painter, left, y, 11.0, faint, &format!("包命令 {} 个", snap.control.package_commands.len()));
