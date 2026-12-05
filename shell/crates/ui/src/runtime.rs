@@ -168,9 +168,18 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
     let events_path = config.session_dir.join("events.jsonl");
     let mut events_log = std::fs::File::create(&events_path).ok();
     let mut rx = session.subscribe();
+    // MCP 工具调用是阻塞的（起子进程 + 握手 + 调用）：它们跑在 std 线程里，
+    // 回包从这条通道送回事件循环，事件循环本身不被卡住。
+    let (out_tx, mut out_rx) = unbounded_channel::<Value>();
 
     loop {
         tokio::select! {
+            // 后台线程（MCP）产生的回包
+            outgoing = out_rx.recv() => {
+                if let Some(frame) = outgoing {
+                    let _ = session.call(frame).await;
+                }
+            }
             incoming = rx.recv() => match incoming {
                 Ok(value) => {
                     if let Some(log) = events_log.as_mut() {
@@ -203,8 +212,22 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     } else if is_tool {
                         // 只读档不执行桌面动作；可写档直接做，并把结果按内核的形状回包
                         if tier.write_enabled() {
-                            let reply = crate::desktop::reply_for(&value);
-                            let _ = session.call(reply).await;
+                            let tool_name =
+                                value.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+                            if crate::mcp::handles(tool_name) {
+                                // MCP：起子进程跑，回包走 out_tx（不在事件循环里等握手）
+                                let mut request = value.clone();
+                                request["__session_dir"] =
+                                    serde_json::json!(config.session_dir.to_string_lossy());
+                                let tx = out_tx.clone();
+                                std::thread::spawn(move || {
+                                    let reply = crate::mcp::reply_for(&request);
+                                    let _ = tx.send(reply);
+                                });
+                            } else {
+                                let reply = crate::desktop::reply_for(&value);
+                                let _ = session.call(reply).await;
+                            }
                         } else if let Some(reply) = crate::controls::deny_frame(&value) {
                             let _ = session.call(reply).await;
                             if let Ok(mut guard) = state.lock() {
@@ -412,15 +435,33 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         Some(list.remove(index))
                     });
                     if let Some(pending) = request {
-                        let reply = if allow {
+                        let mut reply = if allow {
                             if crate::desktop::is_request(&pending.request) {
-                                Some(crate::desktop::reply_for(&pending.request))
+                                let tool_name = pending
+                                    .request
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default();
+                                if crate::mcp::handles(tool_name) {
+                                    let mut request = (*pending.request).clone();
+                                    request["__session_dir"] =
+                                        serde_json::json!(config.session_dir.to_string_lossy());
+                                    let tx = out_tx.clone();
+                                    std::thread::spawn(move || {
+                                        let reply = crate::mcp::reply_for(&request);
+                                        let _ = tx.send(reply);
+                                    });
+                                    None
+                                } else {
+                                    Some(crate::desktop::reply_for(&pending.request))
+                                }
                             } else {
                                 crate::fileio::reply(&pending.request, crate::fileio::Tier::Write)
                             }
                         } else {
                             Some(crate::fileio::denied(&pending.id, "用户拒绝了这次访问"))
                         };
+                        let _ = &mut reply;
                         if let Some(reply) = reply {
                             let _ = session.call(reply).await;
                         }

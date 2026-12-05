@@ -57,7 +57,13 @@ pub fn definitions() -> Value {
 
 /// 声明我们提供哪些外部工具。不发这条，内核不会把外部工具请求派过来。
 pub fn configure_frame() -> Value {
-    json!({ "type": "configure_external_tools", "tools": definitions() })
+    // 桌面四件 + MCP 两件（mcp_servers / mcp_call）一起声明：MCP server 是壳自己起的，
+    // 工具清单由 mcp_call 动态转发，所以不需要在 server 变化时重新 configure。
+    let mut tools = definitions();
+    if let (Some(list), Some(more)) = (tools.as_array_mut(), crate::mcp::definitions().as_array().cloned()) {
+        list.extend(more);
+    }
+    json!({ "type": "configure_external_tools", "tools": tools })
 }
 
 pub fn is_request(value: &Value) -> bool {

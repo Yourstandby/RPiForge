@@ -220,7 +220,7 @@ pub fn draw(
         "skills" => section_skills(&mut cursor, cwd, shared),
         "dev" => section_dev(&mut cursor),
         "plugins" => section_plugins(&mut cursor, snap, handle),
-        "extensions" => section_extensions(&mut cursor, cwd),
+        "extensions" => section_extensions(&mut cursor, cwd, session_dir),
         "help" => section_help(&mut cursor),
         other => section_gap(&mut cursor, other),
     }
@@ -1080,7 +1080,7 @@ fn section_dev(v: &mut Cursor) {
 }
 
 /// Extensions：内核加载扩展的两个目录（真实内容）+ 扩展 UI 请求的处理方式。
-fn section_extensions(v: &mut Cursor, cwd: &std::path::Path) {
+fn section_extensions(v: &mut Cursor, cwd: &std::path::Path, session_dir: &std::path::Path) {
     v.title("扩展目录");
     let roots = crate::envprobe::extension_dirs(cwd);
     if roots.is_empty() {
@@ -1104,6 +1104,40 @@ fn section_extensions(v: &mut Cursor, cwd: &std::path::Path) {
     v.title("扩展 UI 请求");
     v.kv("notify", "进通知中心 + 状态行（已接）");
     v.kv("其它 method", "状态行写名字（不假装执行）");
+    v.y += 4.0;
+    v.title("MCP server（壳侧宿主）");
+    v.kv("配置", &crate::mcp::config_path(session_dir).display().to_string());
+    let servers = crate::mcp::load_config(session_dir);
+    if servers.is_empty() {
+        v.para(
+            "还没有配置。在 mcp.json 里写：{\"servers\":{\"fs\":{\"command\":\"npx\",\"args\":[\"-y\",\"@mcp/server-fs\"]}}}，然后回来点「连接并列出工具」。",
+            10.5,
+            v.faint(),
+        );
+    } else {
+        for server in &servers {
+            let line = if server.args.is_empty() {
+                server.command.clone()
+            } else {
+                format!("{} {}", server.command, server.args.join(" "))
+            };
+            text_b(v.painter, v.content.left(), v.y, 11.0, v.ink(), &server.name);
+            text(v.painter, v.content.left() + 90.0, v.y, 10.5, v.faint(), &line);
+            v.y += 16.0;
+        }
+    }
+    if v.button("mcp-tools", "连接并列出工具") {
+        crate::mcp::refresh_tools_async(session_dir.to_path_buf());
+    }
+    match crate::mcp::cached_tools() {
+        Some(text) => {
+            for line in text.lines().take(14) {
+                v.para(line, 10.0, v.muted());
+            }
+        }
+        None if !servers.is_empty() => v.para("点上面的按钮连一次（每个 server 起一个进程，几百毫秒）", 10.0, v.faint()),
+        None => {}
+    }
     v.y += 2.0;
     v.gap("扩展发 extension_ui_request 时，method=notify 的 message 原样折成一条通知（与 Web 的 remote/session.rs 同语义）；其它 method 只在状态行记一行，不画假弹窗。扩展的加载 / 卸载归内核，壳不碰。");
 }

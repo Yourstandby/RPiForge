@@ -25,6 +25,7 @@ mod git;
 mod icons;
 mod journal;
 mod markdown;
+mod mcp;
 mod panel;
 mod rail;
 mod runtime;
