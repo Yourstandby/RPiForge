@@ -437,10 +437,26 @@ fn section_general(
     v.y += 4.0;
 
     v.title("输入");
-    v.kv("Enter", "发送");
-    v.kv("Shift+Enter", "换行");
-    v.kv("Alt+Enter", "排队（本轮结束后自动发出）");
-    v.gap("排队走内核 queue_message（deliverAs=nextTurn）：队列是内核自己的，不打断当前这一轮，也不占壳的本地变量。");
+    let queue_default = snap.control.enter_queue;
+    if let Some(index) =
+        v.segmented("Enter 行为", "enter-mode", &[("发送", !queue_default), ("排队", queue_default)], "")
+    {
+        let queue = index == 1;
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.enter_queue = queue;
+                guard.control.notify(if queue {
+                    "Enter：排队（Alt+Enter 改为直接发送）"
+                } else {
+                    "Enter：发送"
+                });
+            }
+            state::save_ui_enter_queue(session_dir, queue);
+        }
+    }
+    v.kv("Shift+Enter", "换行（永远）");
+    v.kv("Alt+Enter", if queue_default { "直接发送" } else { "排队" });
+    v.gap("排队走内核 queue_message（deliverAs=nextTurn）：队列是内核自己的，不打断当前这一轮。偏好写 ui.json，重启沿用——与 Web 的 settings.enter 同语义。");
     v.title("语言");
     v.kv("当前", "中文（原生壳硬编码）");
     v.gap("Web 有 系统 / 简体中文 / English 三档（i18n 字典）；原生壳文案写死在代码里，换语言得先把文案抽成字典。");

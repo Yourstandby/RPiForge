@@ -133,6 +133,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // ---- 发送：Enter 发送、Shift+Enter 换行 ----
     let (enter, shift, alt) =
         ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.modifiers.alt));
+    let queue_default = snap.control.enter_queue;
     let mut send = None;
     let mut queue = None;
     // @ 补全开着时 Enter 先选第一条：否则会把「看看 @sr」这种半截引用发出去
@@ -151,16 +152,20 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
             }
         }
     }
-    // Alt+Enter = 排队（内核 queue_message）：运行中也能发，等本轮结束自动发出
-    if should_queue(enter, shift, alt, draft, ready, focused) {
-        let body = draft.trim_end().to_string();
-        draft.clear();
-        queue = Some(body);
-    }
-    if should_send(enter && !alt, shift, draft, ready, focused) {
-        let body = draft.trim_end().to_string();
-        draft.clear();
-        send = Some(body);
+    // Enter 的动作（发送 / 排队）按设置里的偏好决定，修饰键取反：
+    // Web 的 settings.enter.label 同语义——「默认发送」或「默认排队」。
+    match enter_action(enter, shift, alt, draft, ready, focused, queue_default) {
+        Some(Action::Send) => {
+            let body = draft.trim_end().to_string();
+            draft.clear();
+            send = Some(body);
+        }
+        Some(Action::Queue) => {
+            let body = draft.trim_end().to_string();
+            draft.clear();
+            queue = Some(body);
+        }
+        None => {}
     }
     // 鼠标点发送键也能发
     let hit_send = ui.input(|i| i.pointer.any_click())
@@ -305,19 +310,41 @@ pub fn replace_at(draft: &mut String, file: &str) {
 }
 
 /// Enter 发送的判定（抽成纯函数是为了能单测：IME 组字/修饰键/空文本/引擎未就绪都不发）。
-pub fn should_send(enter: bool, shift: bool, draft: &str, ready: bool, focused: bool) -> bool {
-    enter && !shift && ready && focused && !draft.trim().is_empty()
+/// Enter 的两种动作
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// 直接发（运行中就是打断式）
+    Send,
+    /// 排队：内核 queue_message，本轮结束再发
+    Queue,
 }
 
-/// Alt+Enter 排队（内核 queue_message）：不打断当前这一轮，等它结束再发。
-/// 与发送同一套前提（就绪 / 有焦点 / 非空），区别只在修饰键。
-pub fn should_queue(enter: bool, shift: bool, alt: bool, draft: &str, ready: bool, focused: bool) -> bool {
-    enter && alt && !shift && ready && focused && !draft.trim().is_empty()
+/// Enter 按哪个动作：偏好决定默认，Alt 取反；Shift+Enter 永远是换行（返回 None）。
+/// 就绪 / 焦点 / 非空三条与以前一样，缺一条就不动作。
+pub fn enter_action(
+    enter: bool,
+    shift: bool,
+    alt: bool,
+    draft: &str,
+    ready: bool,
+    focused: bool,
+    queue_default: bool,
+) -> Option<Action> {
+    if !enter || shift || !ready || !focused || draft.trim().is_empty() {
+        return None;
+    }
+    let queue = queue_default ^ alt;
+    Some(if queue { Action::Queue } else { Action::Send })
+}
+
+/// 兼容旧调用点：Enter 会不会发送（默认偏好下的发送）
+pub fn should_send(enter: bool, shift: bool, draft: &str, ready: bool, focused: bool) -> bool {
+    enter_action(enter, shift, false, draft, ready, focused, false) == Some(Action::Send)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{at_query, replace_at, should_queue, should_send};
+    use super::{at_query, enter_action, replace_at, should_send, Action};
 
     #[test]
     fn at_引用只在空白后触发() {
@@ -342,10 +369,17 @@ mod tests {
     #[test]
     fn enter_发送需要同时满足五个条件() {
         assert!(should_send(true, false, "hi", true, true));
-        // Alt+Enter 归排队，不再走发送
-        assert!(!should_send(true && !true, false, "hi", true, true));
-        assert!(should_queue(true, false, true, "hi", true, true));
-        assert!(!should_queue(true, true, true, "hi", true, true));
+        // 默认偏好「发送」：Enter 发送，Alt+Enter 排队
+        assert_eq!(enter_action(true, false, false, "hi", true, true, false), Some(Action::Send));
+        assert_eq!(enter_action(true, false, true, "hi", true, true, false), Some(Action::Queue));
+        // 偏好「排队」：反过来
+        assert_eq!(enter_action(true, false, false, "hi", true, true, true), Some(Action::Queue));
+        assert_eq!(enter_action(true, false, true, "hi", true, true, true), Some(Action::Send));
+        // Shift+Enter 永远是换行；空白 / 未就绪 / 没焦点都不动作
+        assert_eq!(enter_action(true, true, false, "hi", true, true, true), None);
+        assert_eq!(enter_action(true, false, false, "  ", true, true, false), None);
+        assert_eq!(enter_action(true, false, false, "hi", false, true, false), None);
+        assert_eq!(enter_action(true, false, false, "hi", true, false, false), None);
         // Shift+Enter 是换行
         assert!(!should_send(true, true, "hi", true, true));
         // 空白不发

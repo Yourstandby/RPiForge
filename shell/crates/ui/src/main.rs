@@ -1051,6 +1051,7 @@ fn main() -> eframe::Result {
         guard.control.scene_private = state::load_ui_scene(&session_dir);
         guard.control.auto = state::load_ui_auto(&session_dir);
         guard.control.aux = state::load_ui_aux(&session_dir);
+        guard.control.enter_queue = state::load_ui_enter_queue(&session_dir);
     }
     if args.stress > 0 {
         // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）

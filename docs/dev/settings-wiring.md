@@ -8,7 +8,7 @@
 
 | 分区 | 状态 | 数据源 / 动作 | 没接的部分与原因 |
 | --- | --- | --- | --- |
-| General | 已接 | 主题切换、界面缩放（写 `ui.json`，重启沿用）、思考档位（内核 `get_available_thinking_levels`/`set_thinking_level`）、完成提示音、文件权限三档（`configure_file_io`）、Enter / Shift+Enter / Alt+Enter（`queue_message`） | 语言只有中文（文案写死在代码里，要换语言得先抽字典） |
+| General | 已接 | 主题切换、界面缩放（写 `ui.json`，重启沿用）、思考档位（内核 `get_available_thinking_levels`/`set_thinking_level`）、完成提示音、文件权限三档（`configure_file_io`）、**Enter 行为偏好**（发送 / 排队，写 `ui.json`；Alt+Enter 永远取反；排队走内核 `queue_message`） | 语言只有中文（文案写死在代码里，要换语言得先抽字典）；「隐藏思考过程」「显示图片」没有对应通道 |
 | Models | 已接（只读 + 切换） | 当前模型 / 思考档位来自内核 `get_state`；模型表 `get_available_models`；点行 `set_model` | 登录 / 账号体系在 Web 的 agent-host，内核凭据由它自己读 `models.json` |
 | Auto | 已接（壳侧规则） | 快档 / 强档两套模型存 `ui.json`；发送前按「≥240 字 / 命中复杂词表」决定 `set_model`，状态行写理由；私密模式下目标 provider 非本地就整条跳过 | 规则是壳的启发式，不是模型难度判定；Web 侧由服务端路由 |
 | Aux | 已接（仅标题） | 两条路：① 开着一轮跑完自动起标题（每会话只试一次，已重命名的不动）；② 分区里手点「用辅助模型生成」。都走 OpenAI 兼容 `/chat/completions`（后台线程），结果写壳侧 `titles.json` 并进通知中心；`--aux-title` 可脱离界面联调 | 只支持 `http://` 端点（不引 TLS 栈）；生图 / 决策两条通道本机没有 |

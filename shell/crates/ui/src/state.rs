@@ -222,6 +222,19 @@ pub fn save_ui_aux(session_dir: &std::path::Path, config: &crate::auxmodel::AuxC
     merge_ui_pref(session_dir, "aux", config.to_json());
 }
 
+/// Enter 默认动作（ui.json 的 enterQueue 键）：false = 发送，true = 排队。
+pub fn load_ui_enter_queue(session_dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(session_dir.join("ui.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("enterQueue").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+}
+
+pub fn save_ui_enter_queue(session_dir: &std::path::Path, queue: bool) {
+    merge_ui_pref(session_dir, "enterQueue", serde_json::json!(queue));
+}
+
 /// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
 fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
     let path = session_dir.join("ui.json");
@@ -317,6 +330,8 @@ pub struct Control {
     pub auto: crate::auto::AutoRoute,
     /// 辅助模型：用哪个小模型给会话起标题（壳侧 HTTP，内核没有这个命令）
     pub aux: crate::auxmodel::AuxConfig,
+    /// Enter 默认动作：false = 发送（运行中即打断式），true = 排队（queue_message）
+    pub enter_queue: bool,
 }
 
 /// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
@@ -358,6 +373,7 @@ impl Default for Control {
             providers: Arc::new(Vec::new()),
             auto: crate::auto::AutoRoute::default(),
             aux: crate::auxmodel::AuxConfig::default(),
+            enter_queue: false,
         }
     }
 }
