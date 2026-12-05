@@ -576,6 +576,15 @@ fn truncate(text: &str, max: usize) -> String {
     format!("{head}…")
 }
 
+/// 粗略文本宽度（等宽估算：ASCII 约 7px、CJK 约 13px，按字号缩放）—— 表格列宽用
+fn text_width(text: &str, size: f32) -> f32 {
+    let scale = size / 13.5;
+    text.chars()
+        .map(|ch| if (ch as u32) < 0x2e80 { 7.0 } else { 13.0 })
+        .sum::<f32>()
+        * scale
+}
+
 /// markdown 块 → 绘制单元。返回 (items, 总高)。
 fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32, wrap: f32) -> (Vec<Item>, f32) {
     let p = t.palette;
@@ -585,6 +594,50 @@ fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32, wra
     let mut items: Vec<Item> = Vec::new();
     let mut y = 0.0f32;
     for block in md::parse(text) {
+        // 表格单独排版：按列宽铺开，表头加粗 + 一条分隔线
+        if let md::Block::Table { header, rows } = &block {
+            let cols = header
+                .len()
+                .max(rows.iter().map(|row| row.len()).max().unwrap_or(0))
+                .max(1);
+            let size = BODY_SIZE;
+            let mut widths = vec![0.0f32; cols];
+            for row in std::iter::once(header).chain(rows.iter()) {
+                for (index, cell) in row.iter().enumerate() {
+                    if index < cols {
+                        widths[index] = widths[index].max(text_width(cell, size) + 18.0);
+                    }
+                }
+            }
+            let line_h = size * 1.6;
+            let mut row_y = 0.0f32;
+            for (row_index, row) in std::iter::once(header).chain(rows.iter()).enumerate() {
+                let mut x = 0.0f32;
+                for (index, cell) in row.iter().enumerate() {
+                    if index >= cols {
+                        break;
+                    }
+                    let font = if row_index == 0 {
+                        FontId::new(size, bold_family())
+                    } else {
+                        FontId::new(size, FontFamily::Proportional)
+                    };
+                    let galley = painter.layout_no_wrap(cell.clone(), font, ink);
+                    items.push(Item { x, y: top + row_y, galley, color: ink });
+                    x += widths[index];
+                }
+                row_y += line_h;
+                if row_index == 0 {
+                    // 表头下方的分隔线：用一串横线字符画（不用额外 Shape，保持纯 galley 缓存）
+                    let total: f32 = widths.iter().sum();
+                    let dashes = (total / 7.0).max(1.0) as usize;
+                    let galley = painter.layout_no_wrap("─".repeat(dashes), FontId::new(size - 3.0, FontFamily::Proportional), theme::color(p.ink_faint));
+                    items.push(Item { x: 0.0, y: top + row_y - 6.0, galley, color: theme::color(p.ink_faint) });
+                }
+            }
+            y += row_y + 8.0;
+            continue;
+        }
         let (runs, size, indent, force_bold, color, gap) = match &block {
             md::Block::Heading { level, runs } => {
                 let size = match level {
@@ -607,6 +660,8 @@ fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32, wra
                 (all, BODY_SIZE, 2.0, false, ink, 4.0)
             }
             md::Block::Quote(runs) => (runs.clone(), BODY_SIZE, 12.0, false, muted, 6.0),
+            // 表格在上面的 if 分支里已经 continue 掉了，这里只是给 match 一个占位
+            md::Block::Table { .. } => (Vec::new(), BODY_SIZE, 0.0, false, ink, 6.0),
         };
         // 工具调用行：等宽 + 灰字，和正文区分开（参数是 JSON，比例字体看着很乱）
         let joined: String = runs.iter().map(|run| run.text.as_str()).collect();

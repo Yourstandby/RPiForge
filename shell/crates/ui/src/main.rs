@@ -192,6 +192,8 @@ struct App {
     live: bool,
     /// Composer 的草稿（只在绘制线程里，不进共享状态）
     draft: String,
+    /// 每个会话各自的草稿（切会话不丢；新会话用空 key ""）
+    drafts: std::collections::HashMap<String, String>,
     /// 会话列表（只在 live 模式下扫描磁盘；shot 模式必须保持空，否则金图基线会漂）
     sessions: Vec<sessions::SessionRow>,
     /// 侧栏搜索框内容（过滤会话列表）
@@ -235,6 +237,10 @@ impl App {
     /// 新建会话：清空转录、丢掉旧内核会话、重启一个不带 resume 的内核。
     /// Web 侧「侧栏新建会话」与「关闭标签页 ×」都归到这里。
     fn new_session(&mut self) {
+        // 切会话先把当前草稿存下来（按会话 id，新会话用空字符串作 key）
+        let key = self.active.clone().unwrap_or_default();
+        self.drafts.insert(key, std::mem::take(&mut self.draft));
+        self.draft = String::new();
         if let Some(shared) = &self.shared {
             state::reset_for_new_session(shared);
         }
@@ -261,6 +267,10 @@ impl App {
         let Some(row) = self.sessions.iter().find(|row| row.id == id).cloned() else {
             return;
         };
+        // 草稿按会话存：切走时存当前的，切回来时恢复
+        let previous = self.active.clone().unwrap_or_default();
+        self.drafts.insert(previous, std::mem::take(&mut self.draft));
+        self.draft = self.drafts.get(&id).cloned().unwrap_or_default();
         let history = sessions::history(&row.file);
         if let Some(shared) = &self.shared {
             if let Ok(mut guard) = shared.lock() {
@@ -874,6 +884,7 @@ fn main() -> eframe::Result {
                 started: Instant::now(),
                 live,
                 draft: String::new(),
+                drafts: std::collections::HashMap::new(),
                 sessions: Vec::new(),
                 filter: String::new(),
                 rail_active: 1,

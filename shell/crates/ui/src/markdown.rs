@@ -33,6 +33,26 @@ pub enum Block {
     Bullet(Vec<Run>),
     Ordered { prefix: String, runs: Vec<Run> },
     Quote(Vec<Run>),
+    /// 表格：header 行 + 数据行（模型经常用表格列清单）
+    Table { header: Vec<String>, rows: Vec<Vec<String>> },
+}
+
+/// 一行是不是表格分隔行（| --- | :---: |）
+fn is_table_divider(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('-') {
+        return false;
+    }
+    trimmed.trim_matches('|').split('|').all(|cell| {
+        let cell = cell.trim();
+        !cell.is_empty() && cell.chars().all(|ch| ch == '-' || ch == ':')
+    })
+}
+
+/// 按 | 切单元格（去掉首尾空段，保留内容里的空格）
+pub fn table_cells(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_matches('|');
+    trimmed.split('|').map(|cell| cell.trim().to_string()).collect()
 }
 
 const TICK: char = '\u{60}';
@@ -101,9 +121,26 @@ pub fn parse(text: &str) -> Vec<Block> {
         paragraph.clear();
     }
 
-    for raw in text.split('\n') {
+    let mut lines = text.split('\n').peekable();
+    while let Some(raw) = lines.next() {
         let line = raw.trim_end();
         let trimmed = line.trim_start();
+        // 表格：本行含 | 且下一行是分隔行
+        if trimmed.contains('|') && lines.peek().map(|next| is_table_divider(next)).unwrap_or(false) {
+            flush(&mut out, &mut paragraph);
+            let header = table_cells(trimmed);
+            let _ = lines.next();
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            while let Some(next) = lines.peek() {
+                if !next.contains('|') || next.trim().is_empty() {
+                    break;
+                }
+                let row = lines.next().unwrap_or_default();
+                rows.push(table_cells(row));
+            }
+            out.push(Block::Table { header, rows });
+            continue;
+        }
         if trimmed.is_empty() {
             flush(&mut out, &mut paragraph);
             continue;
@@ -461,6 +498,30 @@ mod tests {
         assert!(kinds.contains(&TokenKind::Function), "render( 是函数");
         let python = highlight("@dataclass\nclass Foo:\n    pass", "python");
         assert!(python[0].iter().any(|t| t.kind == TokenKind::Attribute));
+    }
+
+    #[test]
+    fn 表格能解析出表头与数据行() {
+        let blocks = parse("| 名称 | 数量 |\n| --- | ---: |\n| a | 1 |\n| b | 2 |\n");
+        match &blocks[0] {
+            Block::Table { header, rows } => {
+                assert_eq!(header, &vec!["名称".to_string(), "数量".to_string()]);
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0], vec!["a".to_string(), "1".to_string()]);
+                assert_eq!(rows[1], vec!["b".to_string(), "2".to_string()]);
+            }
+            other => panic!("应是表格：{other:?}"),
+        }
+        let plain = parse("a | b\n下一行");
+        assert!(matches!(&plain[0], Block::Paragraph(_)));
+    }
+
+    #[test]
+    fn 分隔行判定() {
+        assert!(is_table_divider("| --- | --- |"));
+        assert!(is_table_divider("|---|:---:|"));
+        assert!(!is_table_divider("| a | b |"));
+        assert!(!is_table_divider(""));
     }
 
     #[test]
