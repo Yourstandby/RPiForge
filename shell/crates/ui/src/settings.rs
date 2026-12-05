@@ -259,7 +259,7 @@ impl<'a> Cursor<'a> {
     /// 自动换行的段落
     fn para(&mut self, s: &str, size: f32, color: Color32) {
         let galley = self.painter.layout(
-            s.to_string(),
+            crate::i18n::tf(s),
             FontId::new(size, FontFamily::Proportional),
             color,
             self.content.width(),
@@ -272,7 +272,7 @@ impl<'a> Cursor<'a> {
     /// 缺口说明：浅底一块，说清为什么没接
     fn gap(&mut self, why: &str) {
         let galley = self.painter.layout(
-            why.to_string(),
+            crate::i18n::tf(why),
             FontId::new(11.5, FontFamily::Proportional),
             self.faint(),
             self.content.width() - 16.0,
@@ -380,7 +380,7 @@ fn section_general(
     session_dir: &std::path::Path,
 ) {
     let dark = matches!(v.t.mode, rpiforge_theme::Mode::Dark);
-    v.title("外观");
+    v.title(crate::i18n::t("外观"));
     if v.segmented("主题", "theme", &[("浅色", !dark), ("深色", dark)], "").is_some() {
         // 换主题要清排版缓存，只有 main 拿得到那个 View：借命令面板的动作通道
         v.ui.ctx().data_mut(|d| {
@@ -399,12 +399,12 @@ fn section_general(
         // 与右栏宽度共用 session_dir/ui.json（读改写，别把 rightWidth 抹掉）
         state::save_ui_zoom(session_dir, zoom);
     }
-    v.gap("缩放写 session_dir/ui.json（与右栏宽度同一个文件），下次启动沿用；Web 是写 localStorage，语义一样。");
+    v.gap(crate::i18n::t("缩放写 session_dir/ui.json（与右栏宽度同一个文件），下次启动沿用；Web 是写 localStorage，语义一样。"));
     v.y += 4.0;
 
-    v.title("思考强度");
+    v.title(crate::i18n::t("思考强度"));
     if snap.control.levels.is_empty() {
-        v.para("内核还没回读可用档位（未连接）。", 11.5, v.faint());
+        v.para(crate::i18n::t("内核还没回读可用档位（未连接）。"), 11.5, v.faint());
     } else {
         let levels: Vec<String> = snap.control.levels.iter().cloned().collect();
         let mut x = v.content.left();
@@ -432,7 +432,7 @@ fn section_general(
     }
     v.y += 4.0;
 
-    v.title("行为");
+    v.title(crate::i18n::t("行为"));
     // 完成提示音：壳侧偏好，与工具条最后一颗是同一个开关
     if v
         .segmented("完成提示音", "sound", &[("开", snap.control.sound), ("关", !snap.control.sound)], "")
@@ -457,10 +457,10 @@ fn section_general(
             handle.set_io_tier(tiers[index]);
         }
     }
-    v.gap("权限档会 configure_file_io 告知内核；询问档的请求进画布顶部审批卡片（允许 / 拒绝）。");
+    v.gap(crate::i18n::t("权限档会 configure_file_io 告知内核；询问档的请求进画布顶部审批卡片（允许 / 拒绝）。"));
     v.y += 4.0;
 
-    v.title("输入");
+    v.title(crate::i18n::t("输入"));
     let queue_default = snap.control.enter_queue;
     if let Some(index) =
         v.segmented("Enter 行为", "enter-mode", &[("发送", !queue_default), ("排队", queue_default)], "")
@@ -480,8 +480,8 @@ fn section_general(
     }
     v.kv("Shift+Enter", "换行（永远）");
     v.kv("Alt+Enter", if queue_default { "直接发送" } else { "排队" });
-    v.gap("排队走内核 queue_message（deliverAs=nextTurn）：队列是内核自己的，不打断当前这一轮。偏好写 ui.json，重启沿用——与 Web 的 settings.enter 同语义。");
-    v.title("语言");
+    v.gap(crate::i18n::t("排队走内核 queue_message（deliverAs=nextTurn）：队列是内核自己的，不打断当前这一轮。偏好写 ui.json，重启沿用——与 Web 的 settings.enter 同语义。"));
+    v.title(crate::i18n::t("语言"));
     let lang = snap.control.lang.clone();
     let options = [
         ("系统", lang == "system"),
@@ -516,13 +516,13 @@ fn section_models(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle
         .as_ref()
         .map(|m| format!("{} · {}", m.provider.clone().unwrap_or_else(|| "-".to_string()), m.name))
         .unwrap_or_else(|| "未连接".to_string());
-    v.kv("当前模型", &current);
+    v.kv(crate::i18n::t("当前模型"), &current);
     let thinking = if snap.control.thinking.is_empty() { "未知" } else { snap.control.thinking.as_str() };
-    v.kv("思考强度", thinking);
+    v.kv(crate::i18n::t("思考强度"), thinking);
     v.y += 6.0;
-    v.title("内核声明的模型");
+    v.title(crate::i18n::t("内核声明的模型"));
     if snap.control.models.is_empty() {
-        v.para("内核还没回读模型表（未连接或凭据缺失）。", 11.5, v.faint());
+        v.para(crate::i18n::t("内核还没回读模型表（未连接或凭据缺失）。"), 11.5, v.faint());
     } else {
         let models: Vec<_> = snap.control.models.iter().cloned().collect();
         let mut provider = String::new();
@@ -559,13 +559,13 @@ fn section_models(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle
         }
     }
     v.y += 6.0;
-    v.gap("登录 / 账号体系在 Web 的 agent-host 里；本机凭据由内核自己读配置，壳不改也不存。");
+    v.gap(crate::i18n::t("登录 / 账号体系在 Web 的 agent-host 里；本机凭据由内核自己读配置，壳不改也不存。"));
 }
 
 fn section_plugins(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
-    v.title("内核包命令（list_package_commands）");
+    v.title(crate::i18n::t("内核包命令（list_package_commands）"));
     if snap.control.package_commands.is_empty() {
-        v.para("内核没装任何包命令。装包后这里会出现可点的一行。", 11.5, v.faint());
+        v.para(crate::i18n::t("内核没装任何包命令。装包后这里会出现可点的一行。"), 11.5, v.faint());
     } else {
         let commands: Vec<String> = snap.control.package_commands.iter().cloned().collect();
         for (index, name) in commands.iter().enumerate() {
@@ -592,26 +592,26 @@ fn section_plugins(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandl
         }
     }
     v.y += 6.0;
-    v.title("壳侧工具");
+    v.title(crate::i18n::t("壳侧工具"));
     for name in ["desktop_open_url", "desktop_clipboard_read", "desktop_clipboard_write", "desktop_notify"] {
         text(v.painter, v.content.left(), v.y, 11.5, v.ink(), name);
         v.y += 18.0;
     }
     v.y += 6.0;
-    v.gap("点一行 = 内核 invoke_package_command：它把包命令渲染成 prompt 再跑一轮，过程和结果都走正常事件流（转录里能看见）。启用 / 停用包归内核的包管理，壳不装不卸。");
+    v.gap(crate::i18n::t("点一行 = 内核 invoke_package_command：它把包命令渲染成 prompt 再跑一轮，过程和结果都走正常事件流（转录里能看见）。启用 / 停用包归内核的包管理，壳不装不卸。"));
 }
 
 fn section_gap(v: &mut Cursor, section: &str) {
     let (web, here) = match section {
         _ => ("未知分区。", "没有对应实现。"),
     };
-    v.title("Web 侧");
+    v.title(crate::i18n::t("Web 侧"));
     v.para(web, 12.0, v.ink());
     v.y += 4.0;
-    v.title("本机");
+    v.title(crate::i18n::t("本机"));
     v.para(here, 12.0, v.muted());
     v.y += 6.0;
-    v.gap("状态：未接。这里不摆开关——摆了也只会改本地变量，模型那边不会变。");
+    v.gap(crate::i18n::t("状态：未接。这里不摆开关——摆了也只会改本地变量，模型那边不会变。"));
 }
 
 /// 场景：常规 / 私密。私密是**闸门**，不是建议——具体拦截在 runtime 的 set_model 分支里，
@@ -623,7 +623,7 @@ fn section_scene(
     session_dir: &std::path::Path,
 ) {
     let private = snap.control.scene_private;
-    v.title("场景");
+    v.title(crate::i18n::t("场景"));
     let options = [("常规", !private), ("私密", private)];
     if let Some(index) = v.segmented("当前场景", "scene", &options, "") {
         let on = index == 1;
@@ -639,10 +639,10 @@ fn section_scene(
             state::save_ui_scene(session_dir, on);
         }
     }
-    v.gap("私密是硬约束：切模型时 runtime 用 models.json 里真实的 provider 表核对落点，公网或表里没有的 provider 一律不下发，原因写进状态行。Web 侧由服务端 409 拦，这里由壳拦。开关写 session_dir/ui.json，重启沿用。");
+    v.gap(crate::i18n::t("私密是硬约束：切模型时 runtime 用 models.json 里真实的 provider 表核对落点，公网或表里没有的 provider 一律不下发，原因写进状态行。Web 侧由服务端 409 拦，这里由壳拦。开关写 session_dir/ui.json，重启沿用。"));
     v.y += 4.0;
 
-    v.title("出网通道审计");
+    v.title(crate::i18n::t("出网通道审计"));
     let known: Vec<crate::envprobe::ProviderInfo> = snap.control.providers.iter().cloned().collect();
     let provider = snap.control.model.as_ref().and_then(|m| m.provider.clone());
     let (detail, status, ok) = match crate::envprobe::model_provider_local(provider.as_deref(), &known) {
@@ -650,7 +650,7 @@ fn section_scene(
         Some(false) => (provider.clone().unwrap_or_default(), "公网 → 拒绝", false),
         None => (provider.clone().unwrap_or_else(|| "未连接".to_string()), "无法确认 → 拒绝", false),
     };
-    v.lane("主对话模型", &detail, if private { status } else { "不限" }, !private || ok);
+    v.lane(crate::i18n::t("主对话模型"), &detail, if private { status } else { "不限" }, !private || ok);
     // Auto 的两档也是真通道：私密模式下它必须同样落在本地/内网（发送前会被 main.rs 拦）
     let auto = snap.control.auto.clone();
     let lane_of = |model: &Option<crate::auto::ModelRef>| match model {
@@ -676,8 +676,8 @@ fn section_scene(
         };
         v.lane(name, &picked, state, !auto.on || !private || local);
     }
-    v.lane("文件读写", "壳侧执行，不出网", "通过", true);
-    v.lane("生图 / 决策模型", "本机没有这两条通道", "未接", true);
+    v.lane(crate::i18n::t("文件读写"), "壳侧执行，不出网", "通过", true);
+    v.lane(crate::i18n::t("生图 / 决策模型"), "本机没有这两条通道", "未接", true);
     v.y += 6.0;
     let gate = if private { "开" } else { "关" };
     v.para(&format!("闸门当前：{gate}。真会出网的通道只有三条：主对话模型、Auto 快档、Auto 强档——三条都在这里按 models.json 的真实地址判定，私密模式下指向公网就跳过（发送前拦，不靠自觉）。生图 / 决策本机没有，故标未接。"), 11.0, v.faint());
@@ -692,7 +692,7 @@ fn section_auto(
     session_dir: &std::path::Path,
 ) {
     let route = snap.control.auto.clone();
-    v.title("Auto 路由");
+    v.title(crate::i18n::t("Auto 路由"));
     let on = route.on;
     if v.segmented("启用", "auto-on", &[("开", on), ("关", !on)], "").is_some() {
         let mut next = route.clone();
@@ -715,9 +715,9 @@ fn section_auto(
             .map(|m| format!("{} · {}", m.provider, m.model_id))
             .unwrap_or_else(|| "未选".to_string())
     };
-    v.kv("快档", &name_of(&route.fast));
-    v.kv("强档", &name_of(&route.strong));
-    v.kv("状态", if route.ready() { "可路由" } else { "两档没配齐，暂不干预" });
+    v.kv(crate::i18n::t("快档"), &name_of(&route.fast));
+    v.kv(crate::i18n::t("强档"), &name_of(&route.strong));
+    v.kv(crate::i18n::t("状态"), if route.ready() { "可路由" } else { "两档没配齐，暂不干预" });
     v.y += 4.0;
 
     // 目标档位：下面的模型行点一下就赋给选中的档
@@ -727,9 +727,9 @@ fn section_auto(
         target = index as u8;
         v.ui.ctx().data_mut(|d| d.insert_temp(target_key, target));
     }
-    v.title("内核声明的模型");
+    v.title(crate::i18n::t("内核声明的模型"));
     if snap.control.models.is_empty() {
-        v.para("内核还没回读模型表（未连接或凭据缺失）。", 11.5, v.faint());
+        v.para(crate::i18n::t("内核还没回读模型表（未连接或凭据缺失）。"), 11.5, v.faint());
     } else {
         let models: Vec<crate::state::ModelOption> = snap.control.models.iter().cloned().collect();
         for (index, model) in models.iter().enumerate() {
@@ -803,7 +803,7 @@ fn section_aux(
     session_dir: &std::path::Path,
 ) {
     let config = snap.control.aux.clone();
-    v.title("辅助模型");
+    v.title(crate::i18n::t("辅助模型"));
     let on = config.on;
     if v.segmented("启用", "aux-on", &[("开", on), ("关", !on)], "").is_some() {
         let mut next = config.clone();
@@ -821,12 +821,12 @@ fn section_aux(
     } else {
         "未选".to_string()
     };
-    v.kv("当前", &picked);
+    v.kv(crate::i18n::t("当前"), &picked);
     v.y += 4.0;
 
-    v.title("点一行设为辅助模型");
+    v.title(crate::i18n::t("点一行设为辅助模型"));
     if snap.control.models.is_empty() {
-        v.para("内核还没回读模型表（未连接或凭据缺失）。", 11.5, v.faint());
+        v.para(crate::i18n::t("内核还没回读模型表（未连接或凭据缺失）。"), 11.5, v.faint());
     } else {
         let models: Vec<crate::state::ModelOption> = snap.control.models.iter().cloned().collect();
         for (index, model) in models.iter().enumerate() {
@@ -859,7 +859,7 @@ fn section_aux(
     }
     v.y += 4.0;
 
-    v.title("给当前会话生成标题");
+    v.title(crate::i18n::t("给当前会话生成标题"));
     if v.button("aux-title", "用辅助模型生成") {
         let session: String = v
             .ui
@@ -903,11 +903,11 @@ fn section_aux(
         }
     }
     v.y += 2.0;
-    v.gap("生成走 OpenAI 兼容的 /chat/completions，后台线程发、绝不等网络，只支持 http:// 端点（https 要 TLS 栈，本机没引）；结果写壳侧 titles.json 并进通知中心。Web 侧 Aux 还管生图与决策模型——本机没有这两个通道，所以只接标题这一条。");
+    v.gap(crate::i18n::t("生成走 OpenAI 兼容的 /chat/completions，后台线程发、绝不等网络，只支持 http:// 端点（https 要 TLS 栈，本机没引）；结果写壳侧 titles.json 并进通知中心。Web 侧 Aux 还管生图与决策模型——本机没有这两个通道，所以只接标题这一条。"));
 }
 
 fn section_provider(v: &mut Cursor, snap: &Snapshot) {
-    v.title("内核读的配置");
+    v.title(crate::i18n::t("内核读的配置"));
     match crate::envprobe::models_json_path() {
         Some(path) => v.kv("models.json", &path.display().to_string()),
         None => v.para(
@@ -917,10 +917,10 @@ fn section_provider(v: &mut Cursor, snap: &Snapshot) {
         ),
     }
     v.y += 4.0;
-    v.title("Provider 表");
+    v.title(crate::i18n::t("Provider 表"));
     let known: Vec<crate::envprobe::ProviderInfo> = snap.control.providers.iter().cloned().collect();
     if known.is_empty() {
-        v.para("provider 表为空：文件不存在，或里面没有 providers 键。", 11.5, v.faint());
+        v.para(crate::i18n::t("provider 表为空：文件不存在，或里面没有 providers 键。"), 11.5, v.faint());
     } else {
         for info in &known {
             let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 26.0));
@@ -1065,7 +1065,7 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
         }
     }
     v.y += 4.0;
-    v.title("从本地目录安装（复制到 ~/.agents/skills）");
+    v.title(crate::i18n::t("从本地目录安装（复制到 ~/.agents/skills）"));
     let path = v.input("skill-install", "技能目录绝对路径（必须含 SKILL.md）");
     if v.button("skill-install-go", "安装") {
         let trimmed = path.trim().to_string();
@@ -1078,14 +1078,14 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
             }
         }
     }
-    v.gap("停用是真的：把 SKILL.md 改名成 SKILL.md.disabled（内核按 SKILL.md 找技能，下次加载技能表就不再带上它），启用是改回来。删除按两下才动手（第二下变「确认删除」）。安装是把目录复制到 ~/.agents/skills，同名不覆盖。");
+    v.gap(crate::i18n::t("停用是真的：把 SKILL.md 改名成 SKILL.md.disabled（内核按 SKILL.md 找技能，下次加载技能表就不再带上它），启用是改回来。删除按两下才动手（第二下变「确认删除」）。安装是把目录复制到 ~/.agents/skills，同名不覆盖。"));
 }
 
 /// Dev：工具链走真实进程探测（后台线程 + 缓存，绘制不等它）；内置浏览器权限本机没有执行者。
 fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
-    v.title("工具链");
+    v.title(crate::i18n::t("工具链"));
     match crate::envprobe::toolchain_cached(false) {
-        None => v.para("检测中…（后台线程跑 --version，界面不等它）", 11.5, v.faint()),
+        None => v.para(crate::i18n::t("检测中…（后台线程跑 --version，界面不等它）"), 11.5, v.faint()),
         Some(tools) => {
             for tool in &tools {
                 text_b(v.painter, v.content.left(), v.y, 11.5, v.ink(), tool.name);
@@ -1101,9 +1101,9 @@ fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
         crate::envprobe::toolchain_cached(true);
     }
     v.y += 4.0;
-    v.title("内置浏览器权限");
-    v.kv("读取页面", "已接（browser_read：抓 HTML 折正文）");
-    v.kv("交互操作", "已接（browser_navigate / browser_eval，headless Edge）");
+    v.title(crate::i18n::t("内置浏览器权限"));
+    v.kv(crate::i18n::t("读取页面"), "已接（browser_read：抓 HTML 折正文）");
+    v.kv(crate::i18n::t("交互操作"), "已接（browser_navigate / browser_eval，headless Edge）");
     let url = v.input("browser-url", "页面链接：https://…");
     if v.button("browser-open-page", "用 headless 浏览器打开") {
         let url = url.trim().to_string();
@@ -1139,15 +1139,15 @@ fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
     if v.button("browser-close", "关掉浏览器") {
         crate::browser_cdp::shutdown();
     }
-    v.gap("读取是 reqwest 抓页面折文本（browser_read）；交互是真的 CDP：壳查本机 Edge/Chrome，headless 起来后用 WebSocket 说 DevTools 协议，browser_navigate 打开页面、browser_eval 执行 JS（点击、填表、读 DOM 都靠它）。浏览器进程第一次用到才启动，关标签/退出一起收。");
+    v.gap(crate::i18n::t("读取是 reqwest 抓页面折文本（browser_read）；交互是真的 CDP：壳查本机 Edge/Chrome，headless 起来后用 WebSocket 说 DevTools 协议，browser_navigate 打开页面、browser_eval 执行 JS（点击、填表、读 DOM 都靠它）。浏览器进程第一次用到才启动，关标签/退出一起收。"));
 }
 
 /// Extensions：内核加载扩展的两个目录（真实内容）+ 扩展 UI 请求的处理方式。
 fn section_extensions(v: &mut Cursor, cwd: &std::path::Path, session_dir: &std::path::Path) {
-    v.title("扩展目录");
+    v.title(crate::i18n::t("扩展目录"));
     let roots = crate::envprobe::extension_dirs(cwd);
     if roots.is_empty() {
-        v.para("~/.rpi/agent/extensions 与 <项目>/.rpi/extensions 都不存在。", 11.5, v.faint());
+        v.para(crate::i18n::t("~/.rpi/agent/extensions 与 <项目>/.rpi/extensions 都不存在。"), 11.5, v.faint());
     } else {
         for root in &roots {
             let scope = if root.scope == "project" { "项目" } else { "全局" };
@@ -1155,7 +1155,7 @@ fn section_extensions(v: &mut Cursor, cwd: &std::path::Path, session_dir: &std::
             text(v.painter, v.content.right() - 26.0, v.y + 1.0, 10.0, v.faint(), scope);
             v.y += 17.0;
             if root.entries.is_empty() {
-                v.para("（空目录）", 10.5, v.faint());
+                v.para(crate::i18n::t("（空目录）"), 10.5, v.faint());
             } else {
                 let line = root.entries.join(" · ");
                 v.para(&line, 10.5, v.faint());
@@ -1164,12 +1164,12 @@ fn section_extensions(v: &mut Cursor, cwd: &std::path::Path, session_dir: &std::
         }
     }
     v.y += 4.0;
-    v.title("扩展 UI 请求");
+    v.title(crate::i18n::t("扩展 UI 请求"));
     v.kv("notify", "进通知中心 + 状态行（已接）");
-    v.kv("其它 method", "状态行写名字（不假装执行）");
+    v.kv(crate::i18n::t("其它 method"), "状态行写名字（不假装执行）");
     v.y += 4.0;
-    v.title("MCP server（壳侧宿主）");
-    v.kv("配置", &crate::mcp::config_path(session_dir).display().to_string());
+    v.title(crate::i18n::t("MCP server（壳侧宿主）"));
+    v.kv(crate::i18n::t("配置"), &crate::mcp::config_path(session_dir).display().to_string());
     let servers = crate::mcp::load_config(session_dir);
     if servers.is_empty() {
         v.para(
@@ -1198,11 +1198,11 @@ fn section_extensions(v: &mut Cursor, cwd: &std::path::Path, session_dir: &std::
                 v.para(line, 10.0, v.muted());
             }
         }
-        None if !servers.is_empty() => v.para("点上面的按钮连一次（每个 server 起一个进程，几百毫秒）", 10.0, v.faint()),
+        None if !servers.is_empty() => v.para(crate::i18n::t("点上面的按钮连一次（每个 server 起一个进程，几百毫秒）"), 10.0, v.faint()),
         None => {}
     }
     v.y += 2.0;
-    v.gap("扩展发 extension_ui_request 时，method=notify 的 message 原样折成一条通知（与 Web 的 remote/session.rs 同语义）；其它 method 只在状态行记一行，不画假弹窗。扩展的加载 / 卸载归内核，壳不碰。");
+    v.gap(crate::i18n::t("扩展发 extension_ui_request 时，method=notify 的 message 原样折成一条通知（与 Web 的 remote/session.rs 同语义）；其它 method 只在状态行记一行，不画假弹窗。扩展的加载 / 卸载归内核，壳不碰。"));
 }
 
 struct Group {

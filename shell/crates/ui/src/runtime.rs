@@ -280,7 +280,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         match session.call(frame).await {
                             Ok(_) => {
                                 if let Ok(mut guard) = state.lock() {
-                                    guard.control.notify("已排队：本轮结束后自动发出");
+                                    guard.control.notify(crate::i18n::t("已排队：本轮结束后自动发出"));
                                 }
                             }
                             Err(error) => set_control_error(&state, error.to_string()),

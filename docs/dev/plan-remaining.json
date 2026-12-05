@@ -12,8 +12,8 @@
       "verify": ["同时开两个页面并分别 eval"]
     },
     {
-      "name": "i18n-paragraphs",
-      "brief": "说明段落英文化：结构文案（导航 / 标题 / 按钮 / 常用值 / 面板标签）已 115 条覆盖，长段落（gap 说明、错误提示）仍是中文。做法只是往 i18n.rs 的 TABLE 加条目，代码侧不用改。",
+      "name": "i18n-dynamic",
+      "brief": "动态消息英文化：静态文案（253 条，设置弹窗全量 + 面板 + 状态行）已覆盖；format! 拼出来的通知（如「已排队：…」）仍是中文，因为 Rust 要求 format! 模板是字面量，要做只能改成 fill/fmt 风格助手。",
       "verify": ["./target/debug/rpiforge-ui.exe --shot build/tmp/en --session-dir build/tmp/en_sd --theme light"]
     }
   ]

@@ -107,7 +107,7 @@ pub fn fetch_async(url: String, shared: Option<crate::state::Shared>) {
     if spawned.is_err() {
         if let Some(shared) = shared {
             if let Ok(mut guard) = shared.lock() {
-                guard.control.notify("浏览器读取线程起不来".to_string());
+                guard.control.notify(crate::i18n::t("浏览器读取线程起不来").to_string());
             }
         }
     }
