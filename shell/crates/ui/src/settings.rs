@@ -114,6 +114,7 @@ pub fn draw(
     handle: Option<&RuntimeHandle>,
     shared: Option<&Shared>,
     session_dir: &std::path::Path,
+    cwd: &std::path::Path,
 ) {
     if !is_open(ui.ctx()) {
         return;
@@ -212,6 +213,10 @@ pub fn draw(
     match section.as_str() {
         "general" => section_general(&mut cursor, snap, handle, shared, session_dir),
         "models" => section_models(&mut cursor, snap, handle),
+        "scene" => section_scene(&mut cursor, snap, shared, session_dir),
+        "provider" => section_provider(&mut cursor, snap),
+        "skills" => section_skills(&mut cursor, cwd),
+        "dev" => section_dev(&mut cursor),
         "plugins" => section_plugins(&mut cursor, snap),
         "help" => section_help(&mut cursor),
         other => section_gap(&mut cursor, other),
@@ -308,6 +313,35 @@ impl<'a> Cursor<'a> {
         text_b(self.painter, self.content.left(), self.y, 11.5, self.muted(), key);
         text(self.painter, self.content.left() + 96.0, self.y, 11.5, self.ink(), value);
         self.y += 20.0;
+    }
+
+    /// 内容区里的小按钮（重新检测 / 刷新这类），返回 true = 点了
+    fn button(&mut self, id: &str, label: &str) -> bool {
+        let width = (label.chars().count() as f32 * 11.5 + 20.0).max(56.0);
+        let rect = Rect::from_min_size(pos2(self.content.left(), self.y), vec2(width, 22.0));
+        let hover = self
+            .ui
+            .input(|i| i.pointer.hover_pos())
+            .map(|pos| rect.contains(pos))
+            .unwrap_or(false);
+        let bg = if hover { self.t.palette.bg_hover } else { self.t.palette.bg_subtle };
+        self.painter.rect_filled(rect, theme::corner(6.0), theme::color(bg));
+        text_center(self.painter, rect.center().x, rect.top() + 3.0, 11.0, self.ink(), label);
+        let clicked = self
+            .ui
+            .interact(rect, egui::Id::new(("rpiforge-settings-btn", id)), egui::Sense::click())
+            .clicked();
+        self.y += 28.0;
+        clicked
+    }
+
+    /// 审计表格的一行：通道名 + 说明 + 状态（ok=false 用告警色）
+    fn lane(&mut self, name: &str, detail: &str, status: &str, ok: bool) {
+        text_b(self.painter, self.content.left(), self.y, 11.5, self.ink(), name);
+        text(self.painter, self.content.left() + 108.0, self.y, 10.5, self.faint(), detail);
+        let color = if ok { self.muted() } else { theme::color(self.t.palette.danger) };
+        text(self.painter, self.content.right() - 96.0, self.y, 10.5, color, status);
+        self.y += 19.0;
     }
 }
 
@@ -490,25 +524,9 @@ fn section_gap(v: &mut Cursor, section: &str) {
             "辅助模型：生图、标题生成、决策等轻量任务单独指定小模型。",
             "内核没有辅助模型概念，也没有生图 / 标题生成命令；会话标题由壳侧 titles.json 覆盖，不经过模型。",
         ),
-        "scene" => (
-            "场景：私密场景下强制只用本地模型，避免内容出网。",
-            "内核没有场景 / 私密模式命令；本机也没有本地模型托管，切了也没有第二套模型可用。",
-        ),
-        "provider" => (
-            "自定义 Provider：接入 Ollama、自建网关、任意 OpenAI 兼容服务，可测连通性。",
-            "Provider 列表来自内核 get_available_models（只读）。写配置属于内核的配置文件，壳不改内核、也不碰它的配置。",
-        ),
-        "dev" => (
-            "开发环境：检测工具链、配置内置浏览器的访问权限（浏览器自动化）。",
-            "原生壳没有内嵌 webview / 浏览器自动化宿主；桌面工具只做 open_url / 剪贴板 / 通知四个。",
-        ),
         "extensions" => (
             "扩展与集成总览：统一管理扩展来源与连接状态。",
             "内核 v0.36.0 没有扩展清单命令；壳侧只有 list_package_commands 的只读结果（见 Plugins）。",
-        ),
-        "skills" => (
-            "技能库：安装 / 更新技能包，按时装在合适任务上被匹配。",
-            "技能安装要写内核的技能目录并触发重载，属于内核改动范围（本项目铁律：内核零改动），未接。",
         ),
         _ => ("未知分区。", "没有对应实现。"),
     };
@@ -519,6 +537,140 @@ fn section_gap(v: &mut Cursor, section: &str) {
     v.para(here, 12.0, v.muted());
     v.y += 6.0;
     v.gap("状态：未接。这里不摆开关——摆了也只会改本地变量，模型那边不会变。");
+}
+
+/// 场景：常规 / 私密。私密是**闸门**，不是建议——具体拦截在 runtime 的 set_model 分支里，
+/// 这里只负责切开关、把真实 provider 表摊开给用户看，以及如实标出哪条通道本机根本没有。
+fn section_scene(
+    v: &mut Cursor,
+    snap: &Snapshot,
+    shared: Option<&Shared>,
+    session_dir: &std::path::Path,
+) {
+    let private = snap.control.scene_private;
+    v.title("场景");
+    let options = [("常规", !private), ("私密", private)];
+    if let Some(index) = v.segmented("当前场景", "scene", &options, "") {
+        let on = index == 1;
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.scene_private = on;
+                guard.control.notify(if on {
+                    "场景：私密（切模型只放行本地/内网 provider）"
+                } else {
+                    "场景：常规"
+                });
+            }
+            state::save_ui_scene(session_dir, on);
+        }
+    }
+    v.gap("私密是硬约束：切模型时 runtime 用 models.json 里真实的 provider 表核对落点，公网或表里没有的 provider 一律不下发，原因写进状态行。Web 侧由服务端 409 拦，这里由壳拦。开关写 session_dir/ui.json，重启沿用。");
+    v.y += 4.0;
+
+    v.title("出网通道审计");
+    let known: Vec<crate::envprobe::ProviderInfo> = snap.control.providers.iter().cloned().collect();
+    let provider = snap.control.model.as_ref().and_then(|m| m.provider.clone());
+    let (detail, status, ok) = match crate::envprobe::model_provider_local(provider.as_deref(), &known) {
+        Some(true) => (provider.clone().unwrap_or_default(), "本地/内网", true),
+        Some(false) => (provider.clone().unwrap_or_default(), "公网 → 拒绝", false),
+        None => (provider.clone().unwrap_or_else(|| "未连接".to_string()), "无法确认 → 拒绝", false),
+    };
+    v.lane("主对话模型", &detail, if private { status } else { "不限" }, !private || ok);
+    v.lane("文件读写", "壳侧执行，不出网", "通过", true);
+    v.lane("Auto 快档 / 强档", "本机无此通道（见 Auto）", "未接", true);
+    v.lane("生图", "本机无此通道（见 Aux）", "未接", true);
+    v.lane("决策模型", "本机无此通道（见 Aux）", "未接", true);
+    v.y += 6.0;
+    let gate = if private { "开" } else { "关" };
+    v.para(&format!("闸门当前：{gate}。只有「主对话模型」这一条真的会出网且已接，其余四条通道本机不存在——不存在就不算漏洞，也不摆假开关。"), 11.0, v.faint());
+}
+
+/// Provider：读内核自己那份 models.json 的真实 provider 表（只读，含本地/内网判定）。
+fn section_provider(v: &mut Cursor, snap: &Snapshot) {
+    v.title("内核读的配置");
+    match crate::envprobe::models_json_path() {
+        Some(path) => v.kv("models.json", &path.display().to_string()),
+        None => v.para(
+            "没找到 %USERPROFILE%\\.rpi\\agent\\models.json —— 内核手上没有 provider 配置。",
+            11.5,
+            v.faint(),
+        ),
+    }
+    v.y += 4.0;
+    v.title("Provider 表");
+    let known: Vec<crate::envprobe::ProviderInfo> = snap.control.providers.iter().cloned().collect();
+    if known.is_empty() {
+        v.para("provider 表为空：文件不存在，或里面没有 providers 键。", 11.5, v.faint());
+    } else {
+        for info in &known {
+            let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 26.0));
+            text_b(v.painter, row.left(), row.top() + 4.0, 11.5, v.ink(), &info.id);
+            let addr = if info.base_url.is_empty() { "（无 baseUrl）".to_string() } else { info.base_url.clone() };
+            text(v.painter, row.left() + 116.0, row.top() + 5.0, 10.5, v.faint(), &addr);
+            let (tag, color) = if info.local {
+                ("本地/内网", v.muted())
+            } else {
+                ("公网", theme::color(v.t.palette.danger))
+            };
+            text(v.painter, row.right() - 132.0, row.top() + 5.0, 10.5, color, tag);
+            text(v.painter, row.right() - 68.0, row.top() + 5.0, 10.5, v.faint(), &format!("{} 模型", info.models));
+            v.y += 28.0;
+        }
+    }
+    v.y += 4.0;
+    v.gap("只读：这份文件归内核读，壳不改也不写（就算写了，也要重启内核才生效）。新增 Provider 请直接编辑上面那个文件；连通性以内核启动结果为准——起不来时它把 stderr 原样带到状态行。");
+}
+
+/// Skills：扫磁盘上真实的技能目录（与内核同一批），只读。
+fn section_skills(v: &mut Cursor, cwd: &std::path::Path) {
+    let list = crate::envprobe::skills(cwd);
+    v.title(&format!("技能库（{} 个）", list.len()));
+    if list.is_empty() {
+        v.para(
+            "四个技能根目录里都没有带 SKILL.md 的技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。",
+            11.5,
+            v.faint(),
+        );
+    } else {
+        for skill in &list {
+            let scope = if skill.scope == "project" { "项目" } else { "全局" };
+            text_b(v.painter, v.content.left(), v.y, 11.5, v.ink(), &skill.name);
+            text(v.painter, v.content.right() - 26.0, v.y + 1.0, 10.0, v.faint(), scope);
+            v.y += 16.0;
+            if !skill.description.is_empty() {
+                v.para(&skill.description, 10.5, v.faint());
+            }
+            v.y += 4.0;
+        }
+    }
+    v.y += 2.0;
+    v.gap("列的是磁盘上真实存在的技能（带 SKILL.md 才算，与内核同一批目录）。安装 / 停用要写这些目录并让内核重载技能表，属于内核改动范围：壳只读，不摆假开关。");
+}
+
+/// Dev：工具链走真实进程探测（后台线程 + 缓存，绘制不等它）；内置浏览器权限本机没有执行者。
+fn section_dev(v: &mut Cursor) {
+    v.title("工具链");
+    match crate::envprobe::toolchain_cached(false) {
+        None => v.para("检测中…（后台线程跑 --version，界面不等它）", 11.5, v.faint()),
+        Some(tools) => {
+            for tool in &tools {
+                text_b(v.painter, v.content.left(), v.y, 11.5, v.ink(), tool.name);
+                match &tool.version {
+                    Some(version) => text(v.painter, v.content.left() + 72.0, v.y, 10.5, v.faint(), version),
+                    None => text(v.painter, v.content.left() + 72.0, v.y, 10.5, v.faint(), "未安装 / 不在 PATH"),
+                }
+                v.y += 19.0;
+            }
+        }
+    }
+    if v.button("toolchain-refresh", "重新检测") {
+        crate::envprobe::toolchain_cached(true);
+    }
+    v.y += 4.0;
+    v.title("内置浏览器权限");
+    v.kv("读取页面", "未接");
+    v.kv("交互操作", "未接");
+    v.gap("Web 的 Dev 分区有「内置浏览器：读取 / 交互」两颗开关；原生壳没有 webview 与浏览器自动化宿主，摆了也没有执行者。桌面工具只有 open_url / 剪贴板 / 通知四个。");
 }
 
 struct Group {

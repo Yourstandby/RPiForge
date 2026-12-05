@@ -13,6 +13,7 @@ mod bg;
 mod composer;
 mod controls;
 mod desktop;
+mod envprobe;
 mod fileio;
 mod files;
 mod fleet;
@@ -595,6 +596,7 @@ impl eframe::App for App {
             self.handle.as_ref(),
             self.shared.as_ref(),
             &self.session_dir,
+            &self.cwd,
         );
 
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
@@ -902,6 +904,11 @@ fn main() -> eframe::Result {
     }
 
     let shared = state::UiState::shared(session_dir.clone());
+    // 场景与 provider 表：私密闸门要用真实 provider 表，启动就装进状态（只读，不写内核配置）
+    if let Ok(mut guard) = shared.lock() {
+        guard.control.providers = std::sync::Arc::new(envprobe::providers());
+        guard.control.scene_private = state::load_ui_scene(&session_dir);
+    }
     if args.stress > 0 {
         // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）
         if let Ok(mut guard) = shared.lock() {

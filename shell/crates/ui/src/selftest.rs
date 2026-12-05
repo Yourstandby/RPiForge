@@ -82,6 +82,12 @@ pub fn run() -> Result<(), String> {
         // 弹窗（card 280,120；nav 从 290,172 起，每行 30）第 4 项 Aux 在 y≈276
         ("设置菜单：Models", pos2(130.0, 544.0)),
         ("设置弹窗：导航 Aux", pos2(350.0, 276.0)),
+        // 新接的四个分区（真实数据：models.json / 技能目录 / 工具链）。
+        // 行心 = nav 起点 + 30×行号 + 14，两个卡面布局（120 / 140）下都落在行内。
+        ("设置弹窗：导航 Scene", pos2(350.0, 326.0)),
+        ("设置弹窗：导航 Provider", pos2(350.0, 356.0)),
+        ("设置弹窗：导航 Dev", pos2(350.0, 416.0)),
+        ("设置弹窗：导航 Skills", pos2(350.0, 476.0)),
         // 放最后：折叠右栏会改变后面的布局
         ("tab 栏：右栏开关", pos2(825.0, 55.0)),
     ];
@@ -161,6 +167,7 @@ pub fn run() -> Result<(), String> {
                     None,
                     Some(&shared),
                     std::path::Path::new(".pi/native-session"),
+                    std::path::Path::new("."),
                 );
             });
             // 无窗口模式：纹理增量没有上传目标，显式清掉（否则 epaint 会在 drop 时 panic）

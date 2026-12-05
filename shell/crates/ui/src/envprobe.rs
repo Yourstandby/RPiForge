@@ -1,0 +1,475 @@
+//! 设置面板要显示、而不是编出来的三样真实数据：provider 表 / 技能库 / 工具链。
+//!
+//! 为什么单独一个模块：这三样都属于「壳自己看得见、内核不告诉壳」的东西。
+//!   - provider 表：内核的 \`~/.rpi/agent/models.json\`（v0.36.0 实测路径）。壳只读，不改。
+//!   - 技能库：与内核 / agent-host 同源的四个目录，读 \`SKILL.md\` 的 head 取名字与描述。
+//!   - 工具链：\`node --version\` 这种一行输出。**会起进程**，所以只放在后台线程里跑一次，
+//!     结果放静态槽位（见 \`toolchain_cached\`），绘制线程永远不等进程。
+//!
+//! 私密场景的端点判定照抄 PiForge 的 \`lib/scene-profiles.ts\`：先看 provider 标识
+//! （ollama / lmstudio 这种天然本地；deepseek / openai 这种天然出网），再看 baseUrl
+//! 是不是 loopback 或 RFC1918 内网。判定结果直接用来当**闸门**（runtime 切模型时拦），
+//! 不是给界面画着看的。
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// 天然就落在本机的 provider 标识（没配 baseUrl 也认）
+const LOCAL_PROVIDER_IDS: [&str; 9] = [
+    "ollama",
+    "ollama-local",
+    "lmstudio",
+    "lm-studio",
+    "llamacpp",
+    "llama-cpp",
+    "vllm",
+    "local",
+    "localai",
+];
+
+/// 天然出网的 provider 标识：一律算会发请求出去，不看地址
+const CLOUD_PROVIDER_IDS: [&str; 14] = [
+    "deepseek",
+    "openai",
+    "anthropic",
+    "google",
+    "gemini",
+    "groq",
+    "mistral",
+    "moonshot",
+    "kimi",
+    "zhipu",
+    "glm",
+    "openrouter",
+    "azure",
+    "bedrock",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderInfo {
+    pub id: String,
+    /// models.json 里的 baseUrl（没配就是空串）
+    pub base_url: String,
+    /// 本地 / 内网：私密模式只允许这些（等于 Web 的 localProviders）
+    pub local: bool,
+    /// 该 provider 声明的模型条数（models 数组或对象都算）
+    pub models: usize,
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+/// 内核自己读的那份配置。找不到就是 None —— 界面上照实写「没有 models.json」。
+pub fn models_json_path() -> Option<PathBuf> {
+    let path = home_dir()?.join(".rpi").join("agent").join("models.json");
+    path.is_file().then_some(path)
+}
+
+pub fn providers() -> Vec<ProviderInfo> {
+    let Some(path) = models_json_path() else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .map(|text| providers_from(&text))
+        .unwrap_or_default()
+}
+
+/// 解析 models.json。形状按实测：\`{ providers: { <id>: { baseUrl, models: [...] } } }\`，
+/// 也吃直接给 provider 表的写法（没 providers 键时按顶层 map 读）。
+pub fn providers_from(text: &str) -> Vec<ProviderInfo> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let table = value.get("providers").unwrap_or(&value);
+    let Some(map) = table.as_object() else {
+        return Vec::new();
+    };
+    let mut out: Vec<ProviderInfo> = map
+        .iter()
+        .map(|(id, entry)| {
+            let base_url = entry
+                .get("baseUrl")
+                .or_else(|| entry.get("base_url"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            ProviderInfo {
+                id: id.clone(),
+                local: provider_is_local(id, &base_url),
+                models: entry.get("models").map(count_models).unwrap_or(0),
+                base_url,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+fn count_models(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.len(),
+        Value::Object(map) => map.len(),
+        _ => 0,
+    }
+}
+
+/// provider 标识 + 地址一起判定（顺序与 Web 一致：已知本地标识 → 已知云端标识 → 看地址）
+pub fn provider_is_local(id: &str, base_url: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    if LOCAL_PROVIDER_IDS.contains(&id.as_str()) {
+        return true;
+    }
+    if CLOUD_PROVIDER_IDS.contains(&id.as_str()) {
+        return false;
+    }
+    local_url(base_url)
+}
+
+/// baseUrl 是不是 loopback / RFC1918 内网 / .local。空串一律不算本地。
+pub fn local_url(url: &str) -> bool {
+    let host = host_of(url);
+    if host.is_empty() {
+        return false;
+    }
+    if host == "localhost" || host == "::1" || host == "[::1]" || host.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        let octets = ip.octets();
+        return ip.is_loopback()
+            || octets[0] == 10
+            || (octets[0] == 192 && octets[1] == 168)
+            || (octets[0] == 172 && (16..=31).contains(&octets[1]));
+    }
+    false
+}
+
+/// 从 URL 里取主机名：去 scheme、去 userinfo、去端口、去路径。
+fn host_of(url: &str) -> String {
+    let rest = url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_start_matches("ws://")
+        .trim_start_matches("wss://");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if authority.starts_with('[') {
+        // IPv6 字面量：[::1]:8080
+        authority.split(']').next().unwrap_or(authority).to_string() + "]"
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    };
+    host.to_ascii_lowercase()
+}
+
+/// 私密模式的闸门：这次切模型该不该拒。None = 放行，Some(原因) = 拒绝并写进状态行。
+///
+/// 判定用的是 models.json 里**真实**的 provider 表，不是界面上的开关：
+/// 表里没有的 provider 一律拒（无法证明不出网），公网 provider 拒，本地/内网放行。
+pub fn private_block(private: bool, provider: Option<&str>, known: &[ProviderInfo]) -> Option<String> {
+    if !private {
+        return None;
+    }
+    let Some(provider) = provider else {
+        return Some("私密模式：这次切模型没带 provider，无法确认落点，已拒绝".to_string());
+    };
+    match known.iter().find(|info| info.id == provider) {
+        Some(info) if info.local => None,
+        Some(info) => Some(format!(
+            "私密模式：{} 指向公网（{}），已拒绝切换",
+            info.id,
+            if info.base_url.is_empty() { "无 baseUrl" } else { info.base_url.as_str() }
+        )),
+        None => Some(format!(
+            "私密模式：{provider} 不在 models.json 的 provider 表里，无法确认不出网，已拒绝"
+        )),
+    }
+}
+
+// ---- 技能库 ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    /// global | project（与 Web /api/skills 的 scope 同义）
+    pub scope: &'static str,
+    pub dir: PathBuf,
+}
+
+/// 与内核同源的四个技能根目录：全局两份、项目两份。
+pub fn skill_roots(cwd: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut roots = Vec::new();
+    if let Some(home) = home_dir() {
+        roots.push(("global", home.join(".agents").join("skills")));
+        roots.push(("global", home.join(".rpi").join("skills")));
+    }
+    roots.push(("project", cwd.join(".agents").join("skills")));
+    roots.push(("project", cwd.join(".rpi").join("skills")));
+    roots
+}
+
+/// 扫技能目录。只认带 \`SKILL.md\` 的子目录（内核也是这么找的）。
+pub fn skills(cwd: &Path) -> Vec<SkillInfo> {
+    let mut out: Vec<SkillInfo> = Vec::new();
+    for (scope, root) in skill_roots(cwd) {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+                continue;
+            };
+            let (name, description) = parse_skill_md(&text);
+            let name = name.unwrap_or_else(|| entry.file_name().to_string_lossy().to_string());
+            out.push(SkillInfo {
+                name,
+                description: description.unwrap_or_default(),
+                scope,
+                dir,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.scope.cmp(b.scope)));
+    // 同名的手册项目级覆盖全局：排序后全局在前，保留项目那条（后出现）
+    let mut deduped: Vec<SkillInfo> = Vec::new();
+    for skill in out {
+        match deduped.iter_mut().find(|kept| kept.name == skill.name) {
+            Some(kept) => *kept = skill,
+            None => deduped.push(skill),
+        }
+    }
+    deduped
+}
+
+/// 从 SKILL.md 里取 name / description：优先 YAML head（\`---\` 之间），退化成首个一级标题。
+pub fn parse_skill_md(text: &str) -> (Option<String>, Option<String>) {
+    let mut name = None;
+    let mut description = None;
+    let mut lines = text.lines();
+    if let Some(first) = lines.next() {
+        if first.trim() == "---" {
+            for line in lines.by_ref() {
+                let line = line.trim();
+                if line == "---" {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("name:") {
+                    name = Some(unquote(value));
+                } else if let Some(value) = line.strip_prefix("description:") {
+                    description = Some(unquote(value));
+                }
+            }
+        }
+    }
+    if name.is_none() {
+        name = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("# ").map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+    }
+    if description.is_none() {
+        // 没有 head 就取第一个非标题非空行当描述（够用，不做 markdown 解析）
+        description = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('-') && !line.starts_with('#') && *line != "---")
+            .map(|s| s.to_string());
+    }
+    (name, description)
+}
+
+fn unquote(value: &str) -> String {
+    let value = value.trim();
+    let value = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(value);
+    let value = value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(value);
+    value.trim().to_string()
+}
+
+// ---- 工具链 ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolInfo {
+    pub name: &'static str,
+    pub version: Option<String>,
+}
+
+static TOOLCHAIN: Mutex<Option<(Instant, Vec<ToolInfo>)>> = Mutex::new(None);
+static TOOLCHAIN_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// 工具链检查结果，永不阻塞绘制线程：
+/// - 槽位空 → 起一个后台线程去探，这一帧返回 None（界面写「检测中…」）
+/// - 有结果且没过 5 分钟 → 直接给
+/// - refresh = true → 重新探（用户点「重新检测」）
+pub fn toolchain_cached(refresh: bool) -> Option<Vec<ToolInfo>> {
+    let mut slot = TOOLCHAIN.lock().ok()?;
+    if !refresh {
+        if let Some((at, tools)) = slot.as_ref() {
+            if at.elapsed() < Duration::from_secs(300) {
+                return Some(tools.clone());
+            }
+        }
+    }
+    if slot.is_some() && TOOLCHAIN_BUSY.swap(true, Ordering::SeqCst) {
+        // 上一轮还在跑：先给旧值（点重测时旧值也比空屏强）
+        return slot.as_ref().map(|(_, tools)| tools.clone());
+    }
+    let _ = std::thread::Builder::new()
+        .name("rpiforge-toolchain".into())
+        .spawn(|| {
+            let tools = toolchain();
+            if let Ok(mut slot) = TOOLCHAIN.lock() {
+                *slot = Some((Instant::now(), tools));
+            }
+            TOOLCHAIN_BUSY.store(false, Ordering::SeqCst);
+        });
+    slot.as_ref().map(|(_, tools)| tools.clone())
+}
+
+/// 真的起进程探测。只在后台线程里调（\`toolchain_cached\` 已经这么做了）。
+pub fn toolchain() -> Vec<ToolInfo> {
+    let probes: [(&'static str, &[&str]); 6] = [
+        ("node", &["--version"]),
+        ("pnpm", &["--version"]),
+        ("cargo", &["--version"]),
+        ("rustc", &["--version"]),
+        ("git", &["--version"]),
+        ("python", &["--version"]),
+    ];
+    probes
+        .iter()
+        .map(|(name, args)| ToolInfo { name, version: first_line(name, args) })
+        .collect()
+}
+
+fn first_line(cmd: &str, args: &[&str]) -> Option<String> {
+    let mut command = Command::new(cmd);
+    command.args(args);
+    // Windows：别给每一颗弹一个黑框
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = if text.trim().is_empty() { String::from_utf8_lossy(&output.stderr).to_string() } else { text.to_string() };
+    let line = text.lines().next().unwrap_or("").trim().to_string();
+    (!line.is_empty()).then_some(line)
+}
+
+/// 静态槽位的探针只在后台线程写；这里给测试一个清空入口，避免测试之间互相污染。
+#[cfg(test)]
+pub fn reset_toolchain_cache() {
+    if let Ok(mut slot) = TOOLCHAIN.lock() {
+        *slot = None;
+    }
+}
+
+/// 私密模式下当前模型是否落在本地/内网 provider 上（Scene 分区的闸门表用它）。
+pub fn model_provider_local(provider: Option<&str>, known: &[ProviderInfo]) -> Option<bool> {
+    let provider = provider?;
+    known.iter().find(|info| info.id == provider).map(|info| info.local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_与内网算本地_公网不算() {
+        assert!(local_url("http://127.0.0.1:8081/v1"));
+        assert!(local_url("http://localhost:11434/v1"));
+        assert!(local_url("https://192.168.1.227:18080/v1"));
+        assert!(local_url("http://10.4.0.9/v1"));
+        assert!(local_url("http://172.20.1.1:8000"));
+        assert!(local_url("http://[::1]:8080/v1"));
+        assert!(local_url("http://gpu-box.local/v1"));
+        assert!(!local_url("https://api.deepseek.com/v1"));
+        assert!(!local_url("https://172.32.0.1/v1"));
+        assert!(!local_url(""));
+        assert!(!local_url("http://"));
+    }
+
+    #[test]
+    fn 已知标识优先于地址() {
+        assert!(provider_is_local("ollama", ""));
+        assert!(!provider_is_local("openai", "http://127.0.0.1:1234/v1"));
+        assert!(provider_is_local("qwopus", "http://127.0.0.1:8081/v1"));
+        assert!(!provider_is_local("qwopus", "https://api.example.com/v1"));
+    }
+
+    #[test]
+    fn 解析_models_json_拿到_provider_表() {
+        let text = r#"{
+            "providers": {
+                "ICDeepSeek": { "baseUrl": "http://192.168.1.227:18080/v1", "models": [{ "id": "a" }, { "id": "b" }] },
+                "qwopus": { "baseUrl": "http://127.0.0.1:8081/v1", "models": { "qwopus-32b": {} } },
+                "cloud": { "api": "openai" }
+            }
+        }"#;
+        let list = providers_from(text);
+        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, vec!["ICDeepSeek", "cloud", "qwopus"]);
+        assert!(list[0].local && list[0].models == 2);
+        assert!(!list[1].local && list[1].models == 0);
+        assert!(list[2].local && list[2].models == 1);
+    }
+
+    #[test]
+    fn 私密闸门只看真实_provider_表() {
+        let known = vec![
+            ProviderInfo { id: "local".into(), base_url: "http://127.0.0.1:8081/v1".into(), local: true, models: 1 },
+            ProviderInfo { id: "cloud".into(), base_url: "https://api.deepseek.com/v1".into(), local: false, models: 3 },
+        ];
+        assert!(private_block(false, Some("cloud"), &known).is_none());
+        assert!(private_block(true, Some("local"), &known).is_none());
+        assert!(private_block(true, Some("cloud"), &known).unwrap().contains("公网"));
+        assert!(private_block(true, None, &known).unwrap().contains("没带 provider"));
+        assert!(private_block(true, Some("ghost"), &known).unwrap().contains("不在 models.json"));
+    }
+
+    #[test]
+    fn 技能描述_优先读_yaml_head() {
+        let text = "---\nname: astryx\ndescription: \"设计系统\"\n---\n\n# 标题\n正文";
+        let (name, description) = parse_skill_md(text);
+        assert_eq!(name.as_deref(), Some("astryx"));
+        assert_eq!(description.as_deref(), Some("设计系统"));
+    }
+
+    #[test]
+    fn 技能描述_没有_head_时退化到标题与首段() {
+        let text = "# grill-me\n\n反复追问直到共识。\n";
+        let (name, description) = parse_skill_md(text);
+        assert_eq!(name.as_deref(), Some("grill-me"));
+        assert_eq!(description.as_deref(), Some("反复追问直到共识。"));
+    }
+
+    #[test]
+    fn 扫本机技能目录拿到真实条目() {
+        let cwd = std::env::current_dir().unwrap();
+        let list = skills(&cwd);
+        // 本机全局技能目录存在时必须有条目；没有目录时只能是空表（不 panic、不编数据）
+        let global = skill_roots(&cwd).first().map(|(_, dir)| dir.is_dir()).unwrap_or(false);
+        if global {
+            assert!(!list.is_empty(), "全局技能目录存在但扫出空表");
+            assert!(list.iter().all(|s| !s.name.is_empty()));
+        }
+    }
+}

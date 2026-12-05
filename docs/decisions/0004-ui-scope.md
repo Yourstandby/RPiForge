@@ -31,6 +31,10 @@
 | terminal 标签 | **壳侧实现**：在项目目录里跑一行命令（`cmd /C` / `sh -c`，后台线程执行，输出截断 20k 字符） | 不是内核的 bash 工具会话：没有 PTY、没有交互式程序 |
 | orchestrator 标签 | **部分实现**：列出 `git worktree list --porcelain` 的结果（路径 + 分支） | worker/merge 任务流没接：需要 orchestrator crate 的运行时与状态 |
 | plugins 标签 | 已列出内核包命令（`list_package_commands`，探测为空）+ 壳的四个桌面工具 | 调用包命令的入口没做（要权限档 + 确认）；装包后才有的内容 |
+| 设置 · Scene（场景） | **已接**：常规 / 私密开关写 `ui.json`；私密是真闸门——runtime 切模型时拿 `models.json` 里真实的 provider 表核对，公网或表里没有的 provider 一律不下发，原因写进状态行 | 闸门只管壳能拦的那条出口（主对话模型）；Auto/生图/决策三条通道本机不存在，界面上标「未接」而不是画假开关 |
+| 设置 · Provider | **已接**：读内核自己那份 `~/.rpi/agent/models.json`，列出 provider / baseUrl / 本地或公网 / 模型数 | 只读。壳不写内核配置（写了也得重启内核才生效），测连通性以内核启动结果为准 |
+| 设置 · Skills | **已接**：扫四个技能根目录（`~/.agents/skills`、`~/.rpi/skills`、项目侧两份），带 `SKILL.md` 才算，取 head 的名字与描述 | 只读。安装 / 停用要写这些目录并让内核重载技能表，属于内核改动 |
+| 设置 · Dev | **已接**：工具链走真实进程探测（node/pnpm/cargo/rustc/git/python，后台线程 + 5 分钟缓存，「重新检测」可刷新） | 内置浏览器两颗权限开关仍是未接：没有 webview 与浏览器自动化宿主 |
 | 计划模式 | `set_active_tools` 只读子集 | 内核没有「计划模式」概念，它只是工具集切换；不会真的先出计划再执行 |
 
 ## 判据（以后新增缺口时先问这三个问题）

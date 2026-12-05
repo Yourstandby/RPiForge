@@ -243,7 +243,17 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     }
                 }
                 Some(KernelCommand::SetModel { provider, model_id }) => {
-                    if !session.supports_command("set_model") {
+                    // 私密场景是闸门：先拿 models.json 里真实的 provider 表核对落点，
+                    // 公网 / 表里没有的 provider 一律不下发，原因写进状态行
+                    let (private, known) = state
+                        .lock()
+                        .map(|guard| (guard.control.scene_private, guard.control.providers.clone()))
+                        .unwrap_or((false, Arc::new(Vec::new())));
+                    if let Some(reason) =
+                        crate::envprobe::private_block(private, provider.as_deref(), &known)
+                    {
+                        set_control_error(&state, reason);
+                    } else if !session.supports_command("set_model") {
                         set_control_error(&state, crate::controls::capability_error("set_model"));
                     } else {
                         let frame = crate::controls::set_model_frame(provider.as_deref(), &model_id);

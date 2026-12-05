@@ -181,6 +181,21 @@ pub fn save_ui_zoom(session_dir: &std::path::Path, zoom: f32) {
     merge_ui_pref(session_dir, "zoom", serde_json::json!(zoom));
 }
 
+/// 场景（常规 / 私密）。与缩放、右栏宽度共用 ui.json。
+pub fn load_ui_scene(session_dir: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(session_dir.join("ui.json")) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    value.get("scene").and_then(|v| v.as_str()).map(|v| v == "private").unwrap_or(false)
+}
+
+pub fn save_ui_scene(session_dir: &std::path::Path, private: bool) {
+    merge_ui_pref(session_dir, "scene", serde_json::json!(if private { "private" } else { "normal" }));
+}
+
 /// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
 fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
     let path = session_dir.join("ui.json");
@@ -268,6 +283,10 @@ pub struct Control {
     pub io_tier: crate::fileio::Tier,
     /// 询问档下等用户点「允许/拒绝」的请求（内核那边在等应答）
     pub pending_io: Arc<Vec<PendingIo>>,
+    /// 场景（Web 的 SceneConfig）：私密 = 只放行本地/内网 provider，切模型时由 runtime 拦
+    pub scene_private: bool,
+    /// models.json 里真实的 provider 表：Scene 的闸门与 Provider 分区的数据源
+    pub providers: Arc<Vec<crate::envprobe::ProviderInfo>>,
 }
 
 /// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
@@ -305,6 +324,8 @@ impl Default for Control {
             beeps: 0,
             io_tier: crate::fileio::Tier::ReadOnly,
             pending_io: Arc::new(Vec::new()),
+            scene_private: false,
+            providers: Arc::new(Vec::new()),
         }
     }
 }
