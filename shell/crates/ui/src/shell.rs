@@ -780,9 +780,16 @@ pub fn draw(
                             to: Some(to),
                         });
                     }
-                    if let Some(path) = actions.delete {
+                    for path in actions.delete {
                         requests.push(crate::bg::Job::FsAction {
                             op: crate::bg::FsOp::Delete,
+                            path,
+                            to: None,
+                        });
+                    }
+                    if let Some(path) = actions.create_dir {
+                        requests.push(crate::bg::Job::FsAction {
+                            op: crate::bg::FsOp::CreateDir,
                             path,
                             to: None,
                         });
@@ -824,6 +831,8 @@ pub fn draw(
                         || actions.checkout.is_some()
                         || actions.open.is_some()
                         || actions.stage_hunk.is_some()
+                        || actions.stage_lines.is_some()
+                        || actions.git_op.is_some()
                     {
                         let mut requests: Vec<crate::bg::Job> = ui
                             .ctx()
@@ -840,6 +849,15 @@ pub fn draw(
                             requests.push(crate::bg::Job::GitAction {
                                 cwd: cwd.clone(),
                                 args: vec!["restore".into(), "--staged".into(), "--".into(), path],
+                            });
+                        }
+                        if let Some(patch) = actions.stage_lines {
+                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch });
+                        }
+                        if let Some(op) = actions.git_op {
+                            requests.push(crate::bg::Job::GitAction {
+                                cwd: cwd.clone(),
+                                args: vec![op],
                             });
                         }
                         if let Some(patch) = actions.stage_hunk {

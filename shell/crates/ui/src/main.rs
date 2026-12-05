@@ -202,6 +202,8 @@ struct App {
     bench_frames: usize,
     /// 后台取数（扫会话、fork git、读预览、算 journal 统计）
     background: bg::Background,
+    /// 上一次落盘的右栏宽度（变了才写文件）
+    right_width_saved: f32,
     /// 上次已经响过的轮次计数（0 = 还没响过）
     last_beep: u64,
 }
@@ -341,6 +343,17 @@ impl eframe::App for App {
                 total_h,
             };
             ctx.data_mut(|d| d.insert_temp(panel::info_id(), info));
+        }
+        // 右栏宽度持久化：拖动结束时写一次（宽度变了才写，避免每帧落盘）
+        {
+            let width: f32 = ctx
+                .data(|d| d.get_temp(egui::Id::new("rpiforge-right-width")))
+                .unwrap_or(self.right_width_saved);
+            let released = ctx.input(|i| i.pointer.any_released());
+            if released && (width - self.right_width_saved).abs() > 1.0 {
+                state::save_ui_prefs(&self.session_dir, width);
+                self.right_width_saved = width;
+            }
         }
         // @ 引用补全要知道工作目录（composer 只拿到 painter，不从参数里再加一层）
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-cwd"), self.cwd.clone()));
@@ -750,6 +763,8 @@ fn main() -> eframe::Result {
                 },
                 samples: Vec::new(),
                 background: bg::Background::start(),
+                // 右栏宽度跨启动保留（壳侧偏好，写 session_dir/ui.json）
+                right_width_saved: state::load_ui_prefs(&session_dir_for_app).unwrap_or(475.0),
                 last_beep: 0,
                 bench_frames: args.bench,
             }))

@@ -184,6 +184,75 @@ pub struct Actions {
     pub open: Option<std::path::PathBuf>,
     /// 暂存单个 hunk（组装好的补丁，交给 git apply --cached）
     pub stage_hunk: Option<String>,
+    /// 行级暂存的补丁
+    pub stage_lines: Option<String>,
+    /// push / pull
+    pub git_op: Option<String>,
+}
+
+/// 行级暂存：只把 selected（全局行下标）里选中的 +/- 行加进暂存区，
+/// 上下文行保留、未选中的增删行丢掉，并按实际内容重算 @@ 的两个计数。
+pub fn patch_selected_lines(path: &str, lines: &[DiffLine], selected: &[usize]) -> Option<String> {
+    if selected.is_empty() {
+        return None;
+    }
+    let mut body = String::new();
+    let mut index = 0;
+    let mut any = false;
+    while index < lines.len() {
+        if lines[index].kind != '@' {
+            index += 1;
+            continue;
+        }
+        let header = lines[index].text.clone();
+        let mut hunk: Vec<(usize, char, String)> = Vec::new();
+        let mut cursor = index + 1;
+        while cursor < lines.len() && lines[cursor].kind != '@' {
+            hunk.push((cursor, lines[cursor].kind, lines[cursor].text.clone()));
+            cursor += 1;
+        }
+        let keep: Vec<(usize, char, String)> = hunk
+            .iter()
+            .filter(|(line_index, kind, _)| *kind == ' ' || selected.contains(line_index))
+            .cloned()
+            .collect();
+        if keep.iter().any(|(line_index, _, _)| selected.contains(line_index)) {
+            any = true;
+            // 从原头里取两个起始行号，重算计数
+            let (old_start, new_start) = parse_hunk_starts(&header);
+            let old_count = keep.iter().filter(|(_, kind, _)| *kind != '+').count();
+            let new_count = keep.iter().filter(|(_, kind, _)| *kind != '-').count();
+            body.push_str(&format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+            ));
+            for (_, kind, text) in &keep {
+                let prefix = match kind {
+                    '+' => "+",
+                    '-' => "-",
+                    _ => " ",
+                };
+                body.push_str(prefix);
+                body.push_str(text);
+                body.push('\n');
+            }
+        }
+        index = cursor;
+    }
+    if any { Some(body) } else { None }
+}
+
+/// 从 "@@ -12,5 +12,7 @@ ..." 里取 (old_start, new_start)
+fn parse_hunk_starts(header: &str) -> (u32, u32) {
+    let mut old_start = 1;
+    let mut new_start = 1;
+    for token in header.split(' ') {
+        if let Some(rest) = token.strip_prefix('-') {
+            old_start = rest.split(',').next().and_then(|v| v.parse().ok()).unwrap_or(1);
+        } else if let Some(rest) = token.strip_prefix('+') {
+            new_start = rest.split(',').next().and_then(|v| v.parse().ok()).unwrap_or(1);
+        }
+    }
+    (old_start, new_start)
 }
 
 /// 从第 start 行（必须是 hunk 头 '@@'）开始，组装一个只含该 hunk 的补丁。
@@ -225,6 +294,12 @@ pub fn draw_panel(
     branches: &[String],
 ) -> Actions {
     let mut actions = Actions::default();
+    // 行级暂存的选择（路径 + 选中的行下标），路径一变就清空
+    let sel_key = egui::Id::new("rpiforge-git-line-sel");
+    let mut selection: (String, Vec<usize>) = ui
+        .ctx()
+        .data(|d| d.get_temp(sel_key))
+        .unwrap_or((String::new(), Vec::new()));
     use crate::shell::text;
     use crate::theme;
 
@@ -264,8 +339,20 @@ pub fn draw_panel(
             }
             text(painter, row.left() + 6.0, y + 3.0, 11.0, if is_head { theme::color(p.accent) } else { muted }, name);
             if resp.clicked() && !is_head {
-                actions.checkout = Some(clean.to_string());
-                ui.ctx().data_mut(|d| d.insert_temp(drop_key, false));
+                // 有未提交改动时，切分支会把改动带过去（或失败）：第一次点上膛、第二次才切
+                let dirty = !summary.files.is_empty();
+                let armed_key = egui::Id::new("rpiforge-git-branch-armed");
+                let armed_branch: Option<String> = ui.ctx().data(|d| d.get_temp(armed_key));
+                if dirty && armed_branch.as_deref() != Some(clean) {
+                    ui.ctx().data_mut(|d| d.insert_temp(armed_key, Some(clean.to_string())));
+                    text(painter, row.right() - 60.0, y + 3.0, 10.0, theme::color(p.danger), "有改动，再点确认");
+                } else {
+                    actions.checkout = Some(clean.to_string());
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(drop_key, false);
+                        d.insert_temp(armed_key, Option::<String>::None);
+                    });
+                }
             }
             y += 18.0;
         }
@@ -293,6 +380,25 @@ pub fn draw_panel(
         let clipped = painter.with_clip_rect(rect);
         if log.is_empty() {
             text(&clipped, rect.left() + 12.0, top, 11.0, faint, "读不到提交历史（还没有提交 / 不是 git 仓库）");
+        }
+        // 推送 / 拉取（网络写操作，二次确认）
+        let armed_key = egui::Id::new("rpiforge-git-op-armed");
+        let armed_op: Option<String> = ui.ctx().data(|d| d.get_temp(armed_key));
+        let mut x = rect.left() + 12.0;
+        for (label, op) in [("推送", "push"), ("拉取", "pull")] {
+            let btn = egui::Rect::from_min_size(egui::pos2(x, rect.bottom() - 30.0), egui::vec2(52.0, 20.0));
+            let is_armed = armed_op.as_deref() == Some(op);
+            painter.rect_filled(btn, theme::corner(4.0), if is_armed { theme::color(p.danger_bg) } else { theme::color(p.bg_selected) });
+            text(painter, btn.left() + 10.0, btn.top() + 3.0, 11.0, if is_armed { theme::color(p.danger) } else { muted }, if is_armed { "确认?" } else { label });
+            if ui.interact(btn, egui::Id::new(("rpiforge-git-op", op)), egui::Sense::click()).clicked() {
+                if is_armed {
+                    actions.git_op = Some(op.to_string());
+                    ui.ctx().data_mut(|d| d.insert_temp(armed_key, Option::<String>::None));
+                } else {
+                    ui.ctx().data_mut(|d| d.insert_temp(armed_key, Some(op.to_string())));
+                }
+            }
+            x += 58.0;
         }
         let mut y = top;
         for line in log.iter().take(20) {
@@ -426,6 +532,9 @@ pub fn draw_panel(
         // 缓存命中就复用（**空 diff 也算命中**：之前空结果会被判成 miss，
         // 于是没有改动的文件每帧都 fork 一次 git）
         let now = std::time::Instant::now();
+        if selection.0 != path {
+            selection = (path.clone(), Vec::new());
+        }
         let lines = match cached {
             Some((cached_path, lines)) if cached_path == path => lines,
             _ => {
@@ -442,6 +551,14 @@ pub fn draw_panel(
         text(painter, head.left(), head.top(), 10.5, muted, &crate::git::shorten(&path, 34));
         let open_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 62.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
         let copy_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 30.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
+        if !selection.1.is_empty() {
+            let line_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 118.0, head.top() - 1.0), egui::vec2(54.0, 16.0));
+            text(painter, line_btn.left() + 2.0, line_btn.top() + 1.0, 10.0, accent, "暂存选中行");
+            if ui.interact(line_btn, egui::Id::new("rpiforge-git-stage-lines"), egui::Sense::click()).clicked() {
+                actions.stage_lines = patch_selected_lines(&path, &lines, &selection.1);
+                selection.1.clear();
+            }
+        }
         text(painter, open_btn.left() + 3.0, open_btn.top() + 1.0, 10.0, accent, "打开");
         text(painter, copy_btn.left() + 3.0, copy_btn.top() + 1.0, 10.0, faint, "复制");
         if ui.interact(open_btn, egui::Id::new("rpiforge-git-open"), egui::Sense::click()).clicked() {
@@ -474,6 +591,24 @@ pub fn draw_panel(
             let y = body_top + index as f32 * line_h - diff_scroll;
             if y + line_h > rect.bottom() {
                 break;
+            }
+            // 行级暂存：点 +/- 行切换选择（选中行前面画一条强调色竖条）
+            if line.kind == '+' || line.kind == '-' {
+                let row = egui::Rect::from_min_size(egui::pos2(rect.left() + 6.0, y), egui::vec2(rect.width() - 80.0, line_h));
+                if ui.interact(row, egui::Id::new(("rpiforge-git-line", index)), egui::Sense::click()).clicked() {
+                    if let Some(pos) = selection.1.iter().position(|item| *item == index) {
+                        selection.1.remove(pos);
+                    } else {
+                        selection.1.push(index);
+                    }
+                }
+                if selection.1.contains(&index) {
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(egui::pos2(rect.left() + 4.0, y), egui::vec2(2.0, line_h)),
+                        1.0,
+                        theme::color(p.accent),
+                    );
+                }
             }
             let (color, prefix) = match line.kind {
                 '+' => (accent, "+"),
@@ -569,6 +704,7 @@ pub fn draw_panel(
     ui.ctx().data_mut(|d| {
         d.insert_temp(list_key, list_scroll);
         d.insert_temp(diff_key, diff_scroll);
+        d.insert_temp(sel_key, selection);
     });
     actions
 }
@@ -622,6 +758,29 @@ mod tests {
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.rs", "b.rs"]);
         assert_eq!((files[1].added, files[1].removed), (5, 1));
         assert_eq!(files[0].added, 0);
+    }
+
+    #[test]
+    fn 行级补丁只留选中的增删行并重算计数() {
+        let raw = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,3 +1,4 @@\n context\n-old a\n-old b\n+new a\n+new b\n";
+        let lines = parse_diff(raw);
+        // 只选「+new a」那一行（全局下标里最后第三行）
+        let new_a = lines.iter().position(|l| l.kind == '+' && l.text == "new a").unwrap();
+        let patch = patch_selected_lines("x.rs", &lines, &[new_a]).expect("要能组装");
+        assert!(patch.contains("+new a"), "选中的行要在补丁里");
+        assert!(!patch.contains("+new b"), "没选中的新增行不能带进去");
+        assert!(!patch.contains("-old a"), "没选中的删除行不能带进去");
+        assert!(patch.contains(" context"), "上下文要保留");
+        // 计数：old = 1 行上下文，new = 上下文 + 1 行新增
+        assert!(patch.contains("@@ -1,1 +1,2 @@"), "计数要按实际内容重算：{patch}");
+        // 空选择直接拒绝
+        assert!(patch_selected_lines("x.rs", &lines, &[]).is_none());
+    }
+
+    #[test]
+    fn 从_hunk_头取两个起始行号() {
+        assert_eq!(parse_hunk_starts("@@ -12,5 +13,7 @@ fn main"), (12, 13));
+        assert_eq!(parse_hunk_starts("@@ -1 +1 @@"), (1, 1));
     }
 
     #[test]

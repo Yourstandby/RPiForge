@@ -483,6 +483,11 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
         let list = Arc::make_mut(&mut guard.control.recent_events);
         list.insert(0, kind.clone());
         list.truncate(30);
+        let times = Arc::make_mut(&mut guard.control.event_times);
+        times.push(std::time::Instant::now());
+        if times.len() > 240 {
+            times.remove(0);
+        }
     }
 
     if let Some(delta) = read_text_delta(value) {

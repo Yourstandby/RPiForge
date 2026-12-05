@@ -79,8 +79,25 @@ pub fn draw(
     let faint = theme::color(p.ink_faint);
     let info: PanelInfo = ui.ctx().data(|d| d.get_temp(info_id())).unwrap_or_default();
 
+    // 面板内滚动：内容比面板高时用滚轮（每个面板各记一份位置）
+    let scroll_key = egui::Id::new(("rpiforge-panel-scroll", index));
+    let mut scroll: f32 = ui.ctx().data(|d| d.get_temp(scroll_key)).unwrap_or(0.0);
+    if ui.input(|i| i.pointer.hover_pos()).map(|pos| rect.contains(pos)).unwrap_or(false) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        scroll = (scroll - wheel).clamp(0.0, 900.0);
+        ui.ctx().data_mut(|d| d.insert_temp(scroll_key, scroll));
+    }
+    let scrollbar = scroll > 0.0;
+
     let left = rect.left() + 12.0;
-    let mut y = rect.top() + 10.0;
+    let mut y = rect.top() + 10.0 - scroll;
+    if scrollbar {
+        painter.rect_filled(
+            Rect::from_min_size(egui::pos2(rect.right() - 5.0, rect.top() + scroll * 0.3), egui::vec2(3.0, 40.0)),
+            theme::corner(2.0),
+            egui::Color32::from_black_alpha(26),
+        );
+    }
     text(painter, left, y, 11.0, ink, label(index));
     y += 22.0;
 
@@ -136,8 +153,33 @@ pub fn draw(
                 text(painter, left + 8.0, y, 10.5, muted, text_value);
                 y += 15.0;
             }
+            // 速率曲线：最近 60 秒每秒的事件数（柱状），一眼看出有没有在跑
             y += 4.0;
-            text(painter, left, y, 10.5, faint, &format!("最近事件（共 {} 条）", snap.events));
+            let now = std::time::Instant::now();
+            let mut buckets = [0u32; 60];
+            for at in snap.control.event_times.iter() {
+                if let Some(age) = now.checked_duration_since(*at) {
+                    let second = age.as_secs();
+                    if second < 60 {
+                        buckets[(59 - second as usize).min(59)] += 1;
+                    }
+                }
+            }
+            let peak = buckets.iter().copied().max().unwrap_or(0).max(1);
+            let chart = egui::Rect::from_min_size(egui::pos2(left, y), egui::vec2(rect.width() - 24.0, 22.0));
+            for (index, count) in buckets.iter().enumerate() {
+                let h = (*count as f32 / peak as f32) * chart.height();
+                if h > 0.0 {
+                    let x = chart.left() + index as f32 * (chart.width() / 60.0);
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(egui::pos2(x, chart.bottom() - h), egui::vec2(chart.width() / 60.0 - 1.0, h)),
+                        1.0,
+                        theme::color(p.accent_soft),
+                    );
+                }
+            }
+            y += 26.0;
+            text(painter, left, y, 10.5, faint, &format!("最近 60 秒事件速率（峰值 {} 条/秒）", peak));
             y += 16.0;
             for event in snap.control.recent_events.iter().take(6) {
                 text(painter, left + 8.0, y, 10.5, muted, event);

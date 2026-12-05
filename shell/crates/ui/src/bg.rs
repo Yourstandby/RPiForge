@@ -52,6 +52,7 @@ pub enum Job {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FsOp {
     Create,
+    CreateDir,
     Rename,
     Delete,
     /// 拖到目录里：path → to（目录）
@@ -65,6 +66,7 @@ impl FsOp {
             FsOp::Rename => "重命名",
             FsOp::Delete => "删除",
             FsOp::Move => "移动",
+            FsOp::CreateDir => "新建目录",
         }
     }
 }
@@ -323,6 +325,7 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
         Job::FsAction { op, path, to } => {
             let result = match op {
                 FsOp::Create => std::fs::write(&path, "").map_err(|error| error.to_string()),
+                FsOp::CreateDir => std::fs::create_dir_all(&path).map_err(|error| error.to_string()),
                 FsOp::Rename => match &to {
                     Some(to) => std::fs::rename(&path, to).map_err(|error| error.to_string()),
                     None => Err("缺少目标路径".to_string()),

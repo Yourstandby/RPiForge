@@ -102,10 +102,12 @@ pub struct Actions {
     pub reveal: Option<std::path::PathBuf>,
     /// 新建空文件（完整路径）
     pub create: Option<std::path::PathBuf>,
+    /// 新建目录（完整路径）
+    pub create_dir: Option<std::path::PathBuf>,
     /// 重命名：(from, to)
     pub rename: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    /// 删除（已二次确认）
-    pub delete: Option<std::path::PathBuf>,
+    /// 删除（已二次确认）；多选时一次删多个
+    pub delete: Vec<std::path::PathBuf>,
     /// 拖到目录里：(源, 目标目录)
     pub mv: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// 内容搜索（git grep）
@@ -138,6 +140,11 @@ pub fn content_mode_id() -> egui::Id {
 
 pub fn drag_source_id() -> egui::Id {
     egui::Id::new("rpiforge-files-drag-source")
+}
+
+/// 多选集合（Ctrl/Shift 点选，批量删除用）
+pub fn multi_id() -> egui::Id {
+    egui::Id::new("rpiforge-files-multi")
 }
 
 /// 路径 → git 状态短码（树里画状态点用）。同一路径多段（已暂存+未暂存）取第一个。
@@ -182,6 +189,10 @@ pub fn draw_tab(
     let selected: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(selected_id()));
     let armed: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(armed_delete_id()));
     let mut editing: Option<Editing> = ui.ctx().data(|d| d.get_temp(editing_id()));
+    let mut picked: Vec<std::path::PathBuf> = ui
+        .ctx()
+        .data(|d| d.get_temp(multi_id()))
+        .unwrap_or_default();
     let content_mode: bool = ui.ctx().data(|d| d.get_temp(content_mode_id())).unwrap_or(false);
     let mut drag_source: Option<std::path::PathBuf> =
         ui.ctx().data(|d| d.get_temp(drag_source_id()));
@@ -260,14 +271,16 @@ pub fn draw_tab(
     let bar_y = box_rect.bottom() + 6.0;
     let buttons = [
         ("新建", 0usize, egui::Color32::PLACEHOLDER),
+        ("目录", 3, egui::Color32::PLACEHOLDER),
         ("重命名", 1, egui::Color32::PLACEHOLDER),
         ("删除", 2, egui::Color32::PLACEHOLDER),
     ];
+    let target_count = if picked.is_empty() { 1 } else { picked.len() };
     let mut bar_x = rect.left() + 12.0;
     for (name, index, _) in buttons {
         let btn = Rect::from_min_size(pos2(bar_x, bar_y), vec2(46.0, 18.0));
         let resp = ui.interact(btn, egui::Id::new(("rpiforge-files-btn", index)), egui::Sense::click());
-        let enabled = index == 0 || selected.is_some();
+        let enabled = index == 0 || index == 3 || selected.is_some() || !picked.is_empty();
         let color = if !enabled {
             faint
         } else if index == 2 && armed.is_some() && armed.as_deref() == selected.as_deref() {
@@ -281,12 +294,13 @@ pub fn draw_tab(
         text(painter, btn.left() + 8.0, btn.top() + 2.0, 10.5, color, name);
         if resp.clicked() && enabled {
             match index {
-                0 => {
+                0 | 3 => {
                     let dir = selected
                         .as_ref()
                         .and_then(|path| if path.is_dir() { Some(path.clone()) } else { path.parent().map(|p| p.to_path_buf()) })
                         .unwrap_or_else(|| cwd.to_path_buf());
-                    editing = Some(Editing { op: crate::bg::FsOp::Create, buffer: String::new(), target: dir });
+                    let op = if index == 3 { crate::bg::FsOp::CreateDir } else { crate::bg::FsOp::Create };
+                    editing = Some(Editing { op, buffer: String::new(), target: dir });
                 }
                 1 => {
                     if let Some(path) = &selected {
@@ -295,14 +309,23 @@ pub fn draw_tab(
                     }
                 }
                 _ => {
-                    if let Some(path) = &selected {
-                        if armed.as_deref() == Some(path.as_path()) {
-                            if path.is_file() {
-                                actions.delete = Some(path.clone());
-                            }
-                            ui.ctx().data_mut(|d| d.insert_temp(armed_delete_id(), Option::<std::path::PathBuf>::None));
+                    // 批量删除：有选中集合就删全部，否则删当前选中的那一个
+                    let targets: Vec<std::path::PathBuf> = if picked.is_empty() {
+                        selected.clone().into_iter().collect()
+                    } else {
+                        picked.clone()
+                    };
+                    if !targets.is_empty() {
+                        let key = targets[0].clone();
+                        if armed.as_deref() == Some(key.as_path()) {
+                            actions.delete = targets.iter().filter(|path| path.is_file()).cloned().collect();
+                            picked.clear();
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(armed_delete_id(), Option::<std::path::PathBuf>::None);
+                                d.insert_temp(multi_id(), Vec::<std::path::PathBuf>::new());
+                            });
                         } else {
-                            ui.ctx().data_mut(|d| d.insert_temp(armed_delete_id(), Some(path.clone())));
+                            ui.ctx().data_mut(|d| d.insert_temp(armed_delete_id(), Some(key)));
                         }
                     }
                 }
@@ -310,7 +333,9 @@ pub fn draw_tab(
         }
         bar_x += 50.0;
     }
-    if let Some(path) = &selected {
+    if target_count > 1 {
+        text(painter, bar_x + 4.0, bar_y + 2.0, 10.5, theme::color(p.accent), &format!("已选 {} 项", target_count));
+    } else if let Some(path) = &selected {
         text(painter, bar_x + 4.0, bar_y + 2.0, 10.5, faint, &crate::git::shorten(&path.to_string_lossy(), 26));
     }
 
@@ -339,6 +364,7 @@ pub fn draw_tab(
             };
             match state.op {
                 crate::bg::FsOp::Create => actions.create = Some(target),
+                crate::bg::FsOp::CreateDir => actions.create_dir = Some(target),
                 crate::bg::FsOp::Rename => actions.rename = Some((state.target.clone(), target)),
                 crate::bg::FsOp::Delete | crate::bg::FsOp::Move => {}
             }
@@ -466,8 +492,23 @@ pub fn draw_tab(
                 ui.ctx().data_mut(|d| d.insert_temp(drag_source_id(), drag_source.clone()));
             }
             if resp.clicked() {
-                ui.ctx().data_mut(|d| d.insert_temp(selected_id(), Some(cwd.join(&node.path))));
-                actions.preview = Some(cwd.join(&node.path));
+                let path = cwd.join(&node.path);
+                let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+                if ctrl {
+                    // Ctrl/Shift 点选：加入或移出多选集合（不打开文件）
+                    if let Some(index) = picked.iter().position(|item| item == &path) {
+                        picked.remove(index);
+                    } else {
+                        picked.push(path);
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(multi_id(), picked.clone()));
+                } else {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(selected_id(), Some(path.clone()));
+                        d.insert_temp(multi_id(), Vec::<std::path::PathBuf>::new());
+                    });
+                    actions.preview = Some(path);
+                }
             }
             // 右键：复制路径 / 在文件管理器里定位（Web 的树也有右键菜单）
             if resp.secondary_clicked() {

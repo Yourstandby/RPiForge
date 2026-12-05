@@ -100,6 +100,21 @@ pub struct ModelOption {
 }
 
 /// 内核运行统计（get_stats）：token 用量、费用、操作计数、缓存命中率。
+/// 壳侧界面偏好（只存真正需要跨启动保留的：右栏宽度）
+pub fn load_ui_prefs(session_dir: &std::path::Path) -> Option<f32> {
+    let text = std::fs::read_to_string(session_dir.join("ui.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("rightWidth").and_then(|v| v.as_f64()).map(|v| v as f32)
+}
+
+pub fn save_ui_prefs(session_dir: &std::path::Path, right_width: f32) {
+    let _ = std::fs::create_dir_all(session_dir);
+    let value = serde_json::json!({ "rightWidth": right_width });
+    if let Ok(text) = serde_json::to_string_pretty(&value) {
+        let _ = std::fs::write(session_dir.join("ui.json"), text);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     pub total_tokens: u64,
@@ -154,6 +169,8 @@ pub struct Control {
     pub notice: Option<(String, Instant)>,
     /// 最近 30 条事件类型（新的在前），事件面板用
     pub recent_events: Arc<Vec<String>>,
+    /// 事件到达时间（monitor 画速率曲线用，最多 240 条）
+    pub event_times: Arc<Vec<Instant>>,
     /// 运行统计（token / 费用 / 操作数）
     pub stats: Option<Stats>,
     /// 包命令清单（list_package_commands）：插件面板用
@@ -197,6 +214,7 @@ impl Default for Control {
             compacting: false,
             notice: None,
             recent_events: Arc::new(Vec::new()),
+            event_times: Arc::new(Vec::new()),
             stats: None,
             package_commands: Arc::new(Vec::new()),
             notices: Arc::new(Vec::new()),
