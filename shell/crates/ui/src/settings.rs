@@ -252,7 +252,7 @@ impl<'a> Cursor<'a> {
     }
 
     fn title(&mut self, s: &str) {
-        text_b(self.painter, self.content.left(), self.y, 12.5, self.ink(), s);
+        text_b(self.painter, self.content.left(), self.y, 12.5, self.ink(), &crate::i18n::tf(s));
         self.y += 20.0;
     }
 
@@ -306,20 +306,23 @@ impl<'a> Cursor<'a> {
             x += 70.0;
         }
         if !hint.is_empty() {
-            text(self.painter, x + 4.0, self.y + 5.0, 10.5, self.faint(), hint);
+            let hint = crate::i18n::tf(hint);
+            text(self.painter, x + 4.0, self.y + 5.0, 10.5, self.faint(), &hint);
         }
         self.y += 32.0;
         clicked
     }
 
     fn kv(&mut self, key: &str, value: &str) {
-        text_b(self.painter, self.content.left(), self.y, 11.5, self.muted(), key);
-        text(self.painter, self.content.left() + 96.0, self.y, 11.5, self.ink(), value);
+        text_b(self.painter, self.content.left(), self.y, 11.5, self.muted(), &crate::i18n::tf(key));
+        text(self.painter, self.content.left() + 96.0, self.y, 11.5, self.ink(), &crate::i18n::tf(value));
         self.y += 20.0;
     }
 
     /// 单行输入框（值存 egui 临时数据，跨帧保留），返回当前文本
     fn input(&mut self, id: &str, hint: &str) -> String {
+        let hint = crate::i18n::tf(hint);
+        let hint = hint.as_str();
         let key = egui::Id::new(("rpiforge-settings-input", id));
         let mut buf: String = self.ui.ctx().data(|d| d.get_temp(key)).unwrap_or_default();
         let rect = Rect::from_min_size(pos2(self.content.left(), self.y), vec2(self.content.width(), 24.0));
@@ -339,6 +342,8 @@ impl<'a> Cursor<'a> {
 
     /// 内容区里的小按钮（重新检测 / 刷新这类），返回 true = 点了
     fn button(&mut self, id: &str, label: &str) -> bool {
+        let label = crate::i18n::tf(label);
+        let label = label.as_str();
         let width = (label.chars().count() as f32 * 11.5 + 20.0).max(56.0);
         let rect = Rect::from_min_size(pos2(self.content.left(), self.y), vec2(width, 22.0));
         let hover = self
@@ -477,8 +482,31 @@ fn section_general(
     v.kv("Alt+Enter", if queue_default { "直接发送" } else { "排队" });
     v.gap("排队走内核 queue_message（deliverAs=nextTurn）：队列是内核自己的，不打断当前这一轮。偏好写 ui.json，重启沿用——与 Web 的 settings.enter 同语义。");
     v.title("语言");
-    v.kv("当前", "中文（原生壳硬编码）");
-    v.gap("Web 有 系统 / 简体中文 / English 三档（i18n 字典）；原生壳文案写死在代码里，换语言得先把文案抽成字典。");
+    let lang = snap.control.lang.clone();
+    let options = [
+        ("系统", lang == "system"),
+        ("中文", lang == "zh"),
+        ("English", lang == "en"),
+    ];
+    if let Some(index) = v.segmented("语言", "lang", &options, "") {
+        let code = ["system", "zh", "en"][index].to_string();
+        crate::i18n::set(match code.as_str() {
+            "en" => crate::i18n::Lang::En,
+            "zh" => crate::i18n::Lang::Zh,
+            _ => crate::i18n::system_lang(),
+        });
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.lang = code.clone();
+                guard.control.notify(format!("界面语言：{code}"));
+            }
+            state::save_ui_lang(session_dir, &code);
+        }
+    }
+    let (translated, total) = crate::i18n::coverage();
+    v.gap(&format!(
+        "已英文化 {translated}/{total} 条结构文案（导航说明、分区标题、按钮、常用值）；说明段落仍是中文。词条表在 i18n.rs，往里加条目就能继续扩，代码侧不用改。"
+    ));
 }
 
 fn section_models(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle>) {

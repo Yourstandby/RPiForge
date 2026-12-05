@@ -235,6 +235,19 @@ pub fn save_ui_enter_queue(session_dir: &std::path::Path, queue: bool) {
     merge_ui_pref(session_dir, "enterQueue", serde_json::json!(queue));
 }
 
+/// 界面语言（ui.json 的 lang 键）：system / zh / en。缺省按 system。
+pub fn load_ui_lang(session_dir: &std::path::Path) -> String {
+    std::fs::read_to_string(session_dir.join("ui.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("lang").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "system".to_string())
+}
+
+pub fn save_ui_lang(session_dir: &std::path::Path, lang: &str) {
+    merge_ui_pref(session_dir, "lang", serde_json::json!(lang));
+}
+
 /// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
 fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
     let path = session_dir.join("ui.json");
@@ -332,6 +345,8 @@ pub struct Control {
     pub aux: crate::auxmodel::AuxConfig,
     /// Enter 默认动作：false = 发送（运行中即打断式），true = 排队（queue_message）
     pub enter_queue: bool,
+    /// 界面语言：system / zh / en（设置里切，写 ui.json）
+    pub lang: String,
 }
 
 /// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
@@ -374,6 +389,7 @@ impl Default for Control {
             auto: crate::auto::AutoRoute::default(),
             aux: crate::auxmodel::AuxConfig::default(),
             enter_queue: false,
+            lang: "system".to_string(),
         }
     }
 }

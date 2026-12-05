@@ -22,6 +22,7 @@ mod files;
 mod fleet;
 mod fonts;
 mod git;
+mod i18n;
 mod icons;
 mod journal;
 mod markdown;
@@ -1077,6 +1078,15 @@ fn main() -> eframe::Result {
         guard.control.auto = state::load_ui_auto(&session_dir);
         guard.control.aux = state::load_ui_aux(&session_dir);
         guard.control.enter_queue = state::load_ui_enter_queue(&session_dir);
+    }
+    // 界面语言：system 走环境变量，其余按 ui.json
+    match state::load_ui_lang(&session_dir).as_str() {
+        "zh" => i18n::set(i18n::Lang::Zh),
+        "en" => i18n::set(i18n::Lang::En),
+        _ => i18n::set(i18n::system_lang()),
+    }
+    if let Ok(mut guard) = shared.lock() {
+        guard.control.lang = state::load_ui_lang(&session_dir);
     }
     if args.stress > 0 {
         // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）
