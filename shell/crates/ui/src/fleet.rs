@@ -68,6 +68,52 @@ pub struct Worker {
     pub started: Instant,
 }
 
+fn git_run(cwd: &str, args: &[&str]) -> Result<(bool, String, String), String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .map_err(|error| error.to_string())?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        String::from_utf8_lossy(&output.stderr).to_string(),
+    ))
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or("git 报错").to_string()
+}
+
+/// 把 worker 分支合回当前分支：要求工作区干净，冲突就 **abort 并列出文件**，绝不自动解冲突
+/// （与 orchestrator crate 的 merge_branch 同语义，壳不引那层依赖，只做同一件事）。
+pub fn merge_branch(cwd: &Path, branch: &str) -> Result<String, String> {
+    let cwd = cwd.to_string_lossy().to_string();
+    let (ok, dirty, stderr) = git_run(&cwd, &["status", "--porcelain"])?;
+    if !ok {
+        return Err(format!("git status 失败：{}", first_line(&stderr)));
+    }
+    if !dirty.trim().is_empty() {
+        return Err("工作区不干净：先提交或 stash。半合的树比不合更糟，所以这里直接拒。".to_string());
+    }
+    let (merged, _, stderr) = git_run(&cwd, &["merge", "--no-ff", "--no-edit", branch])?;
+    if merged {
+        return Ok(format!("已把 {branch} 合回当前分支"));
+    }
+    let (_, conflicts, _) = git_run(&cwd, &["diff", "--name-only", "--diff-filter=U"])?;
+    let _ = git_run(&cwd, &["merge", "--abort"]);
+    Err(if conflicts.trim().is_empty() {
+        format!("合并 {branch} 失败并已回滚：{}", first_line(&stderr))
+    } else {
+        format!("合并 {branch} 冲突并已回滚；冲突文件：{}", conflicts.trim().replace('\n', " "))
+    })
+}
+
+pub fn merge_id() -> egui::Id {
+    egui::Id::new("rpiforge-fleet-merge")
+}
+
 pub fn view_id() -> egui::Id {
     egui::Id::new("rpiforge-fleet-view")
 }
@@ -404,6 +450,32 @@ impl Fleet {
         }
     }
 
+    /// 在 worker 的 worktree 里把改动提交到它的分支（消息带任务摘要与终态）。
+    fn commit_work(&self, worktree: &str, id: &str, status: Status) -> Option<String> {
+        let prompt = self
+            .inner
+            .workers
+            .lock()
+            .ok()
+            .and_then(|list| list.iter().find(|worker| worker.id == id).map(|worker| worker.prompt.clone()))
+            .unwrap_or_default();
+        let (ok, dirty, stderr) = git_run(worktree, &["status", "--porcelain"]).ok()?;
+        if !ok {
+            return Some(format!("提交失败：{}", first_line(&stderr)));
+        }
+        if dirty.trim().is_empty() {
+            return Some("没有改动，分支与主线一致".to_string());
+        }
+        let _ = git_run(worktree, &["add", "-A"]);
+        let summary: String = prompt.lines().next().unwrap_or("").chars().take(60).collect();
+        let message = format!("worker {id}（{}）：{summary}", status.label());
+        match git_run(worktree, &["commit", "--no-verify", "-m", &message]) {
+            Ok((true, _, _)) => Some(format!("改动已提交到分支 {id}（可合并）")),
+            Ok((false, _, stderr)) => Some(format!("提交失败：{}", first_line(&stderr))),
+            Err(error) => Some(format!("提交失败：{error}")),
+        }
+    }
+
     /// 收尾：终态 + 自动清理 worktree + 从队列补下一个
     fn finish(&self, id: &str, status: Status, detail: String) {
         let mut cleanup = String::new();
@@ -414,7 +486,12 @@ impl Fleet {
             .ok()
             .and_then(|list| list.iter().find(|worker| worker.id == id).map(|worker| worker.worktree.clone()))
             .unwrap_or_default();
+        // 成果不能跟着 worktree 一起删：先把改动提交到 worker 分支，再清目录。
+        // 之前直接 remove --force，等于 worker 干完活、成果当场蒸发（分支上没有任何提交）。
         if !worktree.is_empty() && Path::new(&worktree).exists() {
+            if let Some(note) = self.commit_work(&worktree, id, status) {
+                cleanup = note;
+            }
             let removed = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&self.inner.cwd)
@@ -587,6 +664,68 @@ mod tests {
         assert_eq!(loaded, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
         save_projects(&file, &loaded);
         assert_eq!(load_projects(&file).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merge_branch;
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git 起不来");
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    #[test]
+    fn 合并要干净工作区_成功与冲突都照实报() {
+        let dir = std::env::temp_dir().join(format!("rpiforge-merge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "test"]);
+        std::fs::write(dir.join("a.txt"), "1").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "base"]);
+        let (_, base) = git(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        let base = base.trim().to_string();
+
+        // worker 分支：改 a.txt 并提交（等价于 commit_work 干的事）
+        git(&dir, &["checkout", "-q", "-b", "worker"]);
+        std::fs::write(dir.join("a.txt"), "2").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "worker 改动"]);
+        git(&dir, &["checkout", "-q", &base]);
+
+        assert!(merge_branch(&dir, "worker").unwrap().contains("worker"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "2");
+
+        // 脏工作区：直接拒，不动仓库
+        std::fs::write(dir.join("a.txt"), "dirty").unwrap();
+        let error = merge_branch(&dir, "worker").unwrap_err();
+        assert!(error.contains("工作区不干净"), "{error}");
+        git(&dir, &["checkout", "-q", "--", "a.txt"]);
+
+        // 冲突：两边都改同一行 → abort 回滚，并列文件
+        git(&dir, &["checkout", "-q", "-b", "worker2"]);
+        std::fs::write(dir.join("a.txt"), "worker2").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "w2"]);
+        git(&dir, &["checkout", "-q", &base]);
+        std::fs::write(dir.join("a.txt"), "main-side").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "main-side"]);
+        let error = merge_branch(&dir, "worker2").unwrap_err();
+        assert!(error.contains("冲突") && error.contains("a.txt"), "{error}");
+        // 回滚过：文件仍是主线那份，且没有残留 MERGE_HEAD
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "main-side");
+        assert!(!dir.join(".git").join("MERGE_HEAD").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

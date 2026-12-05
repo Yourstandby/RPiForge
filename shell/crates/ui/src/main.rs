@@ -491,11 +491,33 @@ impl eframe::App for App {
             if let Some((id, action)) = command {
                 ctx.data_mut(|d| d.insert_temp(fleet::command_id(), Option::<(String, String)>::None));
                 match action.as_str() {
+                    "merge" => {}
                     "stop" => self.fleet.stop(&id),
                     "cancel" => self.fleet.cancel(&id),
                     "promote" => self.fleet.promote(&id),
                     _ => {}
                 }
+            }
+            // 合并 worker 分支：后台线程跑 git merge，冲突就回滚并列文件（绝不在绘制线程等）
+            let merge: Option<String> = ctx.data(|d| d.get_temp(fleet::merge_id()));
+            if let Some(id) = merge {
+                ctx.data_mut(|d| d.insert_temp(fleet::merge_id(), Option::<String>::None));
+                let cwd = self.cwd.clone();
+                let shared = self.shared.clone();
+                std::thread::Builder::new()
+                    .name("rpiforge-merge".into())
+                    .spawn(move || {
+                        let result = fleet::merge_branch(&cwd, &id);
+                        if let Some(shared) = shared {
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.control.notify(match result {
+                                    Ok(ok) => ok,
+                                    Err(error) => format!("合并失败：{error}"),
+                                });
+                            }
+                        }
+                    })
+                    .ok();
             }
             let data = self.background.data();
             // 会话列表直接用后台那份（UI 线程不再扫盘）

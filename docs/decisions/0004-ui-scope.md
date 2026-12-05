@@ -23,13 +23,13 @@
 | 工具调用展示 | 按 `toolCallId` 把结果配回调用 | 内核没给 id 的老会话退化成两条独立消息 |
 | 右栏 Git 面板 | status + numstat + diff，点行看 diff | 不做暂存/提交/切分支（那是 git 客户端的活） |
 | 搜索面板 | 仓库文件过滤（`git ls-files`） | 不做全文内容搜索（要建索引） |
-| fleet 标签 | **壳侧实现**：派任务 → 独立 worktree + 独立 rpi 子进程；**并发上限 3**（多余进队列，有空位自动补）；worker 终态后自动 worktree 清理；**在跑可停止、排队可取消或提前** | 停止是 abort + stop 命令，不是强杀进程（内核拒绝时会退化成等待自然结束） |
+| fleet 标签 | **壳侧实现**：派任务 → 独立 worktree + 独立 rpi 子进程；**并发上限 3**（多余进队列，有空位自动补）；worker 终态时**先把改动提交到分支 `<id>`**，再清 worktree（成果不会丢）；**在跑可停止、排队可取消或提前** | 停止是 abort + stop 命令，不是强杀进程（内核拒绝时会退化成等待自然结束） |
 | 右栏 fabric 的跨项目派发 | **已接**：在 fabric 里点登记项目切换派发目标，舰队面板派发时用它 | 目标只影响新派发，已在跑的 worker 不迁移 |
 | agents 标签 | **壳侧实现**：worker 详情视图（worktree 路径 + 最近 4 行输出 + 失败原因） | 只有「本轮派生的 worker」，不是会话内派生树 |
 | fabric 标签 | **壳侧实现**：本项目 worker / worktree / 运行中汇总 + 项目登记表（可登记当前项目，幂等）+ **选目标项目派发** | 跨项目只做派发，不做结果汇总看板 |
 | browser 标签 | **壳侧实现**：不内嵌 webview（egui 没有），只显示模型调用 `desktop_open_url` 打开过的链接 + 手动输入链接用系统浏览器打开 | 想要内嵌页面的浏览器，得换渲染栈 |
 | terminal 标签 | **壳侧实现**：在项目目录里跑一行命令（`cmd /C` / `sh -c`，后台线程执行，输出截断 20k 字符） | 不是内核的 bash 工具会话：没有 PTY、没有交互式程序 |
-| orchestrator 标签 | **部分实现**：列出 `git worktree list --porcelain` 的结果（路径 + 分支） | worker/merge 任务流没接：需要 orchestrator crate 的运行时与状态 |
+| orchestrator 标签 | **已接**：worker 真实状态 + 每行「合并」（`git merge --no-ff`；工作区不干净就拒；冲突 abort 并列出文件）+ worktree 实况 | 合并只做整分支三方合并，没有「按文件挑拣」；不依赖 orchestrator crate 的命令行 |
 | plugins 标签 | 已列出内核包命令（`list_package_commands`，探测为空）+ 壳的四个桌面工具 | 调用包命令的入口没做（要权限档 + 确认）；装包后才有的内容 |
 | 设置 · Scene（场景） | **已接**：常规 / 私密开关写 `ui.json`；私密是真闸门——runtime 切模型时拿 `models.json` 里真实的 provider 表核对，公网或表里没有的 provider 一律不下发，原因写进状态行 | 闸门只管壳能拦的那条出口（主对话模型）；Auto/生图/决策三条通道本机不存在，界面上标「未接」而不是画假开关 |
 | 设置 · Provider | **已接**：读内核自己那份 `~/.rpi/agent/models.json`，列出 provider / baseUrl / 本地或公网 / 模型数 | 只读。壳不写内核配置（写了也得重启内核才生效），测连通性以内核启动结果为准 |

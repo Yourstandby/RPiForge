@@ -330,7 +330,61 @@ pub fn draw(
             }
         }
         9 => {
-            // 编排：git worktree 列表（壳里有 orchestrator crate，还没接任务流）
+            // 编排：worker 的真实状态 + 分支 + 合并入口；下面是 git worktree 实况。
+            // worker 收尾时已经把改动提交到分支 <id>（见 fleet.rs commit_work），所以这里能真的合并。
+            let workers = ui
+                .ctx()
+                .data(|d| d.get_temp::<Vec<crate::fleet::Worker>>(crate::fleet::view_id()))
+                .unwrap_or_default();
+            let done = workers
+                .iter()
+                .filter(|worker| worker.status == crate::fleet::Status::Done)
+                .count();
+            text(
+                painter,
+                left,
+                y,
+                11.0,
+                faint,
+                &format!("worker {} 个（完成 {}，可合并）", workers.len(), done),
+            );
+            y += 18.0;
+            if workers.is_empty() {
+                text(painter, left + 8.0, y, 10.5, muted, "还没有 worker：去「舰队」派发，成果会提交到分支 <id>");
+                y += 18.0;
+            }
+            for worker in workers.iter().take(6) {
+                let color = match worker.status {
+                    crate::fleet::Status::Done => theme::color(p.success),
+                    crate::fleet::Status::Failed => theme::color(p.danger),
+                    crate::fleet::Status::Running | crate::fleet::Status::Starting => {
+                        theme::color(p.accent)
+                    }
+                    _ => faint,
+                };
+                text(painter, left + 8.0, y, 10.5, color, &format!("{} · {}", worker.id, worker.status.label()));
+                let brief = worker.prompt.replace('\n', " ");
+                text(painter, left + 8.0, y + 12.0, 10.0, muted, &crate::git::shorten(&brief, 34));
+                if worker.status == crate::fleet::Status::Done {
+                    let btn = Rect::from_min_size(egui::pos2(rect.right() - 54.0, y - 1.0), egui::vec2(46.0, 15.0));
+                    let hover = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .map(|pos| btn.contains(pos))
+                        .unwrap_or(false);
+                    let fill = if hover { p.bg_hover } else { p.bg_subtle };
+                    painter.rect_filled(btn, theme::corner(5.0), theme::color(fill));
+                    text(painter, btn.left() + 12.0, btn.top() + 1.0, 10.0, ink, "合并");
+                    if ui
+                        .interact(btn, egui::Id::new(("rpiforge-orch-merge", &worker.id)), egui::Sense::click())
+                        .clicked()
+                    {
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(crate::fleet::merge_id(), Some(worker.id.clone())));
+                    }
+                }
+                y += 28.0;
+            }
+            y += 4.0;
             let workspaces = ui
                 .ctx()
                 .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
@@ -338,17 +392,13 @@ pub fn draw(
                 .unwrap_or_default();
             text(painter, left, y, 11.0, faint, &format!("worktree {} 个", workspaces.len()));
             y += 18.0;
-            if workspaces.is_empty() {
-                text(painter, left + 8.0, y, 10.5, muted, "没有额外 worktree（git worktree list 为空）");
-                y += 16.0;
-            }
-            for (path, branch) in workspaces.iter().take(8) {
+            for (path, branch) in workspaces.iter().take(6) {
                 text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(path, 30));
                 text(painter, rect.right() - 90.0, y, 10.5, faint, if branch.is_empty() { "detached" } else { branch });
                 y += 16.0;
             }
-            y += 6.0;
-            text(painter, left, y, 10.5, faint, "任务流（worker/merge）还没接：orchestrator crate 在，UI 未连");
+            y += 4.0;
+            text(painter, left, y, 10.0, faint, "合并要求工作区干净；冲突会 abort 并列文件，绝不自动解");
         }
         7 => {
             // 舰队：壳侧多 agent（每个 worker 一份 worktree + 一个内核进程）
