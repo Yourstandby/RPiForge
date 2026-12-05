@@ -50,6 +50,16 @@ const CLOUD_PROVIDER_IDS: [&str; 14] = [
     "bedrock",
 ];
 
+/// 某个 provider 的 baseUrl + apiKey（辅助模型请求用）。只读，不外传。
+pub fn provider_auth(id: &str) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(models_json_path()?).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    let entry = value.get("providers")?.get(id)?;
+    let base = entry.get("baseUrl").or_else(|| entry.get("base_url"))?.as_str()?.to_string();
+    let key = entry.get("apiKey").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some((base, key))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderInfo {
     pub id: String,

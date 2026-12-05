@@ -35,6 +35,11 @@
 | 设置 · Provider | **已接**：读内核自己那份 `~/.rpi/agent/models.json`，列出 provider / baseUrl / 本地或公网 / 模型数 | 只读。壳不写内核配置（写了也得重启内核才生效），测连通性以内核启动结果为准 |
 | 设置 · Skills | **已接**：扫四个技能根目录（`~/.agents/skills`、`~/.rpi/skills`、项目侧两份），带 `SKILL.md` 才算，取 head 的名字与描述 | 只读。安装 / 停用要写这些目录并让内核重载技能表，属于内核改动 |
 | 设置 · Dev | **已接**：工具链走真实进程探测（node/pnpm/cargo/rustc/git/python，后台线程 + 5 分钟缓存，「重新检测」可刷新） | 内置浏览器两颗权限开关仍是未接：没有 webview 与浏览器自动化宿主 |
+| 设置 · Auto 路由 | **已接（壳侧规则）**：快档 / 强档两套模型；发送前按「≥240 字」或「命中复杂词表」决定 set_model，状态行写理由 | 规则是壳的，不是模型难度判定；两档没配齐就不干预 |
+| 设置 · Aux 辅助模型 | **已接（仅标题）**：OpenAI 兼容 `/chat/completions` 给会话起标题，后台线程发，结果写 `titles.json` | 只支持 `http://` 端点（不引 TLS 栈）；生图 / 决策两条通道本机没有 |
+| 设置 · Plugins | **已接**：`list_package_commands` 的每一行可点，走内核 `invoke_package_command`（它渲染成 prompt 再跑一轮） | 包的安装 / 启停归内核，壳不装不卸 |
+| 设置 · Extensions | **已接**：内核扩展目录的真实内容 + `extension_ui_request` 的 notify 折成通知 | 其它 method 只在状态行记名字；扩展加载归内核 |
+| 消息队列 | **已接**：Composer 的 Alt+Enter 走内核 `queue_message`（deliverAs=nextTurn），不打断当前这一轮 | 队列只能等本轮结束；停止仍走 abort |
 | 计划模式 | `set_active_tools` 只读子集 | 内核没有「计划模式」概念，它只是工具集切换；不会真的先出计划再执行 |
 
 ## 判据（以后新增缺口时先问这三个问题）

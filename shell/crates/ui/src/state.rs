@@ -209,6 +209,19 @@ pub fn save_ui_auto(session_dir: &std::path::Path, route: &crate::auto::AutoRout
     merge_ui_pref(session_dir, "auto", route.to_json());
 }
 
+/// 辅助模型配置（ui.json 的 aux 键）
+pub fn load_ui_aux(session_dir: &std::path::Path) -> crate::auxmodel::AuxConfig {
+    std::fs::read_to_string(session_dir.join("ui.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("aux").map(crate::auxmodel::AuxConfig::from_json))
+        .unwrap_or_default()
+}
+
+pub fn save_ui_aux(session_dir: &std::path::Path, config: &crate::auxmodel::AuxConfig) {
+    merge_ui_pref(session_dir, "aux", config.to_json());
+}
+
 /// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
 fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
     let path = session_dir.join("ui.json");
@@ -302,6 +315,8 @@ pub struct Control {
     pub providers: Arc<Vec<crate::envprobe::ProviderInfo>>,
     /// Auto 路由：快档 / 强档 / 开关（壳侧规则，发送前 set_model）
     pub auto: crate::auto::AutoRoute,
+    /// 辅助模型：用哪个小模型给会话起标题（壳侧 HTTP，内核没有这个命令）
+    pub aux: crate::auxmodel::AuxConfig,
 }
 
 /// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
@@ -342,6 +357,7 @@ impl Default for Control {
             scene_private: false,
             providers: Arc::new(Vec::new()),
             auto: crate::auto::AutoRoute::default(),
+            aux: crate::auxmodel::AuxConfig::default(),
         }
     }
 }

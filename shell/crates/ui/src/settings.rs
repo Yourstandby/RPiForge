@@ -215,6 +215,7 @@ pub fn draw(
         "models" => section_models(&mut cursor, snap, handle),
         "scene" => section_scene(&mut cursor, snap, shared, session_dir),
         "auto" => section_auto(&mut cursor, snap, shared, session_dir),
+        "aux" => section_aux(&mut cursor, snap, shared, session_dir),
         "provider" => section_provider(&mut cursor, snap),
         "skills" => section_skills(&mut cursor, cwd),
         "dev" => section_dev(&mut cursor),
@@ -720,6 +721,117 @@ fn section_auto(
     ));
 }
 
+/// Aux：辅助模型只做一件本机能真做的事——给会话起标题（壳侧 HTTP，内核没有这个命令）。
+fn section_aux(
+    v: &mut Cursor,
+    snap: &Snapshot,
+    shared: Option<&Shared>,
+    session_dir: &std::path::Path,
+) {
+    let config = snap.control.aux.clone();
+    v.title("辅助模型");
+    let on = config.on;
+    if v.segmented("启用", "aux-on", &[("开", on), ("关", !on)], "").is_some() {
+        let mut next = config.clone();
+        next.on = !on;
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.aux = next.clone();
+                guard.control.notify(if next.on { "辅助模型：开" } else { "辅助模型：关" });
+            }
+            state::save_ui_aux(session_dir, &next);
+        }
+    }
+    let picked = if config.ready() {
+        format!("{} · {}", config.provider, config.model_id)
+    } else {
+        "未选".to_string()
+    };
+    v.kv("当前", &picked);
+    v.y += 4.0;
+
+    v.title("点一行设为辅助模型");
+    if snap.control.models.is_empty() {
+        v.para("内核还没回读模型表（未连接或凭据缺失）。", 11.5, v.faint());
+    } else {
+        let models: Vec<crate::state::ModelOption> = snap.control.models.iter().cloned().collect();
+        for (index, model) in models.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 24.0));
+            let active = config.provider == model.provider && config.model_id == model.model_id;
+            if active {
+                v.painter.rect_filled(row, theme::corner(6.0), theme::color(v.t.palette.bg_selected));
+            }
+            let color = if active { theme::color(v.t.palette.accent_strong) } else { v.ink() };
+            text(v.painter, row.left() + 8.0, row.top() + 4.0, 11.5, color, &model.name);
+            text(v.painter, row.right() - 92.0, row.top() + 5.0, 10.5, v.faint(), &model.provider);
+            if !active
+                && v.ui
+                    .interact(row, egui::Id::new(("rpiforge-settings-aux-model", index)), egui::Sense::click())
+                    .clicked()
+            {
+                if let Some(shared) = shared {
+                    let mut next = config.clone();
+                    next.provider = model.provider.clone();
+                    next.model_id = model.model_id.clone();
+                    if let Ok(mut guard) = shared.lock() {
+                        guard.control.aux = next.clone();
+                        guard.control.notify(format!("辅助模型：{}", model.model_id));
+                    }
+                    state::save_ui_aux(session_dir, &next);
+                }
+            }
+            v.y += 26.0;
+        }
+    }
+    v.y += 4.0;
+
+    v.title("给当前会话生成标题");
+    if v.button("aux-title", "用辅助模型生成") {
+        let session: String = v
+            .ui
+            .ctx()
+            .data(|d| d.get_temp(egui::Id::new("rpiforge-active-session")))
+            .unwrap_or_default();
+        let prompt = snap
+            .messages
+            .iter()
+            .find(|message| matches!(message.role, crate::state::Role::User))
+            .map(|message| message.text.clone())
+            .unwrap_or_default();
+        let mut problem: Option<String> = None;
+        if session.is_empty() {
+            problem = Some("没有打开的会话".to_string());
+        } else if prompt.trim().is_empty() {
+            problem = Some("这个会话还没有你的消息".to_string());
+        } else if !config.ready() {
+            problem = Some("还没选辅助模型".to_string());
+        }
+        if let Some(problem) = problem {
+            if let Some(shared) = shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notify(format!("辅助模型：{problem}"));
+                }
+            }
+        } else if let Some((base, key)) = crate::envprobe::provider_auth(&config.provider) {
+            crate::auxmodel::spawn_title_job(
+                session_dir.to_path_buf(),
+                session,
+                base,
+                key,
+                config.model_id.clone(),
+                prompt,
+                shared.cloned(),
+            );
+        } else if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.notify(format!("辅助模型：{} 不在 models.json 里", config.provider));
+            }
+        }
+    }
+    v.y += 2.0;
+    v.gap("生成走 OpenAI 兼容的 /chat/completions，后台线程发、绝不等网络，只支持 http:// 端点（https 要 TLS 栈，本机没引）；结果写壳侧 titles.json 并进通知中心。Web 侧 Aux 还管生图与决策模型——本机没有这两个通道，所以只接标题这一条。");
+}
+
 fn section_provider(v: &mut Cursor, snap: &Snapshot) {
     v.title("内核读的配置");
     match crate::envprobe::models_json_path() {
@@ -868,7 +980,7 @@ const HELP_GROUPS: &[Group] = &[
         items: &[
             ("Plugins", "插件面板：查看扩展与内核包命令（本机只读）。"),
             ("Agents", "子代理面板：每个子任务的输入、工具调用与产出。"),
-            ("Skills / MCP", "技能库与 MCP 服务（内核无对应命令，未接）。"),
+            ("Skills / MCP", "技能库（已接：扫四个技能目录，只读）；MCP 服务（内核无对应命令，未接）。"),
             ("底部四颗", "插件 / Agents / 设置 / 帮助；设置菜单共 11 项，逐项写着接没接。"),
         ],
     },
@@ -876,8 +988,8 @@ const HELP_GROUPS: &[Group] = &[
         title: "设置项",
         items: &[
             ("Models", "选模型、看思考强度支持情况（已接内核）。"),
-            ("Auto / Aux / Provider", "路由、辅助模型、自定义 Provider（内核缺命令，未接）。"),
-            ("Dev / Extensions / Skills", "开发环境、扩展总览、技能库（缺宿主实现，未接）。"),
+            ("Auto / Aux / Provider", "Auto 路由（壳侧规则，发送前切模型）；Aux 辅助模型（标题生成）；Provider（读 models.json 真实 provider 表）。"),
+            ("Dev / Extensions / Skills", "工具链探测（已接）；内置浏览器权限（无宿主，未接）；扩展目录与 UI 请求（已接）；技能库（已接，只读）。"),
             ("状态栏", "引擎状态、模型、权限档、思考强度、Token / 费用 / 工具调用。"),
         ],
     },

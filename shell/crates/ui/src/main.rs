@@ -11,6 +11,7 @@
 
 mod assets;
 mod auto;
+mod auxmodel;
 mod bg;
 mod composer;
 mod controls;
@@ -71,6 +72,8 @@ struct Args {
     selftest: bool,
     /// 启动即打开设置弹窗到某个分区（截金图 / 核对分区内容用）
     settings: Option<String>,
+    /// 联调入口：用配置好的辅助模型生成一条标题并打印
+    aux_title: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
     /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
@@ -95,6 +98,7 @@ fn parse_args() -> Args {
         journal: false,
         selftest: false,
         settings: None,
+        aux_title: None,
         fleet_smoke: false,
         where_kernel: false,
     };
@@ -157,6 +161,10 @@ fn parse_args() -> Args {
             }
             "--settings" => {
                 args.settings = value;
+                i += 2;
+            }
+            "--aux-title" => {
+                args.aux_title = value;
                 i += 2;
             }
             "--fleet-smoke" => {
@@ -561,6 +569,13 @@ impl eframe::App for App {
         }
 
         // 实际窗口尺寸：布局按它分配多出来的宽（给画布）与高（给转录区）
+        // 当前会话 id：设置里的辅助模型（生成标题）要知道写哪一个会话
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("rpiforge-active-session"),
+                self.active.clone().unwrap_or_default(),
+            )
+        });
         let frame_rect = ui.max_rect();
         shell::set_viewport(frame_rect.width(), frame_rect.height());
         let draw_start = Instant::now();
@@ -930,12 +945,31 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // 联调入口：真发一次辅助模型请求（成功打印标题，失败照实打印原因）
+    if let Some(text) = args.aux_title.clone() {
+        let config = state::load_ui_aux(&session_dir);
+        if !config.ready() {
+            eprintln!("还没配辅助模型：设置 → Aux 里选一个模型");
+            return Ok(());
+        }
+        let Some((base, key)) = envprobe::provider_auth(&config.provider) else {
+            eprintln!("{} 不在 models.json 的 provider 表里", config.provider);
+            return Ok(());
+        };
+        match auxmodel::fetch_title(&base, &key, &config.model_id, &text) {
+            Ok(title) => println!("{title}"),
+            Err(error) => eprintln!("辅助模型失败：{error}"),
+        }
+        return Ok(());
+    }
+
     let shared = state::UiState::shared(session_dir.clone());
     // 场景与 provider 表：私密闸门要用真实 provider 表，启动就装进状态（只读，不写内核配置）
     if let Ok(mut guard) = shared.lock() {
         guard.control.providers = std::sync::Arc::new(envprobe::providers());
         guard.control.scene_private = state::load_ui_scene(&session_dir);
         guard.control.auto = state::load_ui_auto(&session_dir);
+        guard.control.aux = state::load_ui_aux(&session_dir);
     }
     if args.stress > 0 {
         // 性能测量：合成 N 条消息（每 7 条插一个代码块，覆盖代码渲染路径）

@@ -1,17 +1,30 @@
 {
-  "$comment": "当前剩余两块活。路径互不重叠：rail 只管右栏模块，transcript 只管转录/Composer 模块；接线由主 Agent 合并后统一做。",
+  "$comment": "设置与消息队列已接完（见 0004-ui-scope.md）。剩下这些是「要么缺宿主、要么缺内核能力」，不是接线活。",
   "tasks": [
     {
-      "name": "rail",
-      "paths": ["shell/crates/ui/src/rail.rs"],
-      "brief": "在 D:/Pi/RPiForge 里新建 shell/crates/ui/src/rail.rs：把原生外壳右侧图标栏（x 845..890，y 36..880）从 shell.rs 抽成独立模块，并补上当前缺的元素。已知：web 在 css x846..861.5 / y89..141 有约 140 个暗像素，原生只有 x860..861.5（图标本身已对齐）。用 ./target/debug/rpiforge-golden.exe ink --manifest shell/ui/goldens/selfcheck.json --golden build/golden/cross/golden --actual build/golden/cross/actual --rect 846,80,862,160 量出 web 的精确包围盒，再用 build/probe-rail.js（node scripts/golden/capture.mjs --out build/golden/actual --js build/probe-rail.js --scene shell-light）查该区域 DOM 里到底是什么（按钮背景/边框/选中指示条）。只写模块与必要的 probe 脚本，不要改 shell.rs / main.rs。",
-      "verify": ["cargo build -p rpiforge-ui"]
+      "name": "mcp",
+      "brief": "MCP 服务管理：内核 v0.36.0 没有 MCP 命令，要先在内核侧落 MCP 客户端；壳只能做只读展示。",
+      "verify": []
     },
     {
-      "name": "transcript-composer",
-      "paths": ["shell/crates/ui/src/transcript.rs", "shell/crates/ui/src/composer.rs"],
-      "brief": "在 D:/Pi/RPiForge 里新建两个模块：transcript.rs（转录列表：消息卡片、代码块、工具调用行）与 composer.rs（输入卡交互态：焦点、快捷键提示、发送键可用/禁用）。几何与颜色全部照 Web 侧 DOM 快照（build/golden/actual/dom-shell-light.json 与 capture --js 的结果）与 rpiforge_theme 令牌，不写字面量。本阶段只做「空态」：转录区为空时的占位与 Composer 的两种状态（禁用/可用），不接内核事件。不要改 shell.rs / main.rs。",
-      "verify": ["cargo build -p rpiforge-ui"]
+      "name": "browser-automation",
+      "brief": "内置浏览器（读取 / 交互）与 Dev 分区两颗权限开关：需要 webview 宿主 + 浏览器驱动子系统，egui 栈里没有。",
+      "verify": []
+    },
+    {
+      "name": "skills-install",
+      "brief": "技能安装 / 停用：要写内核技能目录并让内核重载技能表，属于内核改动（本项目铁律：内核零改动）。",
+      "verify": []
+    },
+    {
+      "name": "orchestrator-flows",
+      "brief": "orchestrator 标签目前只列 git worktree；worker 派发 / 合并任务流要接 orchestrator crate 的运行时。",
+      "verify": []
+    },
+    {
+      "name": "https-aux",
+      "brief": "辅助模型的 https 端点（现在只有 http://）：要引 TLS 栈（rustls + webpki-roots）或复用 reqwest。",
+      "verify": []
     }
   ]
 }
