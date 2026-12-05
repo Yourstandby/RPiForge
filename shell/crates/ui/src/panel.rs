@@ -86,6 +86,10 @@ pub fn urls_from_messages(messages: &[crate::state::Message]) -> Vec<String> {
 
 /// 图标栏下标 → 面板名（与 FilePanel 的 PANEL_TABS 一致）
 pub fn label(index: usize) -> &'static str {
+    crate::i18n::t(label_raw(index))
+}
+
+fn label_raw(index: usize) -> &'static str {
     match index {
         0 => "新建",
         1 => "文件",
@@ -173,11 +177,11 @@ pub fn draw(
             row("最近", if snap.last_event.is_empty() { "-" } else { &snap.last_event }, faint, &mut y);
             row("待批准", &snap.control.pending_io.len().to_string(), faint, &mut y);
             y += 4.0;
-            text(painter, left, y, 10.5, faint, "内核");
+            text(painter, left, y, 10.5, faint, crate::i18n::t("内核"));
             y += 16.0;
             text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(&info.kernel, 44));
             y += 16.0;
-            text(painter, left, y, 10.5, faint, "会话目录");
+            text(painter, left, y, 10.5, faint, crate::i18n::t("会话目录"));
             y += 16.0;
             text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(&info.session_dir, 44));
         }
@@ -378,7 +382,7 @@ pub fn draw(
                         .unwrap_or(false);
                     let fill = if hover { p.bg_hover } else { p.bg_subtle };
                     painter.rect_filled(btn, theme::corner(5.0), theme::color(fill));
-                    text(painter, btn.left() + 12.0, btn.top() + 1.0, 10.0, ink, "合并");
+                    text(painter, btn.left() + 12.0, btn.top() + 1.0, 10.0, ink, crate::i18n::t("合并"));
                     if ui
                         .interact(btn, egui::Id::new(("rpiforge-orch-merge", &worker.id)), egui::Sense::click())
                         .clicked()
@@ -610,7 +614,7 @@ pub fn draw(
                         painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_hover));
                     }
                     text(painter, left + 8.0, y, 10.5, if hover { ink } else { muted }, command);
-                    text(painter, rect.right() - 40.0, y, 10.0, faint, "调用");
+                    text(painter, rect.right() - 40.0, y, 10.0, faint, crate::i18n::t("调用"));
                     if ui
                         .interact(row, egui::Id::new(("rpiforge-panel-pkg", index)), egui::Sense::click())
                         .clicked()
@@ -671,17 +675,17 @@ mod tests {
     #[test]
     fn 面板名与_piforge_标签一致() {
         let expected = [
-            (1, "文件"),
+            (1, crate::i18n::t("文件")),
             (2, "Git"),
             (3, "浏览器"),
             (4, "进程"),
-            (5, "终端"),
-            (6, "监控"),
-            (7, "舰队"),
-            (8, "服务网格"),
-            (9, "编排"),
-            (10, "插件"),
-            (11, "Agents"),
+            (5, crate::i18n::t("终端")),
+            (6, crate::i18n::t("监控")),
+            (7, crate::i18n::t("舰队")),
+            (8, crate::i18n::t("服务网格")),
+            (9, crate::i18n::t("编排")),
+            (10, crate::i18n::t("插件")),
+            (11, crate::i18n::t("Agents")),
         ];
         for (index, name) in expected {
             assert_eq!(label(index), name, "第 {index} 项");

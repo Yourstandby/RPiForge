@@ -797,8 +797,8 @@ pub fn apply(
         let deny = Rect::from_min_size(pos2(card.right() - 78.0, card.top() + 10.0), vec2(62.0, 24.0));
         painter.rect_filled(allow, theme::corner(6.0), theme::color(p.accent));
         painter.rect_filled(deny, theme::corner(6.0), theme::color(p.bg_selected));
-        text(&painter, allow.left() + 18.0, allow.top() + 4.0, 12.0, egui::Color32::WHITE, "允许");
-        text(&painter, deny.left() + 18.0, deny.top() + 4.0, 12.0, theme::color(p.ink_muted), "拒绝");
+        text(&painter, allow.left() + 18.0, allow.top() + 4.0, 12.0, egui::Color32::WHITE, crate::i18n::t("允许"));
+        text(&painter, deny.left() + 18.0, deny.top() + 4.0, 12.0, theme::color(p.ink_muted), crate::i18n::t("拒绝"));
         if ui.interact(allow, egui::Id::new("rpiforge-io-allow"), egui::Sense::click()).clicked() {
             if let Some(handle) = handle {
                 handle.answer_io(first.id.clone(), true);

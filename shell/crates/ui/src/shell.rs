@@ -373,7 +373,7 @@ pub fn draw(
             painter.rect_filled(nb, theme::corner(8.0), theme::color(p.bg_elevated));
             painter.rect_stroke(nb, theme::corner(8.0), egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
             // 按钮里的加号图标由 icons.rs 按真实 path 画（这里再画一遍就是双重绘制）
-            text_b(&painter, 92.0, 56.0, 14.0, ink, "新建会话");
+            text_b(&painter, 92.0, 56.0, 14.0, ink, crate::i18n::t("新建会话"));
             // Web 里这是 <button>：点了开新会话（空转录 + 新内核会话）
             if ui.interact(nb, egui::Id::new("sidebar-new-session"), egui::Sense::click()).clicked() {
                 new_session = true;
@@ -391,7 +391,7 @@ pub fn draw(
                     .margin(egui::Margin::symmetric(0, 0)),
             );
             if filter.is_empty() && !search.has_focus() {
-                text(&painter, 38.0, 98.0, 12.5, faint, "搜索项目和会话…");
+                text(&painter, 38.0, 98.0, 12.5, faint, crate::i18n::t("搜索项目和会话…"));
             }
             // 清除按钮：有内容才出现（空输入框时与基线一致）
             if !filter.is_empty() {
@@ -405,7 +405,7 @@ pub fn draw(
                     filter.clear();
                 }
             }
-            text_b(&painter, 12.0, 136.0, 11.0, faint, "项目");
+            text_b(&painter, 12.0, 136.0, 11.0, faint, crate::i18n::t("项目"));
             if sessions.is_empty() {
                 // 空侧栏提示框：DOM 量到 (8,168) 243×38
                 let empty_proj = Rect::from_min_size(pos2(8.0, 168.0), vec2(243.0, 38.0));
@@ -807,11 +807,11 @@ pub fn draw(
             );
             // 选中项 = 粗体 ink，未选中 = 灰字（Web：选中 font-medium，未选中 text-[#8B93A1]）
             if collab {
-                text_center(&painter, 736.0, 48.0, 11.0, RAW_COLLAB_FG, "单 Agent");
-                text_b(&painter, 774.0, 48.0, 11.0, ink, "协作");
+                text_center(&painter, 736.0, 48.0, 11.0, RAW_COLLAB_FG, crate::i18n::t("单 Agent"));
+                text_b(&painter, 774.0, 48.0, 11.0, ink, crate::i18n::t("协作"));
             } else {
-                text_center(&painter, seg.center().x, 48.0, 11.0, ink, "单 Agent");
-                text(&painter, 771.0, 48.0, 11.0, RAW_COLLAB_FG, "协作");
+                text_center(&painter, seg.center().x, 48.0, 11.0, ink, crate::i18n::t("单 Agent"));
+                text(&painter, 771.0, 48.0, 11.0, RAW_COLLAB_FG, crate::i18n::t("协作"));
             }
 
             let canvas = Rect::from_min_size(
