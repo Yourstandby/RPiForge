@@ -99,6 +99,19 @@ pub struct ModelOption {
     pub name: String,
 }
 
+/// 内核运行统计（get_stats）：token 用量、费用、操作计数、缓存命中率。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub total_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_total: f64,
+    pub messages: u64,
+    pub operations: u64,
+    pub compactions: u64,
+    pub retries: u64,
+    pub cache_hit: Option<f64>,
+}
+
 /// 内核回报的上下文占用（get_state.context）。压缩前后的唯一可观测量。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ContextInfo {
@@ -141,6 +154,12 @@ pub struct Control {
     pub notice: Option<(String, Instant)>,
     /// 最近 30 条事件类型（新的在前），事件面板用
     pub recent_events: Arc<Vec<String>>,
+    /// 运行统计（token / 费用 / 操作数）
+    pub stats: Option<Stats>,
+    /// 包命令清单（list_package_commands）：插件面板用
+    pub package_commands: Arc<Vec<String>>,
+    /// 通知中心：最近 20 条提示（新的在前）
+    pub notices: Arc<Vec<(String, Instant)>>,
     /// 完成提示音开关（壳侧偏好，不下发内核）
     pub sound: bool,
     /// 内核跑完一轮的次数（agent_settled），界面拿它和自己记住的值比来决定响不响
@@ -178,6 +197,9 @@ impl Default for Control {
             compacting: false,
             notice: None,
             recent_events: Arc::new(Vec::new()),
+            stats: None,
+            package_commands: Arc::new(Vec::new()),
+            notices: Arc::new(Vec::new()),
             sound: false,
             beeps: 0,
             io_tier: crate::fileio::Tier::ReadOnly,
@@ -187,6 +209,16 @@ impl Default for Control {
 }
 
 impl Control {
+    /// 发一条提示：既当浮层 toast（最新一条），也进通知中心（最近 20 条）
+    pub fn notify(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let at = Instant::now();
+        self.notice = Some((text.clone(), at));
+        let list = Arc::make_mut(&mut self.notices);
+        list.insert(0, (text, at));
+        list.truncate(20);
+    }
+
     /// 状态行右侧的附注：出错 > 正在切换 > 正在压缩 > 一次性提示。都空就不画，基线画面不变。
     pub fn note(&self) -> Option<&str> {
         if let Some(error) = &self.error {

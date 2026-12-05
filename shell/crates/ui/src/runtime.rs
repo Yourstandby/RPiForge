@@ -304,10 +304,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                 read_back(&session, &state).await;
                                 if let Ok(mut guard) = state.lock() {
                                     guard.control.compacting = false;
-                                    guard.control.notice = Some((
+                                    guard.control.notify(
                                         if accepted { "压缩已受理".to_string() } else { "压缩被内核拒绝".to_string() },
-                                        std::time::Instant::now(),
-                                    ));
+                                        );
                                 }
                             }
                             Err(error) => {
@@ -333,10 +332,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                     guard.control.io_tier = tier;
                                     guard.control.pending = None;
                                     guard.control.error = None;
-                                    guard.control.notice = Some((
+                                    guard.control.notify(
                                         format!("文件权限：{}", tier.label()),
-                                        std::time::Instant::now(),
-                                    ));
+                                        );
                                 }
                             }
                             Err(error) => set_control_error(&state, error.to_string()),
@@ -364,10 +362,9 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                             let _ = session.call(reply).await;
                         }
                         if let Ok(mut guard) = state.lock() {
-                            guard.control.notice = Some((
+                            guard.control.notify(
                                 format!("{}：{}", if allow { "已允许" } else { "已拒绝" }, pending.summary),
-                                std::time::Instant::now(),
-                            ));
+                                );
                         }
                     }
                 }
@@ -403,6 +400,31 @@ async fn read_back(session: &RpcSession, state: &Shared) {
         Ok(value) => crate::controls::parse_available_levels(&value),
         Err(_) => Vec::new(),
     };
+    // 运行统计（token / 费用 / 操作数）：monitor 面板与状态行用
+    let stats = match session.call(json!({ "type": "get_stats" })).await {
+        Ok(value) => {
+            let data = value.get("data").unwrap_or(&value);
+            Some(crate::state::Stats {
+                total_tokens: data.get("totalTokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                cached_tokens: data.get("cachedTokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                cost_total: data.get("costTotal").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                messages: data.get("messageCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                operations: data.get("operationCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                compactions: data.get("compactionCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                retries: data.get("retryCount").and_then(|v| v.as_u64()).unwrap_or(0),
+                cache_hit: data.get("cacheHitRatio").and_then(|v| v.as_f64()),
+            })
+        }
+        Err(_) => None,
+    };
+    // 包命令（插件面板）：内核装了包才有内容，空表也是真实状态
+    let package_commands = match session.call(json!({ "type": "list_package_commands" })).await {
+        Ok(value) => {
+            let data = value.get("data").unwrap_or(&value);
+            crate::controls::parse_tool_list(data.get("commands"))
+        }
+        Err(_) => Vec::new(),
+    };
     let models = match session.call(json!({ "type": "get_available_models" })).await {
         Ok(value) => crate::controls::parse_available_models(&value),
         Err(_) => Vec::new(),
@@ -428,7 +450,10 @@ async fn read_back(session: &RpcSession, state: &Shared) {
         // 计划模式的选中态只看内核回读：等于只读子集才算开着
         guard.control.plan_mode = crate::controls::plan_mode_active(&active_tools);
         guard.control.active_tools = Arc::new(active_tools);
+        guard.control.stats = stats;
+        guard.control.package_commands = Arc::new(package_commands);
         guard.control.pending = None;
+        guard.control.notify("");
     }
 }
 

@@ -634,10 +634,8 @@ pub fn apply(
         if let Some(shared) = shared {
             if let Ok(mut guard) = shared.lock() {
                 guard.control.sound = !guard.control.sound;
-                guard.control.notice = Some((
-                    if guard.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() },
-                    std::time::Instant::now(),
-                ));
+                let text_value = if guard.control.sound { "完成提示音：开" } else { "完成提示音：关" };
+                guard.control.notify(text_value);
             }
         }
     }

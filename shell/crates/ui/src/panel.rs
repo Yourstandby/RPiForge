@@ -118,12 +118,53 @@ pub fn draw(
             row("排版块", &info.blocks.to_string(), muted, &mut y);
             row("总高", &format!("{:.0}px", info.total_h), faint, &mut y);
             row("流式中", if snap.running() { "是" } else { "否" }, faint, &mut y);
+            if let Some(stats) = snap.control.stats {
+                row("累计 token", &format!("{:.1}k", stats.total_tokens as f64 / 1000.0), muted, &mut y);
+                if let Some(hit) = stats.cache_hit {
+                    row("缓存命中", &format!("{:.0}%", hit * 100.0), faint, &mut y);
+                }
+                if stats.cost_total > 0.0 {
+                    row("费用", &format!("USD {:.4}", stats.cost_total), muted, &mut y);
+                }
+                row("操作", &stats.operations.to_string(), faint, &mut y);
+                row("重试/压缩", &format!("{} / {}", stats.retries, stats.compactions), faint, &mut y);
+            }
             y += 6.0;
+            text(painter, left, y, 10.5, faint, &format!("通知（最近 {} 条）", snap.control.notices.len()));
+            y += 16.0;
+            for (text_value, _) in snap.control.notices.iter().take(5) {
+                text(painter, left + 8.0, y, 10.5, muted, text_value);
+                y += 15.0;
+            }
+            y += 4.0;
             text(painter, left, y, 10.5, faint, &format!("最近事件（共 {} 条）", snap.events));
             y += 16.0;
-            for event in snap.control.recent_events.iter().take(10) {
+            for event in snap.control.recent_events.iter().take(6) {
                 text(painter, left + 8.0, y, 10.5, muted, event);
                 y += 15.0;
+            }
+        }
+        10 => {
+            // 插件：内核的包命令 + 壳自己的桌面工具
+            text(painter, left, y, 11.0, faint, &format!("包命令 {} 个", snap.control.package_commands.len()));
+            y += 18.0;
+            if snap.control.package_commands.is_empty() {
+                text(painter, left + 8.0, y, 10.5, muted, "内核没装任何包命令（list_package_commands 返回空）");
+                y += 16.0;
+                text(painter, left + 8.0, y, 10.5, faint, "装包后会列在这里；调用入口还没做（要权限与确认）");
+                y += 16.0;
+            } else {
+                for command in snap.control.package_commands.iter().take(10) {
+                    text(painter, left + 8.0, y, 10.5, muted, command);
+                    y += 16.0;
+                }
+            }
+            y += 6.0;
+            text(painter, left, y, 11.0, faint, "壳提供的桌面工具");
+            y += 18.0;
+            for tool in ["desktop_open_url", "desktop_clipboard_read", "desktop_clipboard_write", "desktop_notify"] {
+                text(painter, left + 8.0, y, 10.5, muted, tool);
+                y += 16.0;
             }
         }
         other => {

@@ -186,6 +186,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => failures.push(format!("configure_external_tools 被拒绝：{error}")),
     }
 
+    // 面板要用到的两条：包命令清单与运行统计（plugins / processes 面板）
+    match session.call(json!({ "type": "list_package_commands" })).await {
+        Ok(value) => {
+            let text = serde_json::to_string(&value).unwrap_or_default();
+            let head: String = text.chars().take(300).collect();
+            println!("list_package_commands: {head}");
+        }
+        Err(error) => println!("list_package_commands 失败：{error}"),
+    }
+    match session.call(json!({ "type": "get_stats" })).await {
+        Ok(value) => {
+            let text = serde_json::to_string(&value).unwrap_or_default();
+            let head: String = text.chars().take(300).collect();
+            println!("get_stats: {head}");
+        }
+        Err(error) => println!("get_stats 失败：{error}"),
+    }
+
     match session.call(json!({ "type": "compact" })).await {
         Ok(value) => println!("compact 回包: {}", serde_json::to_string(&value).unwrap_or_default()),
         Err(error) => println!("compact 被拒绝（占位 key 无真模型，形状仍已核对）：{error}"),

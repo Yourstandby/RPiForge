@@ -511,10 +511,9 @@ impl eframe::App for App {
             let saved = crate::sessions::save_title(&self.session_dir, &id, &title).is_ok();
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.control.notice = Some((
+                    guard.control.notify(
                         if saved { format!("已重命名为「{title}」") } else { "重命名失败".to_string() },
-                        std::time::Instant::now(),
-                    ));
+                        );
                 }
             }
             let _ = saved;
@@ -523,10 +522,9 @@ impl eframe::App for App {
             let removed = std::fs::remove_file(&file).is_ok();
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.control.notice = Some((
+                    guard.control.notify(
                         if removed { "已删除该会话".to_string() } else { "删除失败（文件被占用？）".to_string() },
-                        std::time::Instant::now(),
-                    ));
+                        );
                 }
             }
             if removed {
