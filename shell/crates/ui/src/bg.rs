@@ -41,6 +41,10 @@ pub enum Job {
     FsAction { op: FsOp, path: PathBuf, to: Option<PathBuf> },
     /// 最近提交（git log --oneline）
     Log(PathBuf),
+    /// 分支列表（git branch --format）
+    Branches(PathBuf),
+    /// 内容搜索（git grep -n）
+    Grep { cwd: PathBuf, query: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +52,8 @@ pub enum FsOp {
     Create,
     Rename,
     Delete,
+    /// 拖到目录里：path → to（目录）
+    Move,
 }
 
 impl FsOp {
@@ -56,6 +62,7 @@ impl FsOp {
             FsOp::Create => "新建",
             FsOp::Rename => "重命名",
             FsOp::Delete => "删除",
+            FsOp::Move => "移动",
         }
     }
 }
@@ -68,6 +75,10 @@ pub struct BgView {
     pub files: Arc<Vec<String>>,
     pub preview: Option<Arc<String>>,
     pub log: Arc<Vec<String>>,
+    pub branches: Arc<Vec<String>>,
+    /// 内容搜索结果（"路径:行号:内容"）与它对应的查询串
+    pub grep: Arc<Vec<String>>,
+    pub grep_query: Option<String>,
     pub journal: String,
     /// 最近一次写操作的结果（4 秒内有效）
     pub last_action: Option<String>,
@@ -82,6 +93,9 @@ impl Data {
             files: self.files.clone(),
             preview: self.preview.as_ref().map(|(_, text)| text.clone()),
             log: self.log.clone(),
+            branches: self.branches.clone(),
+            grep: self.grep.clone(),
+            grep_query: self.grep_query.clone(),
             journal: self.journal.clone(),
             last_action: self
                 .last_action
@@ -115,6 +129,11 @@ pub struct Data {
     pub preview_at: Option<Instant>,
     pub log: Arc<Vec<String>>,
     pub log_at: Option<Instant>,
+    pub branches: Arc<Vec<String>>,
+    pub branches_at: Option<Instant>,
+    pub grep: Arc<Vec<String>>,
+    pub grep_query: Option<String>,
+    pub grep_at: Option<Instant>,
     pub journal: String,
     pub journal_at: Option<Instant>,
     /// 最近一次写操作的结果（toast 用）
@@ -175,6 +194,11 @@ impl Background {
                 preview_at: guard.preview_at,
                 log: guard.log.clone(),
                 log_at: guard.log_at,
+                branches: guard.branches.clone(),
+                branches_at: guard.branches_at,
+                grep: guard.grep.clone(),
+                grep_query: guard.grep_query.clone(),
+                grep_at: guard.grep_at,
                 journal: guard.journal.clone(),
                 journal_at: guard.journal_at,
                 jobs: guard.jobs,
@@ -202,6 +226,10 @@ impl Background {
                 Job::Reveal(_) => true,
                 Job::FsAction { .. } => true,
                 Job::Log(_) => !fresh(guard.log_at, GIT_TTL),
+                Job::Branches(_) => !fresh(guard.branches_at, GIT_TTL),
+                Job::Grep { query, .. } => {
+                    guard.grep_query.as_deref() != Some(query.as_str()) || !fresh(guard.grep_at, FILES_TTL)
+                }
             }
         };
         if !stale {
@@ -230,6 +258,8 @@ fn kind(job: &Job) -> u8 {
         Job::Reveal(_) => 6,
         Job::FsAction { .. } => 7,
         Job::Log(_) => 8,
+        Job::Branches(_) => 9,
+        Job::Grep { .. } => 10,
     }
 }
 
@@ -294,6 +324,14 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                     None => Err("缺少目标路径".to_string()),
                 },
                 FsOp::Delete => std::fs::remove_file(&path).map_err(|error| error.to_string()),
+            FsOp::Move => match &to {
+                // 拖到目录里：保留原文件名
+                Some(dir) => {
+                    let target = dir.join(path.file_name().unwrap_or_default());
+                    std::fs::rename(&path, target).map_err(|error| error.to_string())
+                }
+                None => Err("缺少目标目录".to_string()),
+            },
             };
             if let Ok(mut guard) = shared.lock() {
                 guard.files_at = None;
@@ -325,6 +363,49 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                     .spawn()
             };
             if let Ok(mut guard) = shared.lock() {
+                guard.jobs += 1;
+            }
+        }
+        Job::Branches(cwd) => {
+            let branches = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(["branch", "--format=%(refname:short)%(if)%(HEAD)%(then)*%(end)"])
+                .output()
+                .ok()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .map(str::to_string)
+                        .filter(|line| !line.trim().is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Ok(mut guard) = shared.lock() {
+                guard.branches = Arc::new(branches);
+                guard.branches_at = Some(Instant::now());
+                guard.jobs += 1;
+            }
+        }
+        Job::Grep { cwd, query } => {
+            let hits = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(["grep", "-n", "--no-color", "-I", "-m", "3", "-e", &query])
+                .output()
+                .ok()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .take(200)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Ok(mut guard) = shared.lock() {
+                guard.grep = Arc::new(hits);
+                guard.grep_query = Some(query);
+                guard.grep_at = Some(Instant::now());
                 guard.jobs += 1;
             }
         }

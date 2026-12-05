@@ -353,6 +353,7 @@ impl eframe::App for App {
             self.background.request(bg::Job::Files(self.cwd.clone()));
             self.background.request(bg::Job::Journal(self.session_dir.clone()));
             self.background.request(bg::Job::Log(self.cwd.clone()));
+            self.background.request(bg::Job::Branches(self.cwd.clone()));
             // 界面积累的请求（点文件看预览、返回列表）
             let requests: Vec<bg::Job> = ctx
                 .data(|d| d.get_temp(bg::request_id()))

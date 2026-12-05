@@ -106,6 +106,10 @@ pub struct Actions {
     pub rename: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// 删除（已二次确认）
     pub delete: Option<std::path::PathBuf>,
+    /// 拖到目录里：(源, 目标目录)
+    pub mv: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// 内容搜索（git grep）
+    pub grep: Option<String>,
 }
 
 /// 内联编辑的状态：做什么、输入框内容、作用对象
@@ -126,6 +130,14 @@ pub fn selected_id() -> egui::Id {
 
 pub fn armed_delete_id() -> egui::Id {
     egui::Id::new("rpiforge-files-armed-delete")
+}
+
+pub fn content_mode_id() -> egui::Id {
+    egui::Id::new("rpiforge-files-content-mode")
+}
+
+pub fn drag_source_id() -> egui::Id {
+    egui::Id::new("rpiforge-files-drag-source")
 }
 
 /// 路径 → git 状态短码（树里画状态点用）。同一路径多段（已暂存+未暂存）取第一个。
@@ -158,6 +170,7 @@ pub fn draw_tab(
     all: &[String],
     preview: Option<&str>,
     statuses: &std::collections::HashMap<String, char>,
+    grep: &[String],
 ) -> Actions {
     let mut actions = Actions::default();
     let p = t.palette;
@@ -169,6 +182,9 @@ pub fn draw_tab(
     let selected: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(selected_id()));
     let armed: Option<std::path::PathBuf> = ui.ctx().data(|d| d.get_temp(armed_delete_id()));
     let mut editing: Option<Editing> = ui.ctx().data(|d| d.get_temp(editing_id()));
+    let content_mode: bool = ui.ctx().data(|d| d.get_temp(content_mode_id())).unwrap_or(false);
+    let mut drag_source: Option<std::path::PathBuf> =
+        ui.ctx().data(|d| d.get_temp(drag_source_id()));
     let mut collapsed: Vec<String> = ui.ctx().data(|d| d.get_temp(collapsed_id())).unwrap_or_default();
 
 
@@ -219,7 +235,24 @@ pub fn draw_tab(
             .margin(egui::Margin::symmetric(0, 0)),
     );
     if query.is_empty() {
-        text(painter, box_rect.left() + 8.0, box_rect.top() + 6.0, 12.0, faint, "过滤文件…");
+        text(
+            painter,
+            box_rect.left() + 8.0,
+            box_rect.top() + 6.0,
+            12.0,
+            faint,
+            if content_mode { "在文件内容里搜…" } else { "过滤文件…" },
+        );
+    }
+    // 「文件名 / 内容」切换（内容搜索走 git grep，在后台线程跑）
+    let mode_btn = Rect::from_min_size(pos2(box_rect.right() - 44.0, box_rect.top() + 5.0), vec2(40.0, 18.0));
+    painter.rect_filled(mode_btn, theme::corner(4.0), theme::color(p.bg_selected));
+    text(painter, mode_btn.left() + 5.0, mode_btn.top() + 2.0, 10.5, muted, if content_mode { "内容" } else { "文件名" });
+    if ui.interact(mode_btn, egui::Id::new("rpiforge-files-mode"), egui::Sense::click()).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(content_mode_id(), !content_mode));
+    }
+    if content_mode && !query.trim().is_empty() {
+        actions.grep = Some(query.trim().to_string());
     }
     ui.ctx().data_mut(|d| d.insert_temp(query_id(), query.clone()));
 
@@ -307,7 +340,7 @@ pub fn draw_tab(
             match state.op {
                 crate::bg::FsOp::Create => actions.create = Some(target),
                 crate::bg::FsOp::Rename => actions.rename = Some((state.target.clone(), target)),
-                crate::bg::FsOp::Delete => {}
+                crate::bg::FsOp::Delete | crate::bg::FsOp::Move => {}
             }
             editing = None;
         } else if cancelled {
@@ -329,6 +362,44 @@ pub fn draw_tab(
         .filter(|path| needle.is_empty() || path.to_lowercase().contains(&needle))
         .cloned()
         .collect();
+    // 内容模式：直接列 git grep 的命中（path:line:text），点一行就在浮层里看那个文件
+    if content_mode {
+        text(
+            painter,
+            rect.left() + 12.0,
+            box_rect.bottom() + 8.0,
+            10.5,
+            faint,
+            &if query.trim().is_empty() {
+                "输入关键词，在文件内容里搜".to_string()
+            } else {
+                format!("{} 处命中", grep.len())
+            },
+        );
+        let mut y = box_rect.bottom() + 26.0;
+        for hit in grep.iter() {
+            if y + 15.0 > rect.bottom() - 6.0 {
+                break;
+            }
+            let mut parts = hit.splitn(3, ':');
+            let path = parts.next().unwrap_or_default();
+            let line = parts.next().unwrap_or_default();
+            let body = parts.next().unwrap_or_default().trim();
+            let row = Rect::from_min_size(pos2(rect.left() + 6.0, y - 1.0), vec2(rect.width() - 12.0, 16.0));
+            let resp = ui.interact(row, egui::Id::new(("rpiforge-grep", hit.as_str())), egui::Sense::click());
+            if resp.hovered() {
+                painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_hover));
+            }
+            text(painter, row.left() + 4.0, y, 10.5, theme::color(p.accent), &format!("{}:{}", crate::git::shorten(path, 20), line));
+            text(painter, row.left() + 150.0, y, 10.5, muted, &crate::git::shorten(body, 34));
+            if resp.clicked() {
+                actions.preview = Some(cwd.join(path));
+            }
+            y += 16.0;
+        }
+        return actions;
+    }
+
     let nodes = tree(&filtered, &collapsed);
     text(
         painter,
@@ -360,6 +431,16 @@ pub fn draw_tab(
             let arrow = if is_collapsed { "›" } else { "⌄" };
             text(painter, x - 10.0, y, 10.5, faint, arrow);
             text(painter, x, y, 11.0, theme::color(p.ink), &format!("{}/", node.name));
+            // 拖进来的文件落在本目录（松手才算）
+            if let Some(source) = &drag_source {
+                let hovered = ui.input(|i| i.pointer.hover_pos()).map(|p| hit.contains(p)).unwrap_or(false);
+                let released = ui.input(|i| i.pointer.any_released());
+                if hovered && released && source != &cwd.join(&node.path) {
+                    actions.mv = Some((source.clone(), cwd.join(&node.path)));
+                    drag_source = None;
+                    ui.ctx().data_mut(|d| d.insert_temp(drag_source_id(), Option::<std::path::PathBuf>::None));
+                }
+            }
             if resp.clicked() {
                 let mut next = collapsed.clone();
                 if is_collapsed {
@@ -380,6 +461,10 @@ pub fn draw_tab(
                 );
             }
             text(painter, x, y, 11.0, muted, &node.name);
+            if resp.drag_started() {
+                drag_source = Some(cwd.join(&node.path));
+                ui.ctx().data_mut(|d| d.insert_temp(drag_source_id(), drag_source.clone()));
+            }
             if resp.clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(selected_id(), Some(cwd.join(&node.path))));
                 actions.preview = Some(cwd.join(&node.path));
@@ -421,6 +506,28 @@ mod tests {
         assert!(names.contains(&"src"), "目录本身还在");
         assert!(!names.contains(&"main.rs"), "折叠后子文件不生成");
         assert!(names.contains(&"a.md"), "别的目录不受影响");
+    }
+
+    #[test]
+    fn grep_命中行能拆出路径行号与内容() {
+        let hit = "src/main.rs:42:    let x = 1;";
+        let mut parts = hit.splitn(3, ':');
+        assert_eq!(parts.next(), Some("src/main.rs"));
+        assert_eq!(parts.next(), Some("42"));
+        assert_eq!(parts.next(), Some("    let x = 1;"));
+        // 内容里再出现冒号也不能被切断
+        let with_colon = "a.rs:7:x: y: z";
+        let mut parts = with_colon.splitn(3, ':');
+        let _ = (parts.next(), parts.next());
+        assert_eq!(parts.next(), Some("x: y: z"));
+    }
+
+    #[test]
+    fn 拖进目录的目标是目录加原文件名() {
+        let source = Path::new("/repo/src/main.rs");
+        let dir = Path::new("/repo/docs");
+        let target = dir.join(source.file_name().unwrap());
+        assert_eq!(target, Path::new("/repo/docs/main.rs"));
     }
 
     #[test]

@@ -670,6 +670,7 @@ pub fn draw(
                         // 浮层 viewer 已经承担了看内容，面板内不再替换列表
                         None,
                         &statuses,
+                        &bg_view.grep,
                     );
                     // 取数请求写进队列，main 每帧统一派给后台线程
                     let mut requests: Vec<crate::bg::Job> = ui
@@ -708,6 +709,16 @@ pub fn draw(
                             to: None,
                         });
                     }
+                    if let Some((from, dir)) = actions.mv {
+                        requests.push(crate::bg::Job::FsAction {
+                            op: crate::bg::FsOp::Move,
+                            path: from,
+                            to: Some(dir),
+                        });
+                    }
+                    if let Some(query) = actions.grep {
+                        requests.push(crate::bg::Job::Grep { cwd: cwd.clone(), query });
+                    }
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(crate::bg::request_id(), requests));
                 }
@@ -725,12 +736,14 @@ pub fn draw(
                         cwd,
                         summary,
                         &bg_view.log,
+                        &bg_view.branches,
                     );
                     // 暂存 / 取消暂存 / 提交都派给后台线程（UI 线程不跑 git）
                     if actions.stage.is_some()
                         || actions.unstage.is_some()
                         || actions.commit.is_some()
                         || actions.discard.is_some()
+                        || actions.checkout.is_some()
                     {
                         let mut requests: Vec<crate::bg::Job> = ui
                             .ctx()
@@ -747,6 +760,12 @@ pub fn draw(
                             requests.push(crate::bg::Job::GitAction {
                                 cwd: cwd.clone(),
                                 args: vec!["restore".into(), "--staged".into(), "--".into(), path],
+                            });
+                        }
+                        if let Some(name) = actions.checkout {
+                            requests.push(crate::bg::Job::GitAction {
+                                cwd: cwd.clone(),
+                                args: vec!["checkout".into(), name],
                             });
                         }
                         if let Some(path) = actions.discard {

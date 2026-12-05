@@ -178,6 +178,8 @@ pub struct Actions {
     pub commit: Option<String>,
     /// 丢弃工作区改动（git restore -- <path>）
     pub discard: Option<String>,
+    /// 切分支（git checkout <name>）
+    pub checkout: Option<String>,
 }
 
 pub fn draw_panel(
@@ -188,6 +190,7 @@ pub fn draw_panel(
     cwd: &Path,
     summary: &Summary,
     log: &[String],
+    branches: &[String],
 ) -> Actions {
     let mut actions = Actions::default();
     use crate::shell::text;
@@ -201,6 +204,40 @@ pub fn draw_panel(
     let danger = theme::color(p.danger);
 
     text(painter, rect.left() + 12.0, rect.top() + 10.0, 11.0, faint, &format!("分支 {}", summary.branch));
+
+    // 分支下拉：点分支名展开，选一个就切换（写操作走后台）
+    let branch_btn = egui::Rect::from_min_size(egui::pos2(rect.left() + 84.0, rect.top() + 7.0), egui::vec2(14.0, 14.0));
+    text(painter, branch_btn.left() + 3.0, branch_btn.top(), 10.0, faint, "▾");
+    let drop_key = egui::Id::new("rpiforge-git-branches-open");
+    let open: bool = ui.ctx().data(|d| d.get_temp(drop_key)).unwrap_or(false);
+    if ui.interact(branch_btn, egui::Id::new("rpiforge-git-branch-btn"), egui::Sense::click()).clicked() {
+        ui.ctx().data_mut(|d| d.insert_temp(drop_key, !open));
+    }
+    let open: bool = ui.ctx().data(|d| d.get_temp(drop_key)).unwrap_or(false);
+    if open && !branches.is_empty() {
+        let list = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 10.0, rect.top() + 26.0),
+            egui::vec2(200.0, (branches.len().min(10) as f32) * 18.0 + 8.0),
+        );
+        painter.rect_filled(list, theme::corner(8.0), theme::color(p.bg_elevated));
+        painter.rect_stroke(list, theme::corner(8.0), egui::Stroke::new(1.0, theme::color(p.border)), egui::StrokeKind::Inside);
+        let mut y = list.top() + 4.0;
+        for name in branches.iter().take(10) {
+            let row = egui::Rect::from_min_size(egui::pos2(list.left() + 4.0, y), egui::vec2(list.width() - 8.0, 18.0));
+            let is_head = name.ends_with('*');
+            let clean = name.trim_end_matches('*');
+            let resp = ui.interact(row, egui::Id::new(("rpiforge-git-branch", clean)), egui::Sense::click());
+            if resp.hovered() {
+                painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_hover));
+            }
+            text(painter, row.left() + 6.0, y + 3.0, 11.0, if is_head { theme::color(p.accent) } else { muted }, name);
+            if resp.clicked() && !is_head {
+                actions.checkout = Some(clean.to_string());
+                ui.ctx().data_mut(|d| d.insert_temp(drop_key, false));
+            }
+            y += 18.0;
+        }
+    }
 
     // ---- 「改动 / 历史」小标签（Web 的 GitPanel 也有提交历史）----
     let tab_key = egui::Id::new("rpiforge-git-tab");
