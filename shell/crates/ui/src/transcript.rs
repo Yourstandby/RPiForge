@@ -302,6 +302,77 @@ pub fn draw(
         }
     }
 
+    // ---- 转录内搜索（Ctrl+F）----
+    let find_key = egui::Id::new("rpiforge-find-open");
+    let find_open: bool = ui.ctx().data(|d| d.get_temp(find_key)).unwrap_or(false);
+    if ui.input(|i| i.key_pressed(egui::Key::F) && (i.modifiers.command || i.modifiers.ctrl)) {
+        ui.ctx().data_mut(|d| d.insert_temp(find_key, !find_open));
+    }
+    let find_open: bool = ui.ctx().data(|d| d.get_temp(find_key)).unwrap_or(false);
+    if find_open {
+        let query_key = egui::Id::new("rpiforge-find-query");
+        let mut query: String = ui.ctx().data(|d| d.get_temp(query_key)).unwrap_or_default();
+        let box_rect = Rect::from_min_size(pos2(canvas.right() - 268.0, canvas.top() + 8.0), vec2(256.0, 28.0));
+        crate::shell::soft_shadow(&clipped, box_rect, 8.0, 2.0, 8.0, 2);
+        clipped.rect_filled(box_rect, theme::corner(8.0), theme::color(t.palette.bg_elevated));
+        clipped.rect_stroke(box_rect, theme::corner(8.0), egui::Stroke::new(1.0, theme::color(t.palette.border)), egui::StrokeKind::Inside);
+        let edit_rect = Rect::from_min_size(pos2(box_rect.left() + 8.0, box_rect.top() + 4.0), vec2(box_rect.width() - 76.0, 20.0));
+        ui.put(
+            edit_rect,
+            egui::TextEdit::singleline(&mut query)
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::new(12.0, FontFamily::Proportional))
+                .text_color(ink)
+                .margin(egui::Margin::symmetric(0, 0)),
+        );
+        let needle = query.trim().to_lowercase();
+        let matches: Vec<usize> = snap
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| !needle.is_empty() && message.text.to_lowercase().contains(&needle))
+            .map(|(index, _)| index)
+            .collect();
+        let current_key = egui::Id::new("rpiforge-find-current");
+        let mut current: usize = ui.ctx().data(|d| d.get_temp(current_key)).unwrap_or(0);
+        current = current.min(matches.len().saturating_sub(1));
+        // 命中块画一层强调底，当前命中的那一条跳过去
+        for (order, index) in matches.iter().enumerate() {
+            if let Some(block) = view.blocks.get(*index) {
+                let color = if order == current {
+                    egui::Color32::from_rgba_unmultiplied(37, 99, 235, 40)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(37, 99, 235, 18)
+                };
+                clipped.rect_filled(
+                    Rect::from_min_size(pos2(TEXT_X - 6.0, top + block.y - 2.0), vec2(TEXT_WRAP + 12.0, block.h)),
+                    theme::corner(4.0),
+                    color,
+                );
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !matches.is_empty() {
+            current = (current + 1) % matches.len();
+            if let Some(block) = view.blocks.get(matches[current]) {
+                view.scroll = (top_index(view, block) - 40.0).max(0.0);
+                view.follow = false;
+            }
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.ctx().data_mut(|d| d.insert_temp(find_key, false));
+        }
+        let status = if needle.is_empty() {
+            "输入关键词".to_string()
+        } else {
+            format!("{}/{}", if matches.is_empty() { 0 } else { current + 1 }, matches.len())
+        };
+        text(&clipped, box_rect.right() - 62.0, box_rect.top() + 8.0, 11.0, faint, &status);
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(query_key, query);
+            d.insert_temp(current_key, current);
+        });
+    }
+
     // 滚动条：内容超出视口才画（空态/不滚动的基线帧没有这条）
     if max_scroll > 0.0 {
         let track = canvas.height();
@@ -382,6 +453,12 @@ pub fn draw(
 
 fn block_id(index: usize) -> usize {
     index
+}
+
+/// 块在转录里的纵向位置（含顶部留白）
+fn top_index(view: &View, block: &Block) -> f32 {
+    let _ = view;
+    block.y
 }
 
 /// 排版一条消息：markdown 解析 + 逐词 galley，全部算一次存起来。

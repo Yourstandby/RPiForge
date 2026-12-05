@@ -47,6 +47,8 @@ pub enum Job {
     Grep { cwd: PathBuf, query: String },
     /// 暂存单个 hunk：把补丁写到 git apply --cached 的 stdin
     StageHunk { cwd: PathBuf, patch: String },
+    /// 导出会话（Markdown）：写到 path
+    Export { path: PathBuf, text: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -232,6 +234,7 @@ impl Background {
                 Job::Log(_) => !fresh(guard.log_at, GIT_TTL),
                 Job::Branches(_) => !fresh(guard.branches_at, GIT_TTL),
                 Job::StageHunk { .. } => true,
+                Job::Export { .. } => true,
                 Job::Grep { query, .. } => {
                     guard.grep_query.as_deref() != Some(query.as_str()) || !fresh(guard.grep_at, FILES_TTL)
                 }
@@ -266,6 +269,7 @@ fn kind(job: &Job) -> u8 {
         Job::Branches(_) => 9,
         Job::Grep { .. } => 10,
         Job::StageHunk { .. } => 11,
+        Job::Export { .. } => 12,
     }
 }
 
@@ -414,6 +418,23 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                 guard.grep_query = Some(query);
                 guard.grep_at = Some(Instant::now());
                 guard.jobs += 1;
+            }
+        }
+        Job::Export { path, text } => {
+            let result = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+                .and_then(|_| std::fs::write(&path, text));
+            if let Ok(mut guard) = shared.lock() {
+                guard.jobs += 1;
+                guard.last_action = Some(match result {
+                    Ok(()) => (
+                        format!(
+                            "已导出 {}",
+                            path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                        ),
+                        Instant::now(),
+                    ),
+                    Err(error) => (format!("导出失败：{error}"), Instant::now()),
+                });
             }
         }
         Job::StageHunk { cwd, patch } => {

@@ -357,6 +357,31 @@ mod tests {
     }
 
     #[test]
+    fn 导出_markdown_带上工具调用与结果() {
+        let mut state = UiState::new(std::path::PathBuf::from("/tmp"));
+        state.engine = Engine::Ready { model: "m1".into() };
+        state.messages = Arc::new(vec![
+            Message { role: Role::User, text: "看看文件".into(), calls: Vec::new() },
+            Message {
+                role: Role::Assistant,
+                text: "我读了".into(),
+                calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    args: "{\"path\":\"a.txt\"}".into(),
+                    result: Some("内容\n第二行".into()),
+                    is_error: false,
+                }],
+            },
+        ]);
+        let text = state.snapshot().to_markdown();
+        assert!(text.starts_with("# 会话导出（m1）"));
+        assert!(text.contains("## 你") && text.contains("## Pi"));
+        assert!(text.contains("read") && text.contains("a.txt"), "工具名与参数要在导出里");
+        assert!(text.contains("结果：内容 第二行"), "结果换行要压成一行：{text}");
+    }
+
+    #[test]
     fn 新建会话会清空转录与流式状态() {
         let shared = UiState::shared(std::path::PathBuf::from("/tmp"));
         {
@@ -420,6 +445,48 @@ impl Snapshot {
     /// 消息数量：转录的虚拟化按它判断缓存是否过期（配合 revision）
     pub fn message_count(&self) -> usize {
         self.messages.len()
+    }
+
+    /// 引擎的一句话描述（导出标题用）
+    pub fn engine_label(&self) -> &str {
+        match &self.engine {
+            Engine::Connecting => "启动中",
+            Engine::Ready { model } => model,
+            Engine::Failed { reason } => reason,
+        }
+    }
+
+    /// 把整条会话转成 Markdown（导出用；工具调用与结果一并带上）
+    pub fn to_markdown(&self) -> String {
+        let mut body = String::new();
+        body.push_str("# 会话导出（");
+        body.push_str(self.engine_label());
+        body.push_str("）");
+        body.push('\n');
+        body.push('\n');
+        for message in self.messages.iter() {
+            body.push_str("## ");
+            body.push_str(message.role.label());
+            body.push('\n');
+            body.push('\n');
+            body.push_str(&message.text);
+            body.push('\n');
+            for call in message.calls.iter() {
+                body.push_str("- 工具 \u{60}");
+                body.push_str(&call.name);
+                body.push_str("\u{60}：\u{60}");
+                body.push_str(&call.args);
+                body.push_str("\u{60}");
+                body.push('\n');
+                if let Some(result) = &call.result {
+                    body.push_str("  - 结果：");
+                    body.push_str(&result.replace('\n', " "));
+                    body.push('\n');
+                }
+            }
+            body.push('\n');
+        }
+        body
     }
 
     /// 状态行文案：与 Web 侧同一套语义（就绪 / 启动中 / 失败）。

@@ -69,6 +69,10 @@ pub enum Open {
     Files,
 }
 
+pub fn palette_action_id() -> egui::Id {
+    egui::Id::new("rpiforge-palette-action")
+}
+
 fn open_id() -> egui::Id {
     egui::Id::new("rpiforge-controls-open")
 }
@@ -515,6 +519,96 @@ pub fn apply(
         open = if open == Open::Files { Open::None } else { Open::Files };
         just_opened = open != Open::None;
     }
+    // 命令面板：Ctrl+K 开关；↑↓ 选，Enter 执行，Esc 关闭
+    let palette_key = egui::Id::new("rpiforge-palette-open");
+    let palette_open: bool = ui.ctx().data(|d| d.get_temp(palette_key)).unwrap_or(false);
+    if ui.input(|i| i.key_pressed(egui::Key::K) && (i.modifiers.command || i.modifiers.ctrl)) {
+        ui.ctx().data_mut(|d| d.insert_temp(palette_key, !palette_open));
+    }
+    let palette_open: bool = ui.ctx().data(|d| d.get_temp(palette_key)).unwrap_or(false);
+    if palette_open {
+        let bg_view: crate::bg::BgView = ui
+            .ctx()
+            .data(|d| d.get_temp(crate::bg::view_id()))
+            .unwrap_or_default();
+        // 条目：动作 + 会话 + 面板
+        let mut entries: Vec<(String, String)> = vec![
+            ("新建会话".to_string(), "new".to_string()),
+            ("压缩上下文".to_string(), "compact".to_string()),
+            ("切换浅/深色".to_string(), "theme".to_string()),
+            ("导出当前会话（Markdown）".to_string(), "export".to_string()),
+        ];
+        for row in bg_view.sessions.iter().take(8) {
+            entries.push((format!("切到会话：{}", row.title), format!("session:{}", row.id)));
+        }
+        for index in 1..=11usize {
+            entries.push((format!("面板：{}", crate::panel::label(index)), format!("rail:{index}")));
+        }
+        let query_key = egui::Id::new("rpiforge-palette-query");
+        let mut query: String = ui.ctx().data(|d| d.get_temp(query_key)).unwrap_or_default();
+        let needle = query.trim().to_lowercase();
+        let items: Vec<(String, String)> = entries
+            .into_iter()
+            .filter(|(label, _)| needle.is_empty() || label.to_lowercase().contains(&needle))
+            .take(10)
+            .collect();
+        let cursor_key = egui::Id::new("rpiforge-palette-cursor");
+        let mut cursor: usize = ui.ctx().data(|d| d.get_temp(cursor_key)).unwrap_or(0);
+        cursor = cursor.min(items.len().saturating_sub(1));
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            cursor = (cursor + 1).min(items.len().saturating_sub(1));
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+            cursor = cursor.saturating_sub(1);
+        }
+
+        let card = Rect::from_min_size(pos2(400.0, 140.0), vec2(520.0, 56.0 + items.len() as f32 * 22.0 + 8.0));
+        crate::shell::soft_shadow(&painter, card, 14.0, 10.0, 22.0, 2);
+        painter.rect_filled(card, theme::corner(14.0), theme::color(p.bg_elevated));
+        painter.rect_stroke(card, theme::corner(14.0), egui::Stroke::new(1.0, theme::color(p.border)), egui::StrokeKind::Inside);
+        let box_rect = Rect::from_min_size(pos2(card.left() + 10.0, card.top() + 10.0), vec2(card.width() - 20.0, 28.0));
+        painter.rect_filled(box_rect, theme::corner(8.0), theme::color(p.bg_subtle));
+        let edit_rect = Rect::from_min_size(pos2(box_rect.left() + 8.0, box_rect.top() + 4.0), vec2(box_rect.width() - 16.0, 20.0));
+        ui.put(
+            edit_rect,
+            egui::TextEdit::singleline(&mut query)
+                .frame(egui::Frame::NONE)
+                .font(egui::FontId::new(12.5, egui::FontFamily::Proportional))
+                .text_color(theme::color(p.ink))
+                .margin(egui::Margin::symmetric(0, 0)),
+        );
+        if query.is_empty() {
+            text(&painter, box_rect.left() + 8.0, box_rect.top() + 6.0, 12.0, theme::color(p.ink_faint), "输入命令、会话或面板…（↑↓ 选，Enter 执行）");
+        }
+        let mut chosen: Option<String> = None;
+        let mut y = box_rect.bottom() + 6.0;
+        for (index, (label, action)) in items.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(card.left() + 8.0, y), vec2(card.width() - 16.0, 22.0));
+            if index == cursor {
+                painter.rect_filled(row, theme::corner(6.0), theme::color(p.bg_selected));
+            }
+            text(&painter, row.left() + 8.0, row.top() + 3.0, 11.5, theme::color(p.ink_muted), label);
+            if ui.interact(row, egui::Id::new(("rpiforge-palette", index)), egui::Sense::click()).clicked() {
+                chosen = Some(action.clone());
+            }
+            y += 22.0;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !items.is_empty() {
+            chosen = Some(items[cursor].1.clone());
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.ctx().data_mut(|d| d.insert_temp(palette_key, false));
+        }
+        if let Some(action) = chosen {
+            ui.ctx().data_mut(|d| d.insert_temp(palette_action_id(), Some(action)));
+            ui.ctx().data_mut(|d| d.insert_temp(palette_key, false));
+        }
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(query_key, query);
+            d.insert_temp(cursor_key, cursor);
+        });
+    }
+
     // F1 快捷键帮助（F1 或 Esc 关闭）
     let help_open: bool = ui
         .ctx()

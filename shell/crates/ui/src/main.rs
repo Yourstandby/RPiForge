@@ -502,6 +502,45 @@ impl eframe::App for App {
                 handle.prompt(text);
             }
         }
+        // Ctrl+E：导出当前会话为 Markdown（写盘交给后台线程）
+        if ctx.input(|i| i.key_pressed(egui::Key::E) && (i.modifiers.command || i.modifiers.ctrl)) {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let path = self.session_dir.join("exports").join(format!("session-{stamp}.md"));
+            self.background
+                .request(bg::Job::Export { path, text: self.snap.to_markdown() });
+        }
+        // 命令面板的动作（会话切换 / 面板切换 / 动作）
+        let palette_action: Option<String> = ctx
+            .data(|d| d.get_temp(controls::palette_action_id()));
+        if let Some(action) = palette_action {
+            ctx.data_mut(|d| d.insert_temp(controls::palette_action_id(), Option::<String>::None));
+            if let Some(id) = action.strip_prefix("session:") {
+                self.switch_to(id.to_string());
+            } else if let Some(index) = action.strip_prefix("rail:").and_then(|v| v.parse::<usize>().ok()) {
+                self.rail_active = index;
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-right-panel"), 0u8));
+            } else {
+                match action.as_str() {
+                    "new" => self.new_session(),
+                    "compact" => {
+                        if let Some(handle) = &self.handle {
+                            handle.compact();
+                        }
+                    }
+                    "theme" => {
+                        self.mode = match self.mode {
+                            rpiforge_theme::Mode::Light => rpiforge_theme::Mode::Dark,
+                            rpiforge_theme::Mode::Dark => rpiforge_theme::Mode::Light,
+                        };
+                        self.view = transcript::View::default();
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some(id) = outcome.switch {
             self.switch_to(id);
         }
