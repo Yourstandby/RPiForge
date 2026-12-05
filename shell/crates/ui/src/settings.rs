@@ -218,7 +218,7 @@ pub fn draw(
         "aux" => section_aux(&mut cursor, snap, shared, session_dir),
         "provider" => section_provider(&mut cursor, snap),
         "skills" => section_skills(&mut cursor, cwd, shared),
-        "dev" => section_dev(&mut cursor),
+        "dev" => section_dev(&mut cursor, shared),
         "plugins" => section_plugins(&mut cursor, snap, handle),
         "extensions" => section_extensions(&mut cursor, cwd, session_dir),
         "help" => section_help(&mut cursor),
@@ -1082,7 +1082,7 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
 }
 
 /// Dev：工具链走真实进程探测（后台线程 + 缓存，绘制不等它）；内置浏览器权限本机没有执行者。
-fn section_dev(v: &mut Cursor) {
+fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
     v.title("工具链");
     match crate::envprobe::toolchain_cached(false) {
         None => v.para("检测中…（后台线程跑 --version，界面不等它）", 11.5, v.faint()),
@@ -1102,9 +1102,22 @@ fn section_dev(v: &mut Cursor) {
     }
     v.y += 4.0;
     v.title("内置浏览器权限");
-    v.kv("读取页面", "未接");
-    v.kv("交互操作", "未接");
-    v.gap("Web 的 Dev 分区有「内置浏览器：读取 / 交互」两颗开关；原生壳没有 webview 与浏览器自动化宿主，摆了也没有执行者。桌面工具只有 open_url / 剪贴板 / 通知四个。");
+    v.kv("读取页面", "已接（browser_read：抓 HTML 折正文）");
+    v.kv("交互操作", "未接（没有浏览器驱动宿主）");
+    let url = v.input("browser-url", "试读一个链接：https://…");
+    if v.button("browser-read", "试读") {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            if let Some(shared) = shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notify("浏览器读取：先填一个链接".to_string());
+                }
+            }
+        } else {
+            crate::browser::fetch_async(url, shared.cloned());
+        }
+    }
+    v.gap("读取是真的：browser_read 用 reqwest 抓页面、去掉脚本样式与标签折成纯文本（上限 8000 字），模型也能直接调这个工具。交互（点击 / 输入）需要浏览器驱动与 webview 宿主，壳里没有，那颗开关仍然空着——不摆假开关。");
 }
 
 /// Extensions：内核加载扩展的两个目录（真实内容）+ 扩展 UI 请求的处理方式。

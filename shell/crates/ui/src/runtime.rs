@@ -212,16 +212,24 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     } else if is_tool {
                         // 只读档不执行桌面动作；可写档直接做，并把结果按内核的形状回包
                         if tier.write_enabled() {
-                            let tool_name =
-                                value.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-                            if crate::mcp::handles(tool_name) {
-                                // MCP：起子进程跑，回包走 out_tx（不在事件循环里等握手）
+                            let tool_name = value
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            if crate::mcp::handles(&tool_name) || crate::browser::handles(&tool_name) {
+                                // MCP / 浏览器抓取都可能在网络或子进程上等：放线程里跑，
+                                // 回包经 out_tx 回事件循环（事件流不被卡住）
                                 let mut request = value.clone();
                                 request["__session_dir"] =
                                     serde_json::json!(config.session_dir.to_string_lossy());
                                 let tx = out_tx.clone();
                                 std::thread::spawn(move || {
-                                    let reply = crate::mcp::reply_for(&request);
+                                    let reply = if crate::mcp::handles(&tool_name) {
+                                        crate::mcp::reply_for(&request)
+                                    } else {
+                                        crate::browser::reply_for(&request)
+                                    };
                                     let _ = tx.send(reply);
                                 });
                             } else {
@@ -441,14 +449,19 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                     .request
                                     .get("name")
                                     .and_then(|v| v.as_str())
-                                    .unwrap_or_default();
-                                if crate::mcp::handles(tool_name) {
+                                    .unwrap_or_default()
+                                    .to_string();
+                                if crate::mcp::handles(&tool_name) || crate::browser::handles(&tool_name) {
                                     let mut request = (*pending.request).clone();
                                     request["__session_dir"] =
                                         serde_json::json!(config.session_dir.to_string_lossy());
                                     let tx = out_tx.clone();
                                     std::thread::spawn(move || {
-                                        let reply = crate::mcp::reply_for(&request);
+                                        let reply = if crate::mcp::handles(&tool_name) {
+                                            crate::mcp::reply_for(&request)
+                                        } else {
+                                            crate::browser::reply_for(&request)
+                                        };
                                         let _ = tx.send(reply);
                                     });
                                     None

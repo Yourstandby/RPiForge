@@ -60,8 +60,10 @@ pub fn configure_frame() -> Value {
     // 桌面四件 + MCP 两件（mcp_servers / mcp_call）一起声明：MCP server 是壳自己起的，
     // 工具清单由 mcp_call 动态转发，所以不需要在 server 变化时重新 configure。
     let mut tools = definitions();
-    if let (Some(list), Some(more)) = (tools.as_array_mut(), crate::mcp::definitions().as_array().cloned()) {
-        list.extend(more);
+    for extra in [crate::mcp::definitions(), crate::browser::definitions()] {
+        if let (Some(list), Some(more)) = (tools.as_array_mut(), extra.as_array().cloned()) {
+            list.extend(more);
+        }
     }
     json!({ "type": "configure_external_tools", "tools": tools })
 }
@@ -120,7 +122,7 @@ pub fn error_reply(id: &str, message: &str) -> Value {
     json!({ "type": "external_tool_response", "requestId": id, "error": message })
 }
 
-fn open_url(url: &str) -> Result<String, String> {
+pub fn open_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
         return Err("只支持 http(s) 链接".to_string());

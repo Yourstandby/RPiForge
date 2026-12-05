@@ -64,14 +64,68 @@ pub fn execute(name: &str, arguments: &Value) -> Result<String, String> {
     }
 }
 
+/// 按内核要求的形状包一条 external_tool_response
+pub fn reply_for(request: &Value) -> Value {
+    let request_id = request
+        .get("requestId")
+        .or_else(|| request.get("id"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let name = request.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let arguments = request.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    match execute(name, &arguments) {
+        Ok(text) => json!({
+            "type": "external_tool_response",
+            "requestId": request_id,
+            "result": { "content": [{ "type": "text", "text": text }] }
+        }),
+        Err(error) => json!({
+            "type": "external_tool_response",
+            "requestId": request_id,
+            "error": error
+        }),
+    }
+}
+
+/// 设置页「试读一个链接」：后台抓，结果进通知中心（不在绘制线程等网络）
+pub fn fetch_async(url: String, shared: Option<crate::state::Shared>) {
+    let shared_for_thread = shared.clone();
+    let spawned = std::thread::Builder::new().name("rpiforge-browser-read".into()).spawn(move || {
+        let text = match fetch_text(&url) {
+            Ok(text) => {
+                let preview: String = text.chars().take(120).collect();
+                format!("读到了：{preview}…")
+            }
+            Err(error) => format!("读取失败：{error}"),
+        };
+        if let Some(shared) = shared_for_thread {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.notify(text);
+            }
+        }
+    });
+    if spawned.is_err() {
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.notify("浏览器读取线程起不来".to_string());
+            }
+        }
+    }
+}
+
 /// 真抓一次页面并折成文本
 pub fn fetch_text(url: &str) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(8))
         .timeout(std::time::Duration::from_secs(25))
-        .user_agent("RPiForge-shell/0.1 (+browser_read)")
-        .build()
-        .map_err(|error| error.to_string())?;
+        .user_agent("RPiForge-shell/0.1 (+browser_read)");
+    // 本地 / 内网页面不走系统代理（代理一拒就成了「连不上」，与 provider 探测同一个坑）
+    let builder = if crate::envprobe::local_url(url) {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    let client = builder.build().map_err(|error| error.to_string())?;
     let response = client.get(url).send().map_err(|error| crate::auxmodel::friendly(&error))?;
     let status = response.status();
     let body = response.text().map_err(|error| crate::auxmodel::friendly(&error))?;

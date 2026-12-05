@@ -13,6 +13,7 @@ mod assets;
 mod auto;
 mod auxmodel;
 mod bg;
+mod browser;
 mod composer;
 mod controls;
 mod desktop;
@@ -78,6 +79,8 @@ struct Args {
     aux_title: Option<String>,
     /// 联调入口：测某个 provider 的连通性（GET <baseUrl>/models）
     probe: Option<String>,
+    /// 联调入口：读一个页面（browser_read）
+    read: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
     /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
@@ -104,6 +107,7 @@ fn parse_args() -> Args {
         settings: None,
         aux_title: None,
         probe: None,
+        read: None,
         fleet_smoke: false,
         where_kernel: false,
     };
@@ -174,6 +178,10 @@ fn parse_args() -> Args {
             }
             "--probe" => {
                 args.probe = value;
+                i += 2;
+            }
+            "--read" => {
+                args.read = value;
                 i += 2;
             }
             "--fleet-smoke" => {
@@ -1040,6 +1048,15 @@ fn main() -> eframe::Result {
     }
     if args.journal {
         println!("命令日志：{}", journal::summarize(&session_dir));
+        return Ok(());
+    }
+
+    // 联调入口：读页面（browser_read 的同一实现）
+    if let Some(url) = args.read.clone() {
+        match browser::fetch_text(&url) {
+            Ok(text) => println!("{text}"),
+            Err(error) => eprintln!("读取失败：{error}"),
+        }
         return Ok(());
     }
 
