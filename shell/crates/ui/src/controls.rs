@@ -823,7 +823,10 @@ pub fn apply(
         }
         Open::None => (Vec::new(), THINKING_BTN),
     };
-    if !items.iter().any(|item| !item.header) {
+    // 只有「@ 文件补全」这种纯列表才需要「没有可选项就别弹」。
+    // 模型 / 思考 / 权限三档弹层即使只有表头也要开——「内核未返回可用模型」这句
+    // 本身就是反馈；默默关掉等于点了没反应（自检一直红在这条上）。
+    if open == Open::Files && !items.iter().any(|item| !item.header) {
         ctx.data_mut(|d| d.insert_temp(open_id(), Open::None));
         return;
     }
