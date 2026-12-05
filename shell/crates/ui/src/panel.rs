@@ -32,6 +32,58 @@ pub fn info_id() -> egui::Id {
     egui::Id::new("rpiforge-panel-info")
 }
 
+/// git worktree list --porcelain 的解析：每个块以 "worktree <路径>" 开头，
+/// 随后可能有 "branch refs/heads/x"（主工作区也可能是 "detached"）。
+pub fn parse_worktrees(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            if let Some(previous) = current.take() {
+                out.push((previous, String::new()));
+            }
+            current = Some(path.trim().to_string());
+        } else if let Some(branch) = line.strip_prefix("branch ") {
+            if let Some(path) = current.clone() {
+                let name = branch.trim().trim_start_matches("refs/heads/").to_string();
+                // 覆盖刚刚推入的占位项
+                if let Some(last) = out.last_mut() {
+                    if last.0 == path {
+                        last.1 = name;
+                        continue;
+                    }
+                }
+                out.push((path, name));
+                current = None;
+            }
+        }
+    }
+    if let Some(path) = current {
+        out.push((path, String::new()));
+    }
+    out
+}
+
+/// 从转录里收集内核/壳打开过的链接（desktop_open_url 的参数）
+pub fn urls_from_messages(messages: &[crate::state::Message]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for message in messages {
+        for call in message.calls.iter() {
+            if call.name != "desktop_open_url" {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&call.args) {
+                if let Some(url) = value.get("url").and_then(|v| v.as_str()) {
+                    if !out.iter().any(|seen| seen == url) {
+                        out.push(url.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 图标栏下标 → 面板名（与 FilePanel 的 PANEL_TABS 一致）
 pub fn label(index: usize) -> &'static str {
     match index {
@@ -186,6 +238,118 @@ pub fn draw(
                 y += 15.0;
             }
         }
+        3 => {
+            // 浏览器：面板不内嵌 webview（egui 没有），只做「打开过的链接 + 手动打开」
+            let urls = urls_from_messages(&snap.messages);
+            text(painter, left, y, 11.0, faint, &format!("打开过的链接 {}", urls.len()));
+            y += 18.0;
+            if urls.is_empty() {
+                text(painter, left + 8.0, y, 10.5, muted, "还没有链接：模型调用 desktop_open_url 后会出现在这里");
+                y += 16.0;
+            }
+            for url in urls.iter().take(8) {
+                text(painter, left + 8.0, y, 10.5, theme::color(p.accent), &crate::git::shorten(url, 44));
+                y += 15.0;
+            }
+            // 手动打开一个链接
+            let url_key = egui::Id::new("rpiforge-browser-url");
+            let mut url: String = ui.ctx().data(|d| d.get_temp(url_key)).unwrap_or_default();
+            let box_rect = Rect::from_min_size(egui::pos2(left, y + 4.0), egui::vec2(rect.width() - 24.0, 24.0));
+            painter.rect_filled(box_rect, theme::corner(6.0), theme::color(p.bg_subtle));
+            let resp = ui.put(
+                Rect::from_min_size(egui::pos2(box_rect.left() + 6.0, box_rect.top() + 3.0), egui::vec2(box_rect.width() - 12.0, 18.0)),
+                egui::TextEdit::singleline(&mut url)
+                    .frame(egui::Frame::NONE)
+                    .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                    .text_color(ink)
+                    .margin(egui::Margin::symmetric(0, 0)),
+            );
+            if url.is_empty() {
+                text(painter, box_rect.left() + 6.0, box_rect.top() + 4.0, 10.5, faint, "输入 http(s) 链接，回车用系统浏览器打开");
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(url_key, url.clone()));
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && url.starts_with("http") {
+                ui.ctx().data_mut(|d| {
+                    let mut requests: Vec<crate::bg::Job> = d.get_temp(crate::bg::request_id()).unwrap_or_default();
+                    requests.push(crate::bg::Job::OpenUrl(url.clone()));
+                    d.insert_temp(crate::bg::request_id(), requests);
+                    d.insert_temp(url_key, String::new());
+                });
+            }
+            y = box_rect.bottom() + 8.0;
+            text(painter, left, y, 10.5, faint, "壳不内嵌 webview：这里只是链接与系统浏览器");
+        }
+        5 => {
+            // 终端：壳自己的终端（不是内核的 bash 工具）
+            text(painter, left, y, 10.5, faint, "在项目目录里跑一行命令（壳侧，不走内核）");
+            y += 18.0;
+            let input_key = egui::Id::new("rpiforge-terminal-input");
+            let mut command: String = ui.ctx().data(|d| d.get_temp(input_key)).unwrap_or_default();
+            let box_rect = Rect::from_min_size(egui::pos2(left, y), egui::vec2(rect.width() - 24.0, 24.0));
+            painter.rect_filled(box_rect, theme::corner(6.0), theme::color(p.bg_subtle));
+            let resp = ui.put(
+                Rect::from_min_size(egui::pos2(box_rect.left() + 6.0, box_rect.top() + 3.0), egui::vec2(box_rect.width() - 12.0, 18.0)),
+                egui::TextEdit::singleline(&mut command)
+                    .frame(egui::Frame::NONE)
+                    .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
+                    .text_color(ink)
+                    .margin(egui::Margin::symmetric(0, 0)),
+            );
+            if command.is_empty() {
+                text(painter, box_rect.left() + 6.0, box_rect.top() + 4.0, 10.5, faint, "输入命令，回车执行…");
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(input_key, command.clone()));
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !command.trim().is_empty() {
+                ui.ctx().data_mut(|d| {
+                    let mut requests: Vec<crate::bg::Job> = d.get_temp(crate::bg::request_id()).unwrap_or_default();
+                    // 用真实项目目录（不是进程 cwd）
+                    let cwd = d
+                        .get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd"))
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    requests.push(crate::bg::Job::Terminal { cwd, command: command.clone() });
+                    d.insert_temp(crate::bg::request_id(), requests);
+                    d.insert_temp(input_key, String::new());
+                });
+            }
+            y = box_rect.bottom() + 8.0;
+            let info: PanelInfo = ui.ctx().data(|d| d.get_temp(info_id())).unwrap_or_default();
+            let _ = &info;
+            text(painter, left, y, 10.5, faint, "输出");
+            y += 16.0;
+            for line in snap.control.notices.iter().take(0) {
+                let _ = line;
+            }
+            let output = ui
+                .ctx()
+                .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
+                .map(|view| view.terminal)
+                .unwrap_or_default();
+            for line in output.lines().take(24) {
+                text(painter, left, y, 10.5, muted, &crate::git::shorten(line, 56));
+                y += 14.0;
+            }
+        }
+        9 => {
+            // 编排：git worktree 列表（壳里有 orchestrator crate，还没接任务流）
+            let workspaces = ui
+                .ctx()
+                .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
+                .map(|view| view.worktrees)
+                .unwrap_or_default();
+            text(painter, left, y, 11.0, faint, &format!("worktree {} 个", workspaces.len()));
+            y += 18.0;
+            if workspaces.is_empty() {
+                text(painter, left + 8.0, y, 10.5, muted, "没有额外 worktree（git worktree list 为空）");
+                y += 16.0;
+            }
+            for (path, branch) in workspaces.iter().take(8) {
+                text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(path, 30));
+                text(painter, rect.right() - 90.0, y, 10.5, faint, if branch.is_empty() { "detached" } else { branch });
+                y += 16.0;
+            }
+            y += 6.0;
+            text(painter, left, y, 10.5, faint, "任务流（worker/merge）还没接：orchestrator crate 在，UI 未连");
+        }
         10 => {
             // 插件：内核的包命令 + 壳自己的桌面工具
             text(painter, left, y, 11.0, faint, &format!("包命令 {} 个", snap.control.package_commands.len()));
@@ -221,6 +385,32 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_输出能解析出路径与分支() {
+        let text = "worktree /repo\nHEAD abc123\nbranch refs/heads/main\n\nworktree /repo/.worktrees/w1\nHEAD def456\nbranch refs/heads/feat\n\nworktree /repo/detached\nHEAD 999\ndetached\n";
+        let list = parse_worktrees(text);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0], ("/repo".to_string(), "main".to_string()));
+        assert_eq!(list[1], ("/repo/.worktrees/w1".to_string(), "feat".to_string()));
+        assert_eq!(list[2].1, "", "detached 的工作区没有分支名");
+    }
+
+    #[test]
+    fn 只收_desktop_open_url_的链接且去重() {
+        use crate::state::{Message, Role, ToolCall};
+        let messages = vec![Message {
+            role: Role::Assistant,
+            text: String::new(),
+            calls: vec![
+                ToolCall::new("c1", "desktop_open_url", "{\"url\":\"https://a.example\"}"),
+                ToolCall::new("c2", "desktop_open_url", "{\"url\":\"https://a.example\"}"),
+                ToolCall::new("c3", "desktop_clipboard_write", "{\"text\":\"x\"}"),
+            ],
+        }];
+        let urls = urls_from_messages(&messages);
+        assert_eq!(urls, vec!["https://a.example".to_string()]);
+    }
 
     #[test]
     fn 面板名与_piforge_标签一致() {

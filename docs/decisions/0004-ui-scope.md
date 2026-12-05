@@ -8,7 +8,7 @@
 | 项 | 为什么不做 | 重开条件 |
 | --- | --- | --- |
 | 多标签页（Web 的 tab 列表） | 内核一个进程一个会话，多标签 = 多进程；当前 shell 是单内核句柄，切换靠 `--resume` 重启。多标签要先解决「多进程生命周期 + 每标签独立事件流」 | 用户明确要多会话并行 |
-| 右栏 browser / terminal / fleet / fabric / orchestrator / agents 六个标签 | 对齐 Web 的 FilePanel 标签后确认：它们分别要浏览器宿主、终端会话接口、子 Agent 派生、服务网格、worktree worker UI、plugin SDK；内核侧都没有 | 对应能力落地 |
+| 右栏 fleet / fabric / agents 三个标签 | 对齐 Web 的 FilePanel 标签后确认：它们分别要浏览器宿主、终端会话接口、子 Agent 派生、服务网格、worktree worker UI、plugin SDK；内核侧都没有 | 对应能力落地 |
 | 浏览器自动化 / 非桌面类外部工具 | 「允许」意味着壳自己得执行那个工具，宿主实现是一整个子系统（浏览器驱动、截图、上下文管理） | 有明确使用场景与人力 |
 | 协作模式（分段控件「协作」） | 内核 v0.36.0 的 52 条命令里没有协作命令；开关只到「标签状态 + 状态行写缺口」 | 内核提供协作命令 |
 | 安装包 / 代码签名 | 目前只有 `cargo build --release` 演练；打包链路（图标、签名、更新器）是独立工程量 | 要对外分发 |
@@ -23,6 +23,9 @@
 | 工具调用展示 | 按 `toolCallId` 把结果配回调用 | 内核没给 id 的老会话退化成两条独立消息 |
 | 右栏 Git 面板 | status + numstat + diff，点行看 diff | 不做暂存/提交/切分支（那是 git 客户端的活） |
 | 搜索面板 | 仓库文件过滤（`git ls-files`） | 不做全文内容搜索（要建索引） |
+| browser 标签 | **壳侧实现**：不内嵌 webview（egui 没有），只显示模型调用 `desktop_open_url` 打开过的链接 + 手动输入链接用系统浏览器打开 | 想要内嵌页面的浏览器，得换渲染栈 |
+| terminal 标签 | **壳侧实现**：在项目目录里跑一行命令（`cmd /C` / `sh -c`，后台线程执行，输出截断 20k 字符） | 不是内核的 bash 工具会话：没有 PTY、没有交互式程序 |
+| orchestrator 标签 | **部分实现**：列出 `git worktree list --porcelain` 的结果（路径 + 分支） | worker/merge 任务流没接：需要 orchestrator crate 的运行时与状态 |
 | plugins 标签 | 已列出内核包命令（`list_package_commands`，探测为空）+ 壳的四个桌面工具 | 调用包命令的入口没做（要权限档 + 确认）；装包后才有的内容 |
 | 计划模式 | `set_active_tools` 只读子集 | 内核没有「计划模式」概念，它只是工具集切换；不会真的先出计划再执行 |
 
