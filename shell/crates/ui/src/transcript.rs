@@ -660,6 +660,12 @@ fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32, wra
                 (all, BODY_SIZE, 2.0, false, ink, 4.0)
             }
             md::Block::Quote(runs) => (runs.clone(), BODY_SIZE, 12.0, false, muted, 6.0),
+            md::Block::Task { done, runs } => {
+                let mark = if *done { "\u{2611}  " } else { "\u{2610}  " };
+                let mut all = vec![md::Run::new(md::Style::Plain, mark)];
+                all.extend(runs.clone());
+                (all, BODY_SIZE, 2.0, false, ink, 4.0)
+            }
             // 表格在上面的 if 分支里已经 continue 掉了，这里只是给 match 一个占位
             md::Block::Table { .. } => (Vec::new(), BODY_SIZE, 0.0, false, ink, 6.0),
         };

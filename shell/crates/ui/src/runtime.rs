@@ -509,6 +509,8 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
                     guard.revision += 1;
                     return;
                 }
+                // 配不上就别装作配上了：老会话没有 toolCallId，或那次调用被截断掉了
+                guard.control.notify(format!("工具结果没配上调用（{id}）：单独记一条"));
             }
             Arc::make_mut(&mut guard.messages).push(Message { role, text, calls });
             guard.revision += 1;

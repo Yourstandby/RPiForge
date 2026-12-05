@@ -832,6 +832,7 @@ pub fn draw(
                         || actions.open.is_some()
                         || actions.stage_hunk.is_some()
                         || actions.stage_lines.is_some()
+                        || actions.unstage_lines.is_some()
                         || actions.git_op.is_some()
                     {
                         let mut requests: Vec<crate::bg::Job> = ui
@@ -852,7 +853,10 @@ pub fn draw(
                             });
                         }
                         if let Some(patch) = actions.stage_lines {
-                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch });
+                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch, reverse: false });
+                        }
+                        if let Some(patch) = actions.unstage_lines {
+                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch, reverse: true });
                         }
                         if let Some(op) = actions.git_op {
                             requests.push(crate::bg::Job::GitAction {
@@ -861,7 +865,7 @@ pub fn draw(
                             });
                         }
                         if let Some(patch) = actions.stage_hunk {
-                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch });
+                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch, reverse: false });
                         }
                         if let Some(path) = actions.open {
                             crate::viewer::open(ui, path.clone());

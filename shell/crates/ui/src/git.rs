@@ -192,6 +192,8 @@ pub struct Actions {
     pub stage_hunk: Option<String>,
     /// 行级暂存的补丁
     pub stage_lines: Option<String>,
+    /// 行级**取消**暂存（同一条补丁反向 apply）
+    pub unstage_lines: Option<String>,
     /// push / pull
     pub git_op: Option<String>,
 }
@@ -579,10 +581,17 @@ pub fn draw_panel(
         let open_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 62.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
         let copy_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 30.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
         if !selection.1.is_empty() {
-            let line_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 118.0, head.top() - 1.0), egui::vec2(54.0, 16.0));
-            text(painter, line_btn.left() + 2.0, line_btn.top() + 1.0, 10.0, accent, "暂存选中行");
+            // 暂存区视图里这个按钮变成「取消暂存选中行」（同一条补丁反向 apply）
+            let label = if staged_view { "取消选中行" } else { "暂存选中行" };
+            let line_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 126.0, head.top() - 1.0), egui::vec2(62.0, 16.0));
+            text(painter, line_btn.left() + 2.0, line_btn.top() + 1.0, 10.0, accent, label);
             if ui.interact(line_btn, egui::Id::new("rpiforge-git-stage-lines"), egui::Sense::click()).clicked() {
-                actions.stage_lines = patch_selected_lines(&path, &lines, &selection.1);
+                let patch = patch_selected_lines(&path, &lines, &selection.1);
+                if staged_view {
+                    actions.unstage_lines = patch;
+                } else {
+                    actions.stage_lines = patch;
+                }
                 selection.1.clear();
             }
         }

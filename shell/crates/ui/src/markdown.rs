@@ -35,6 +35,25 @@ pub enum Block {
     Quote(Vec<Run>),
     /// 表格：header 行 + 数据行（模型经常用表格列清单）
     Table { header: Vec<String>, rows: Vec<Vec<String>> },
+    /// 任务列表：- [ ] / - [x]
+    Task { done: bool, runs: Vec<Run> },
+}
+
+/// 任务列表行：返回 (是否勾选, 正文)。不是任务行返回 None。
+pub fn task_item(line: &str) -> Option<(bool, &str)> {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))?;
+    let lower = rest.to_ascii_lowercase();
+    if lower.starts_with("[ ] ") {
+        Some((false, &rest[4..]))
+    } else if lower.starts_with("[x] ") {
+        Some((true, &rest[4..]))
+    } else {
+        None
+    }
 }
 
 /// 一行是不是表格分隔行（| --- | :---: |）
@@ -155,6 +174,11 @@ pub fn parse(text: &str) -> Vec<Block> {
         if let Some(rest) = trimmed.strip_prefix("> ") {
             flush(&mut out, &mut paragraph);
             out.push(Block::Quote(inline(rest.trim())));
+            continue;
+        }
+        if let Some((done, body)) = task_item(trimmed) {
+            flush(&mut out, &mut paragraph);
+            out.push(Block::Task { done, runs: inline(body.trim()) });
             continue;
         }
         if let Some(rest) = trimmed
@@ -498,6 +522,17 @@ mod tests {
         assert!(kinds.contains(&TokenKind::Function), "render( 是函数");
         let python = highlight("@dataclass\nclass Foo:\n    pass", "python");
         assert!(python[0].iter().any(|t| t.kind == TokenKind::Attribute));
+    }
+
+    #[test]
+    fn 任务列表能认出勾选状态() {
+        let blocks = parse("- [ ] 未做\n- [x] 已做\n- [X] 大写也行\n- 普通条目");
+        assert!(matches!(&blocks[0], Block::Task { done: false, .. }));
+        assert!(matches!(&blocks[1], Block::Task { done: true, .. }));
+        assert!(matches!(&blocks[2], Block::Task { done: true, .. }));
+        assert!(matches!(&blocks[3], Block::Bullet(_)), "普通列表仍然是 Bullet");
+        assert_eq!(task_item("- [ ] x"), Some((false, "x")));
+        assert_eq!(task_item("正文"), None);
     }
 
     #[test]

@@ -45,8 +45,8 @@ pub enum Job {
     Branches(PathBuf),
     /// 内容搜索（git grep -n）
     Grep { cwd: PathBuf, query: String },
-    /// 暂存单个 hunk：把补丁写到 git apply --cached 的 stdin
-    StageHunk { cwd: PathBuf, patch: String },
+    /// 暂存 / 取消暂存一段补丁：写到 git apply --cached 的 stdin（reverse = -R）
+    StageHunk { cwd: PathBuf, patch: String, reverse: bool },
     /// 导出会话（Markdown）：写到 path
     Export { path: PathBuf, text: String },
     /// 壳侧终端：在 cwd 里跑一行命令（不是内核的 bash 工具）
@@ -530,12 +530,17 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                 });
             }
         }
-        Job::StageHunk { cwd, patch } => {
+        Job::StageHunk { cwd, patch, reverse } => {
             use std::io::Write as _;
+            let mut args: Vec<String> = vec!["apply".into(), "--cached".into()];
+            if reverse {
+                args.push("-R".into());
+            }
+            args.push("-".into());
             let child = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&cwd)
-                .args(["apply", "--cached", "-"])
+                .args(&args)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -546,7 +551,10 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                         let _ = stdin.write_all(patch.as_bytes());
                     }
                     match child.wait_with_output() {
-                        Ok(output) if output.status.success() => ("已暂存这一段".to_string(), true),
+                        Ok(output) if output.status.success() => (
+                            if reverse { "已取消暂存这一段" } else { "已暂存这一段" }.to_string(),
+                            true,
+                        ),
                         Ok(output) => (
                             format!("暂存失败：{}", String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or("git apply 报错")),
                             false,
