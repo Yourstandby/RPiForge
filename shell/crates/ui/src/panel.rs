@@ -208,7 +208,7 @@ pub fn draw(
                 row("重试/压缩", &format!("{} / {}", stats.retries, stats.compactions), faint, &mut y);
             }
             y += 6.0;
-            text(painter, left, y, 10.5, faint, &format!("通知（最近 {} 条）", snap.control.notices.len()));
+            text(painter, left, y, 10.5, faint, &crate::itext!("通知（最近 {} 条）", snap.control.notices.len()));
             y += 16.0;
             for (text_value, _) in snap.control.notices.iter().take(5) {
                 text(painter, left + 8.0, y, 10.5, muted, text_value);
@@ -240,7 +240,7 @@ pub fn draw(
                 }
             }
             y += 26.0;
-            text(painter, left, y, 10.5, faint, &format!("最近 60 秒事件速率（峰值 {} 条/秒）", peak));
+            text(painter, left, y, 10.5, faint, &crate::itext!("最近 60 秒事件速率（峰值 {} 条/秒）", peak));
             y += 16.0;
             for event in snap.control.recent_events.iter().take(6) {
                 text(painter, left + 8.0, y, 10.5, muted, event);
@@ -250,7 +250,7 @@ pub fn draw(
         3 => {
             // 浏览器：面板不内嵌 webview（egui 没有），只做「打开过的链接 + 手动打开」
             let urls = urls_from_messages(&snap.messages);
-            text(painter, left, y, 11.0, faint, &format!("打开过的链接 {}", urls.len()));
+            text(painter, left, y, 11.0, faint, &crate::itext!("打开过的链接 {}", urls.len()));
             y += 18.0;
             if urls.is_empty() {
                 text(painter, left + 8.0, y, 10.5, muted, "还没有链接：模型调用 desktop_open_url 后会出现在这里");
@@ -355,7 +355,7 @@ pub fn draw(
                 y,
                 11.0,
                 faint,
-                &format!("worker {} 个（完成 {}，可合并）", workers.len(), done),
+                &crate::itext!("worker {} 个（完成 {}，可合并）", workers.len(), done),
             );
             y += 18.0;
             if workers.is_empty() {
@@ -399,7 +399,7 @@ pub fn draw(
                 .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
                 .map(|view| view.worktrees)
                 .unwrap_or_default();
-            text(painter, left, y, 11.0, faint, &format!("worktree {} 个", workspaces.len()));
+            text(painter, left, y, 11.0, faint, &crate::itext!("worktree {} 个", workspaces.len()));
             y += 18.0;
             for (path, branch) in workspaces.iter().take(6) {
                 text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(path, 30));
@@ -423,7 +423,7 @@ pub fn draw(
                 y,
                 11.0,
                 faint,
-                &format!("worker {} 个（运行中 {}/{}，排队 {}）", workers.len(), active, crate::fleet::MAX_ACTIVE, queued),
+                &crate::itext!("worker {} 个（运行中 {}/{}，排队 {}）", workers.len(), active, crate::fleet::MAX_ACTIVE, queued),
             );
             y += 18.0;
             // 派发输入框
@@ -554,7 +554,7 @@ pub fn draw(
                 y += 15.0;
             }
             let current_target = target.clone().unwrap_or_else(|| "（当前项目）".to_string());
-            text(painter, left, y, 10.5, faint, &format!("派发目标：{}", crate::git::shorten(&current_target, 34)));
+            text(painter, left, y, 10.5, faint, &crate::itext!("派发目标：{}", crate::git::shorten(&current_target, 34)));
             // 登记当前项目
             let btn = Rect::from_min_size(egui::pos2(left, y + 4.0), egui::vec2(96.0, 20.0));
             painter.rect_filled(btn, theme::corner(4.0), theme::color(p.bg_selected));
@@ -593,7 +593,7 @@ pub fn draw(
         }
         10 => {
             // 插件：内核的包命令 + 壳自己的桌面工具
-            text(painter, left, y, 11.0, faint, &format!("包命令 {} 个", snap.control.package_commands.len()));
+            text(painter, left, y, 11.0, faint, &crate::itext!("包命令 {} 个", snap.control.package_commands.len()));
             y += 18.0;
             if snap.control.package_commands.is_empty() {
                 text(painter, left + 8.0, y, 10.5, muted, "内核没装任何包命令（list_package_commands 返回空）");

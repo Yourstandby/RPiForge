@@ -200,11 +200,14 @@ pub fn set_thinking_frame(level: &str) -> Value {
     json!({ "type": "set_thinking_level", "level": level })
 }
 
-/// 协作模式的内核缺口（v0.36.0：SUPPORTED_COMMANDS 里没有协作命令）。
-/// 抽成纯函数是为了单测：触发条件一旦写反，用户会以为协作真的生效了。
+/// 协作模式的实现说明（v0.36.0 的 SUPPORTED_COMMANDS 里没有协作命令）。
+///
+/// 所以协作是**壳侧**做的：切到协作后，每次发送除了主内核那一路，还会往舰队并发派一路
+/// worker（独立 worktree + 独立内核进程），成果提交到分支 <id>，由人择优合并。
+/// 这个函数只负责在内核真的声明了协作命令时提示缺口，其余情况返回 None。
 pub fn collab_note(collab: bool, supported: bool) -> Option<&'static str> {
     if collab && !supported {
-        Some("协作：内核未声明协作命令")
+        Some(crate::i18n::t("协作：内核未声明协作命令"))
     } else {
         None
     }
@@ -283,7 +286,7 @@ pub fn deny_frame(value: &Value) -> Option<Value> {
 /// 拒绝时写进状态行的一句话（带工具名，用户才看得出拒绝的是什么）。
 pub fn denied_notice(value: &Value) -> String {
     let name = value.get("toolName").and_then(|v| v.as_str()).unwrap_or("外部工具");
-    format!("已拒绝 {name}：原生壳没有该工具的宿主实现")
+    crate::itext!("已拒绝 {name}：原生壳没有该工具的宿主实现", name = name)
 }
 
 /// 完成提示音。Windows 走 MessageBeep（跟随系统「默认提示音」设置），不引额外依赖；
@@ -308,7 +311,7 @@ pub fn beep() {
 
 /// 内核对不上命令时的统一错误文案（runtime 用它写状态行）。
 pub fn capability_error(command: &str) -> String {
-    format!("内核未声明 {command}")
+    crate::itext!("内核未声明 {command}", command = command)
 }
 
 /// 把一条 file_io_request 变成「等人批准」的队列项。摘要要能让人一眼看出读还是写、哪个文件。
@@ -319,7 +322,7 @@ pub fn pending_io(value: &Value) -> Option<crate::state::PendingIo> {
         let name = value.get("toolName").and_then(|v| v.as_str()).unwrap_or("桌面工具");
         return Some(crate::state::PendingIo {
             id,
-            summary: format!("调用 {name}"),
+            summary: crate::itext!("调用 {name}", name = name),
             request: std::sync::Arc::new(value.clone()),
         });
     }
@@ -550,10 +553,10 @@ pub fn apply(
             ("导出当前会话（Markdown）".to_string(), "export".to_string()),
         ];
         for row in bg_view.sessions.iter().take(8) {
-            entries.push((format!("切到会话：{}", row.title), format!("session:{}", row.id)));
+            entries.push((crate::itext!("切到会话：{}", row.title), format!("session:{}", row.id)));
         }
         for index in 1..=11usize {
-            entries.push((format!("面板：{}", crate::panel::label(index)), format!("rail:{index}")));
+            entries.push((crate::itext!("面板：{}", crate::panel::label(index)), format!("rail:{index}")));
         }
         let query_key = egui::Id::new("rpiforge-palette-query");
         let mut query: String = ui.ctx().data(|d| d.get_temp(query_key)).unwrap_or_default();
@@ -665,9 +668,9 @@ pub fn apply(
     }
 
     let hints = [
-        (shield_btn, format!("文件权限：{}（点击切换）", snap.control.io_tier.label())),
+        (shield_btn, crate::itext!("文件权限：{}（点击切换）", snap.control.io_tier.label())),
         (plan_btn, if snap.control.plan_mode { "计划模式：开（只读工具）".to_string() } else { "计划模式：关".to_string() }),
-        (thinking_btn, format!("思考强度：{}", level_label(&snap.control.thinking))),
+        (thinking_btn, crate::itext!("思考强度：{}", level_label(&snap.control.thinking))),
         (compact_btn, "压缩上下文".to_string()),
         (sound_btn, if snap.control.sound { "完成提示音：开".to_string() } else { "完成提示音：关".to_string() }),
         (git_btn, "右栏切到 Git 改动与 diff".to_string()),
@@ -780,9 +783,9 @@ pub fn apply(
             egui::Stroke::new(1.0, theme::color(p.border)),
             egui::StrokeKind::Inside,
         );
-        let mut headline = format!("内核想{}", first.summary);
+        let mut headline = crate::itext!("内核想{}", first.summary);
         if snap.control.pending_io.len() > 1 {
-            headline.push_str(&format!("（还有 {} 条）", snap.control.pending_io.len() - 1));
+            headline.push_str(&crate::itext!("（还有 {} 条）", snap.control.pending_io.len() - 1));
         }
         text(&painter, card.left() + 14.0, card.top() + 8.0, 12.0, theme::color(p.ink), &headline);
         text(

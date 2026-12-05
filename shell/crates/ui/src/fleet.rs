@@ -92,14 +92,14 @@ pub fn merge_branch(cwd: &Path, branch: &str) -> Result<String, String> {
     let cwd = cwd.to_string_lossy().to_string();
     let (ok, dirty, stderr) = git_run(&cwd, &["status", "--porcelain"])?;
     if !ok {
-        return Err(format!("git status 失败：{}", first_line(&stderr)));
+        return Err(crate::itext!("git status 失败：{}", first_line(&stderr)));
     }
     if !dirty.trim().is_empty() {
         return Err("工作区不干净：先提交或 stash。半合的树比不合更糟，所以这里直接拒。".to_string());
     }
     let (merged, _, stderr) = git_run(&cwd, &["merge", "--no-ff", "--no-edit", branch])?;
     if merged {
-        return Ok(format!("已把 {branch} 合回当前分支"));
+        return Ok(crate::itext!("已把 {branch} 合回当前分支", branch = branch));
     }
     let (_, conflicts, _) = git_run(&cwd, &["diff", "--name-only", "--diff-filter=U"])?;
     let _ = git_run(&cwd, &["merge", "--abort"]);
@@ -244,7 +244,7 @@ impl Fleet {
                         project: project.to_string_lossy().to_string(),
                         status: Status::Queued,
                         text: String::new(),
-                        detail: format!("排队中（在跑 {} / 上限 {}）", self.active(), MAX_ACTIVE),
+                        detail: crate::itext!("排队中（在跑 {} / 上限 {}）", self.active(), MAX_ACTIVE),
                         started: Instant::now(),
                     },
                 );
@@ -353,11 +353,11 @@ impl Fleet {
                     .next()
                     .unwrap_or("git 报错")
                     .to_string();
-                self.finish(&worker_id, Status::Failed, format!("worktree 建不出来：{message}"));
+                self.finish(&worker_id, Status::Failed, crate::itext!("worktree 建不出来：{message}", message = message));
                 return;
             }
             Err(error) => {
-                self.finish(&worker_id, Status::Failed, format!("起不了 git：{error}"));
+                self.finish(&worker_id, Status::Failed, crate::itext!("起不了 git：{error}", error = error));
                 return;
             }
         }
@@ -367,7 +367,7 @@ impl Fleet {
         let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime,
             Err(error) => {
-                self.finish(&worker_id, Status::Failed, format!("tokio 起不来：{error}"));
+                self.finish(&worker_id, Status::Failed, crate::itext!("tokio 起不来：{error}", error = error));
                 return;
             }
         };
@@ -384,7 +384,7 @@ impl Fleet {
             };
             fleet.set_status(&task_id, Status::Running, String::new());
             if let Err(error) = session.call(json!({ "type": "prompt", "message": prompt })).await {
-                return (Status::Failed, format!("发 prompt 失败：{error}"));
+                return (Status::Failed, crate::itext!("发 prompt 失败：{error}", error = error));
             }
             let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             if let Ok(mut map) = fleet.inner.stops.lock() {
@@ -461,7 +461,7 @@ impl Fleet {
             .unwrap_or_default();
         let (ok, dirty, stderr) = git_run(worktree, &["status", "--porcelain"]).ok()?;
         if !ok {
-            return Some(format!("提交失败：{}", first_line(&stderr)));
+            return Some(crate::itext!("提交失败：{}", first_line(&stderr)));
         }
         if dirty.trim().is_empty() {
             return Some("没有改动，分支与主线一致".to_string());
@@ -470,9 +470,9 @@ impl Fleet {
         let summary: String = prompt.lines().next().unwrap_or("").chars().take(60).collect();
         let message = format!("worker {id}（{}）：{summary}", status.label());
         match git_run(worktree, &["commit", "--no-verify", "-m", &message]) {
-            Ok((true, _, _)) => Some(format!("改动已提交到分支 {id}（可合并）")),
-            Ok((false, _, stderr)) => Some(format!("提交失败：{}", first_line(&stderr))),
-            Err(error) => Some(format!("提交失败：{error}")),
+            Ok((true, _, _)) => Some(crate::itext!("改动已提交到分支 {id}（可合并）", id = id)),
+            Ok((false, _, stderr)) => Some(crate::itext!("提交失败：{}", first_line(&stderr))),
+            Err(error) => Some(crate::itext!("提交失败：{error}", error = error)),
         }
     }
 
@@ -505,12 +505,11 @@ impl Fleet {
             match removed {
                 Ok(output) if output.status.success() => cleanup = "worktree 已清理".to_string(),
                 Ok(output) => {
-                    cleanup = format!(
-                        "worktree 没清掉：{}",
+                    cleanup = crate::itext!("worktree 没清掉：{}",
                         String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or("git 报错")
                     )
                 }
-                Err(error) => cleanup = format!("worktree 没清掉：{error}"),
+                Err(error) => cleanup = crate::itext!("worktree 没清掉：{error}", error = error),
             }
         }
         if let Ok(mut map) = self.inner.stops.lock() {
@@ -523,7 +522,7 @@ impl Fleet {
                     (true, true) => String::new(),
                     (true, false) => cleanup.clone(),
                     (false, true) => detail.clone(),
-                    (false, false) => format!("{detail}；{cleanup}"),
+                    (false, false) => crate::itext!("{detail}；{cleanup}", detail = detail, cleanup = cleanup),
                 };
             }
         }

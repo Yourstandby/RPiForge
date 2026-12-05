@@ -66,11 +66,11 @@ pub fn reply(request: &Value, tier: Tier) -> Option<Value> {
                 let content = request.get("content").and_then(|v| v.as_str()).unwrap_or_default();
                 match write_file(&path, content) {
                     Ok(()) => json!({ "type": "file_io_response", "requestId": id, "result": {} }),
-                    Err(error) => denied(&id, &format!("写入失败：{error}")),
+                    Err(error) => denied(&id, &crate::itext!("写入失败：{error}", error = error)),
                 }
             }
         }
-        other => denied(&id, &format!("不支持的操作 {other}")),
+        other => denied(&id, &crate::itext!("不支持的操作 {other}", other = other)),
     })
 }
 
@@ -97,7 +97,7 @@ fn read_reply(id: &str, path: &str, request: &Value) -> Value {
             );
             json!({ "type": "file_io_response", "requestId": id, "result": { "content": text } })
         }
-        Err(error) => denied(id, &format!("读取失败：{error}")),
+        Err(error) => denied(id, &crate::itext!("读取失败：{error}")),
     }
 }
 

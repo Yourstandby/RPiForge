@@ -113,13 +113,13 @@ pub fn start(config: RuntimeConfig, state: Shared) -> RuntimeHandle {
         .name("rpiforge-kernel".into())
         .spawn(move || {
             if let Err(error) = std::fs::create_dir_all(&session_dir) {
-                set_failed(&state, format!("会话目录建不出来：{error}"));
+                set_failed(&state, crate::itext!("会话目录建不出来：{error}", error = error));
                 return;
             }
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(error) => {
-                    set_failed(&state, format!("tokio 运行时起不来：{error}"));
+                    set_failed(&state, crate::itext!("tokio 运行时起不来：{error}", error = error));
                     return;
                 }
             };
@@ -300,7 +300,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                         match session.call(frame).await {
                             Ok(_) => {
                                 if let Ok(mut guard) = state.lock() {
-                                    guard.control.notify(format!("已调用包命令 {command}，结果按事件流进转录"));
+                                    guard.control.notify(crate::itext!("已调用包命令 {command}，结果按事件流进转录"));
                                 }
                             }
                             Err(error) => set_control_error(&state, error.to_string()),
@@ -432,7 +432,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                     guard.control.pending = None;
                                     guard.control.error = None;
                                     guard.control.notify(
-                                        format!("文件权限：{}", tier.label()),
+                                        crate::itext!("文件权限：{}", tier.label()),
                                         );
                                 }
                             }
@@ -634,7 +634,7 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
             };
             guard.control.notify(format!("{prefix}{message}"));
         } else if !method.is_empty() {
-            guard.control.notify(format!("扩展请求：{method}（本机只处理 notify）"));
+            guard.control.notify(crate::itext!("扩展请求：{method}（本机只处理 notify）"));
         }
     }
 
@@ -658,7 +658,7 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
                     return;
                 }
                 // 配不上就别装作配上了：老会话没有 toolCallId，或那次调用被截断掉了
-                guard.control.notify(format!("工具结果没配上调用（{id}）：单独记一条"));
+                guard.control.notify(crate::itext!("工具结果没配上调用（{id}）：单独记一条"));
             }
             Arc::make_mut(&mut guard.messages).push(Message { role, text, calls });
             guard.revision += 1;

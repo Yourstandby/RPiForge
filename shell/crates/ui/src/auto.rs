@@ -44,7 +44,7 @@ impl Reason {
     pub fn label(&self) -> String {
         match self {
             Reason::Short => "短提示 → 快档".to_string(),
-            Reason::Long(chars) => format!("{chars} 字长提示 → 强档"),
+            Reason::Long(chars) => crate::itext!("{chars} 字长提示 → 强档", chars = chars),
             Reason::Word(word) => format!("命中「{word}」→ 强档"),
         }
     }

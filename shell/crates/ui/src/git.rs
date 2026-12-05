@@ -318,7 +318,7 @@ pub fn draw_panel(
     let accent = theme::color(p.accent);
     let danger = theme::color(p.danger);
 
-    text(painter, rect.left() + 12.0, rect.top() + 10.0, 11.0, faint, &format!("分支 {}", summary.branch));
+    text(painter, rect.left() + 12.0, rect.top() + 10.0, 11.0, faint, &crate::itext!("分支 {}", summary.branch));
 
     // 分支下拉：点分支名展开，选一个就切换（写操作走后台）
     let branch_btn = egui::Rect::from_min_size(egui::pos2(rect.left() + 84.0, rect.top() + 7.0), egui::vec2(14.0, 14.0));

@@ -681,7 +681,7 @@ impl Snapshot {
             Engine::Connecting => "后台引擎启动中（界面已就绪，可先看会话）".to_string(),
             Engine::Ready { model } if model.is_empty() => "引擎已就绪".to_string(),
             // 思考档位来自内核回读：有就一起显示，没有就不编（不写死 medium）
-            Engine::Ready { model } if self.control.thinking.is_empty() => format!("引擎已就绪 · {model}"),
+            Engine::Ready { model } if self.control.thinking.is_empty() => crate::itext!("引擎已就绪 · {model}", model = model),
             Engine::Ready { model } => {
                 let mut line = format!(
                     "引擎已就绪 · {model} · 思考{}",
@@ -700,7 +700,7 @@ impl Snapshot {
                 }
                 line
             }
-            Engine::Failed { reason } => format!("引擎不可用：{reason}"),
+            Engine::Failed { reason } => crate::itext!("引擎不可用：{reason}", reason = reason),
         }
     }
 }

@@ -519,7 +519,7 @@ fn layout_tool(
     let faint = theme::color(t.palette.ink_faint);
     let mut items: Vec<Item> = Vec::new();
     let head = painter.layout_no_wrap(
-        format!("工具 {}", call.name),
+        crate::itext!("工具 {}", call.name),
         FontId::new(11.5, bold_family()),
         muted,
     );

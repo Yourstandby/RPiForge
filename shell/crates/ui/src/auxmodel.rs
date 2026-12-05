@@ -66,9 +66,9 @@ pub fn friendly(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "请求超时".to_string()
     } else if error.is_connect() {
-        format!("连不上：{error}")
+        crate::itext!("连不上：{error}", error = error)
     } else if error.is_decode() {
-        format!("回包解不开：{error}")
+        crate::itext!("回包解不开：{error}", error = error)
     } else {
         error.to_string()
     }
@@ -123,7 +123,7 @@ pub fn fetch_title(
     }
     let content = parse_content(&body).unwrap_or_else(|| {
         let head: String = body.chars().take(120).collect();
-        format!("回包看不懂：{head}")
+        crate::itext!("回包看不懂：{head}", head = head)
     });
     let title = tidy_title(&content);
     if title.is_empty() {
@@ -154,10 +154,10 @@ pub fn spawn_title_job(
     let spawned = std::thread::Builder::new().name("rpiforge-aux-title".into()).spawn(move || {
         match fetch_title(&base_url, &api_key, &model_id, &prompt) {
             Ok(title) => match crate::sessions::save_title(&session_dir, &session_id, &title) {
-                Ok(()) => notify(&shared_for_thread, format!("辅助模型已改标题：{title}")),
-                Err(error) => notify(&shared_for_thread, format!("标题写不进去：{error}")),
+                Ok(()) => notify(&shared_for_thread, crate::itext!("辅助模型已改标题：{title}")),
+                Err(error) => notify(&shared_for_thread, crate::itext!("标题写不进去：{error}")),
             },
-            Err(error) => notify(&shared_for_thread, format!("辅助模型失败：{error}")),
+            Err(error) => notify(&shared_for_thread, crate::itext!("辅助模型失败：{error}")),
         }
     });
     if spawned.is_err() {

@@ -428,7 +428,7 @@ fn section_general(
         }
         v.y += 32.0;
         let now = if snap.control.thinking.is_empty() { "未知" } else { snap.control.thinking.as_str() };
-        v.para(&format!("当前：{now}（值以内核 get_state 回读为准）"), 11.0, v.faint());
+        v.para(&crate::itext!("当前：{now}（值以内核 get_state 回读为准）"), 11.0, v.faint());
     }
     v.y += 4.0;
 
@@ -498,14 +498,13 @@ fn section_general(
         if let Some(shared) = shared {
             if let Ok(mut guard) = shared.lock() {
                 guard.control.lang = code.clone();
-                guard.control.notify(format!("界面语言：{code}"));
+                guard.control.notify(crate::itext!("界面语言：{code}", code = code));
             }
             state::save_ui_lang(session_dir, &code);
         }
     }
     let (translated, total) = crate::i18n::coverage();
-    v.gap(&format!(
-        "已英文化 {translated}/{total} 条结构文案（导航说明、分区标题、按钮、常用值）；说明段落仍是中文。词条表在 i18n.rs，往里加条目就能继续扩，代码侧不用改。"
+    v.gap(&crate::itext!("已英文化 {translated}/{total} 条结构文案（导航说明、分区标题、按钮、常用值）；说明段落仍是中文。词条表在 i18n.rs，往里加条目就能继续扩，代码侧不用改。"
     ));
 }
 
@@ -680,7 +679,7 @@ fn section_scene(
     v.lane(crate::i18n::t("生图 / 决策模型"), "本机没有这两条通道", "未接", true);
     v.y += 6.0;
     let gate = if private { "开" } else { "关" };
-    v.para(&format!("闸门当前：{gate}。真会出网的通道只有三条：主对话模型、Auto 快档、Auto 强档——三条都在这里按 models.json 的真实地址判定，私密模式下指向公网就跳过（发送前拦，不靠自觉）。生图 / 决策本机没有，故标未接。"), 11.0, v.faint());
+    v.para(&crate::itext!("闸门当前：{gate}。真会出网的通道只有三条：主对话模型、Auto 快档、Auto 强档——三条都在这里按 models.json 的真实地址判定，私密模式下指向公网就跳过（发送前拦，不靠自觉）。生图 / 决策本机没有，故标未接。"), 11.0, v.faint());
 }
 
 /// Provider：读内核自己那份 models.json 的真实 provider 表（只读，含本地/内网判定）。
@@ -776,8 +775,7 @@ fn section_auto(
                     }
                     if let Ok(mut guard) = shared.lock() {
                         guard.control.auto = next.clone();
-                        guard.control.notify(format!(
-                            "Auto {}：{}",
+                        guard.control.notify(crate::itext!("Auto {}：{}",
                             if target == 0 { "快档" } else { "强档" },
                             model.model_id
                         ));
@@ -789,8 +787,7 @@ fn section_auto(
         }
     }
     v.y += 4.0;
-    v.gap(&format!(
-        "规则写死在壳里（可单测）：≥{} 字 → 强档；命中复杂词（重构 / 架构 / 设计 / 迁移 / 评审 / review / 调试 / 排查 / 优化 / 计划）→ 强档；其余 → 快档。命中时先发内核 set_model 再发 prompt，状态行标出理由。Web 侧由服务端分配模型，内核 v0.36.0 没有路由命令，所以这是壳侧规则，不假装内核有能力。",
+    v.gap(&crate::itext!("规则写死在壳里（可单测）：≥{} 字 → 强档；命中复杂词（重构 / 架构 / 设计 / 迁移 / 评审 / review / 调试 / 排查 / 优化 / 计划）→ 强档；其余 → 快档。命中时先发内核 set_model 再发 prompt，状态行标出理由。Web 侧由服务端分配模型，内核 v0.36.0 没有路由命令，所以这是壳侧规则，不假装内核有能力。",
         crate::auto::LONG_PROMPT
     ));
 }
@@ -849,7 +846,7 @@ fn section_aux(
                     next.model_id = model.model_id.clone();
                     if let Ok(mut guard) = shared.lock() {
                         guard.control.aux = next.clone();
-                        guard.control.notify(format!("辅助模型：{}", model.model_id));
+                        guard.control.notify(crate::itext!("辅助模型：{}", model.model_id));
                     }
                     state::save_ui_aux(session_dir, &next);
                 }
@@ -883,7 +880,7 @@ fn section_aux(
         if let Some(problem) = problem {
             if let Some(shared) = shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.control.notify(format!("辅助模型：{problem}"));
+                    guard.control.notify(crate::itext!("辅助模型：{problem}"));
                 }
             }
         } else if let Some((base, key)) = crate::envprobe::provider_auth(&config.provider) {
@@ -898,7 +895,7 @@ fn section_aux(
             );
         } else if let Some(shared) = shared {
             if let Ok(mut guard) = shared.lock() {
-                guard.control.notify(format!("辅助模型：{} 不在 models.json 里", config.provider));
+                guard.control.notify(crate::itext!("辅助模型：{} 不在 models.json 里", config.provider));
             }
         }
     }
@@ -933,7 +930,7 @@ fn section_provider(v: &mut Cursor, snap: &Snapshot) {
                 ("公网", theme::color(v.t.palette.danger))
             };
             text(v.painter, row.right() - 176.0, row.top() + 5.0, 10.5, color, tag);
-            text(v.painter, row.right() - 116.0, row.top() + 5.0, 10.5, v.faint(), &format!("{} 模型", info.models));
+            text(v.painter, row.right() - 116.0, row.top() + 5.0, 10.5, v.faint(), &crate::itext!("{} 模型", info.models));
             // 测连通性：真连一次 <baseUrl>/models（后台线程，界面不等网络）
             let btn = Rect::from_min_size(pos2(row.right() - 56.0, row.top() + 3.0), vec2(48.0, 17.0));
             let hover = v
@@ -977,7 +974,7 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
     }
     let list = crate::envprobe::skills(cwd);
     let enabled = list.iter().filter(|skill| skill.enabled).count();
-    v.title(&format!("技能库（{} 个，启用 {}）", list.len(), enabled));
+    v.title(&crate::itext!("技能库（{} 个，启用 {}）", list.len(), enabled));
     if list.is_empty() {
         v.para(
             crate::i18n::t("四个技能根目录里都没有技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。下面可以从本地目录装一个。"),
@@ -1018,9 +1015,9 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
                 match crate::envprobe::set_skill_enabled(&skill.dir, !skill.enabled) {
                     Ok(()) => notify(
                         shared,
-                        format!("技能 {} 已{}", skill.name, if skill.enabled { "停用" } else { "启用" }),
+                        crate::itext!("技能 {} 已{}", skill.name, if skill.enabled { "停用" } else { "启用" }),
                     ),
-                    Err(error) => notify(shared, format!("改不动：{error}")),
+                    Err(error) => notify(shared, crate::itext!("改不动：{error}")),
                 }
             }
             // 删除：按两下才真删（第二下变「确认删除」）
@@ -1049,8 +1046,8 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
             {
                 if armed {
                     match crate::envprobe::remove_skill(&skill.dir) {
-                        Ok(()) => notify(shared, format!("技能 {} 已删除", skill.name)),
-                        Err(error) => notify(shared, format!("删不掉：{error}")),
+                        Ok(()) => notify(shared, crate::itext!("技能 {} 已删除", skill.name)),
+                        Err(error) => notify(shared, crate::itext!("删不掉：{error}")),
                     }
                     v.ui.ctx().data_mut(|d| d.insert_temp(armed_key, false));
                 } else {
@@ -1065,20 +1062,29 @@ fn section_skills(v: &mut Cursor, cwd: &std::path::Path, shared: Option<&Shared>
         }
     }
     v.y += 4.0;
-    v.title(crate::i18n::t("从本地目录安装（复制到 ~/.agents/skills）"));
+    v.title(crate::i18n::t("从本地目录安装（复制到技能根）"));
+    // 装到哪：全局 ~/.agents/skills，还是当前项目 <cwd>/.agents/skills
+    let scope_key = egui::Id::new("rpiforge-settings-skill-scope");
+    let mut project_scope: bool = v.ui.ctx().data(|d| d.get_temp(scope_key)).unwrap_or(false);
+    let options = [("全局", !project_scope), ("项目", project_scope)];
+    if let Some(index) = v.segmented(crate::i18n::t("安装到"), "skill-scope", &options, "") {
+        project_scope = index == 1;
+        v.ui.ctx().data_mut(|d| d.insert_temp(scope_key, project_scope));
+    }
     let path = v.input("skill-install", "技能目录绝对路径（必须含 SKILL.md）");
     if v.button("skill-install-go", "安装") {
         let trimmed = path.trim().to_string();
         if trimmed.is_empty() {
             notify(shared, "技能安装：先填一个目录路径".to_string());
         } else {
-            match crate::envprobe::install_skill(std::path::Path::new(&trimmed), "global") {
-                Ok(target) => notify(shared, format!("已安装到 {}", target.display())),
-                Err(error) => notify(shared, format!("安装失败：{error}")),
+            let scope = if project_scope { "project" } else { "global" };
+            match crate::envprobe::install_skill(std::path::Path::new(&trimmed), scope, Some(cwd)) {
+                Ok(target) => notify(shared, crate::itext!("已安装到 {}", target.display())),
+                Err(error) => notify(shared, crate::itext!("安装失败：{error}")),
             }
         }
     }
-    v.gap(crate::i18n::t("停用是真的：把 SKILL.md 改名成 SKILL.md.disabled（内核按 SKILL.md 找技能，下次加载技能表就不再带上它），启用是改回来。删除按两下才动手（第二下变「确认删除」）。安装是把目录复制到 ~/.agents/skills，同名不覆盖。"));
+    v.gap(crate::i18n::t("停用是真的：把 SKILL.md 改名成 SKILL.md.disabled（内核按 SKILL.md 找技能，下次加载技能表就不再带上它），启用是改回来。删除按两下才动手（第二下变「确认删除」）。安装是把目录复制到技能根（全局 ~/.agents/skills 或项目 <cwd>/.agents/skills），同名不覆盖。"));
 }
 
 /// Dev：工具链走真实进程探测（后台线程 + 缓存，绘制不等它）；内置浏览器权限本机没有执行者。
@@ -1111,7 +1117,7 @@ fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
         std::thread::spawn(move || {
             let text = match crate::browser_cdp::navigate(&url) {
                 Ok(text) => text,
-                Err(error) => format!("打开失败：{error}"),
+                Err(error) => crate::itext!("打开失败：{error}", error = error),
             };
             if let Some(shared) = shared {
                 if let Ok(mut guard) = shared.lock() {
@@ -1127,7 +1133,7 @@ fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
         std::thread::spawn(move || {
             let text = match crate::browser_cdp::evaluate(&js) {
                 Ok(text) => text,
-                Err(error) => format!("执行失败：{error}"),
+                Err(error) => crate::itext!("执行失败：{error}", error = error),
             };
             if let Some(shared) = shared {
                 if let Ok(mut guard) = shared.lock() {

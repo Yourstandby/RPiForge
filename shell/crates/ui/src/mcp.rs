@@ -10,7 +10,12 @@
 //! 留下孤儿进程，也不需要维护生命周期。
 //!
 //! 配置：<session_dir>/mcp.json
-//!   { "servers": { "fs": { "command": "npx", "args": ["-y", "@mcp/server-fs"], "env": {"K":"V"} } } }
+//!   { "servers": {
+//!       "fs": { "command": "npx", "args": ["-y", "@mcp/server-fs"], "env": {"K":"V"} },
+//!       "remote": { "url": "http://127.0.0.1:7801/mcp" }
+//!   } }
+//!
+//! 两种传输都支持：stdio（起子进程）与 streamable HTTP（POST JSON-RPC，回包可以是 JSON 或 SSE）。
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -29,9 +34,12 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerConfig {
     pub name: String,
+    /// stdio 传输：起这个命令
     pub command: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// http 传输（streamable HTTP）：直接给端点，此时 command 为空
+    pub url: String,
 }
 
 pub fn config_path(session_dir: &Path) -> PathBuf {
@@ -56,8 +64,9 @@ pub fn parse_config(value: &Value) -> Vec<ServerConfig> {
     let mut out: Vec<ServerConfig> = map
         .iter()
         .filter_map(|(name, entry)| {
-            let command = entry.get("command")?.as_str()?.to_string();
-            if command.trim().is_empty() {
+            let command = entry.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let url = entry.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if command.trim().is_empty() && url.trim().is_empty() {
                 return None;
             }
             let args = entry
@@ -78,7 +87,7 @@ pub fn parse_config(value: &Value) -> Vec<ServerConfig> {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            Some(ServerConfig { name: name.clone(), command, args, env })
+            Some(ServerConfig { name: name.clone(), command, args, env, url })
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -194,9 +203,107 @@ pub fn list_tools(session_dir: &Path) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
+
+/// streamable HTTP 传输的客户端：POST JSON-RPC，响应可能是 JSON，也可能是 SSE 事件流。
+struct HttpClient {
+    url: String,
+    session: Option<String>,
+    next_id: u64,
+    client: reqwest::blocking::Client,
+}
+
+impl HttpClient {
+    fn connect(server: &ServerConfig) -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(TIMEOUT)
+            .no_proxy()
+            .build()
+            .map_err(|error| error.to_string())?;
+        let mut http = Self { url: server.url.clone(), session: None, next_id: 1, client };
+        http.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "rpiforge-shell", "version": "0.1.0" }
+            }),
+        )?;
+        http.notify("notifications/initialized", json!({}))?;
+        Ok(http)
+    }
+
+    fn post(&mut self, frame: &Value) -> Result<(String, Option<String>), String> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .body(frame.to_string());
+        if let Some(session) = &self.session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let response = request.send().map_err(|error| crate::auxmodel::friendly(&error))?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status().as_u16()));
+        }
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let body = response.text().map_err(|error| crate::auxmodel::friendly(&error))?;
+        Ok((body, session))
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        let frame = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        self.post(&frame).map(|_| ())
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let (body, session) = self.post(&frame)?;
+        if session.is_some() {
+            self.session = session;
+        }
+        let value = parse_http_body(&body, id)?;
+        if let Some(error) = value.get("error") {
+            let message = error.get("message").and_then(|v| v.as_str()).unwrap_or("MCP error");
+            return Err(format!("{method} failed: {message}"));
+        }
+        Ok(value.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+/// 响应体要么是一整个 JSON，要么是 SSE（每行 data: {json}）：挑 id 对上的那条
+pub fn parse_http_body(body: &str, id: u64) -> Result<Value, String> {
+    let trimmed = body.trim_start();
+    if trimmed.starts_with('{') {
+        return serde_json::from_str(trimmed).map_err(|error| format!("bad response: {error}"));
+    }
+    for line in body.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(data.trim()) else {
+            continue;
+        };
+        if value.get("id").and_then(|v| v.as_u64()) == Some(id) {
+            return Ok(value);
+        }
+    }
+    Err("no matching response in the SSE stream".to_string())
+}
+
 fn tools_of(server: &ServerConfig) -> Result<Vec<Value>, String> {
-    let mut client = Client::start(server)?;
-    let response = client.request("tools/list", json!({}))?;
+    let response = if !server.url.trim().is_empty() {
+        HttpClient::connect(server)?.request("tools/list", json!({}))?
+    } else {
+        Client::start(server)?.request("tools/list", json!({}))?
+    };
     let tools = response
         .get("tools")
         .and_then(|v| v.as_array())
@@ -212,11 +319,13 @@ pub fn call_tool(session_dir: &Path, server: &str, tool: &str, arguments: &Value
         .iter()
         .find(|item| item.name == server)
         .ok_or_else(|| format!("mcp.json 里没有 server：{server}"))?;
-    let mut client = Client::start(config)?;
-    let response = client.request(
-        "tools/call",
-        json!({ "name": tool, "arguments": arguments }),
-    )?;
+    let response = if !config.url.trim().is_empty() {
+        HttpClient::connect(config)?
+            .request("tools/call", json!({ "name": tool, "arguments": arguments }))?
+    } else {
+        Client::start(config)?
+            .request("tools/call", json!({ "name": tool, "arguments": arguments }))?
+    };
     if response.get("isError").and_then(|v| v.as_bool()) == Some(true) {
         return Err(content_text(&response).unwrap_or_else(|| "工具报错（没有说明）".to_string()));
     }
@@ -399,6 +508,26 @@ mod tests {
         assert_eq!(list[0].args.len(), 2);
         assert_eq!(list[0].env, vec![("ROOT".to_string(), "/tmp".to_string())]);
         assert!(parse_config(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn 配置支持_http_端点() {
+        let value = json!({ "servers": { "remote": { "url": "http://127.0.0.1:7801/mcp" } } });
+        let list = parse_config(&value);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].url.ends_with("/mcp"));
+        assert!(list[0].command.is_empty());
+    }
+
+    #[test]
+    fn http_回包支持_json_与_sse() {
+        let plain = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":[{\"name\":\"a\"}]}}";
+        let value = parse_http_body(plain, 7).unwrap();
+        assert_eq!(value["result"]["tools"][0]["name"], "a");
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"ok\":true}}\n\n";
+        let value = parse_http_body(sse, 8).unwrap();
+        assert_eq!(value["result"]["ok"], true);
+        assert!(parse_http_body(sse, 9).is_err());
     }
 
     #[test]

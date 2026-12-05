@@ -86,6 +86,10 @@ struct Args {
     tabs: Option<String>,
     /// 联调入口：headless 浏览器打开一个页面（browser_navigate）
     browser_nav: Option<String>,
+    /// 联调入口：列出 mcp.json 里各 server 的工具（走 stdio 或 http 传输）
+    mcp_tools: bool,
+    /// 联调入口：浏览器多页面 smoke（打开 → 新开 → 列出 → 切回 → eval）
+    browser_smoke: Option<String>,
     /// 联调入口：在页面里执行 JS（browser_eval）
     browser_eval: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
@@ -117,6 +121,8 @@ fn parse_args() -> Args {
         read: None,
         tabs: None,
         browser_nav: None,
+        mcp_tools: false,
+        browser_smoke: None,
         browser_eval: None,
         fleet_smoke: false,
         where_kernel: false,
@@ -197,6 +203,14 @@ fn parse_args() -> Args {
             "--tabs" => {
                 args.tabs = value;
                 i += 2;
+            }
+            "--browser-smoke" => {
+                args.browser_smoke = value;
+                i += 2;
+            }
+            "--mcp-tools" => {
+                args.mcp_tools = true;
+                i += 1;
             }
             "--browser-nav" => {
                 args.browser_nav = value;
@@ -520,8 +534,7 @@ impl App {
         if self.tab_count() >= MAX_TABS {
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.control.notify(format!(
-                        "最多 {MAX_TABS} 个标签（每个标签一个内核进程），先关一个再新建"
+                    guard.control.notify(crate::itext!("最多 {MAX_TABS} 个标签（每个标签一个内核进程），先关一个再新建"
                     ));
                 }
             }
@@ -543,8 +556,7 @@ impl App {
         if self.tab_count() >= MAX_TABS {
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.control.notify(format!(
-                        "最多 {MAX_TABS} 个标签（每个标签一个内核进程），先关一个再打开"
+                    guard.control.notify(crate::itext!("最多 {MAX_TABS} 个标签（每个标签一个内核进程），先关一个再打开"
                     ));
                 }
             }
@@ -730,7 +742,7 @@ impl eframe::App for App {
                             if let Ok(mut guard) = shared.lock() {
                                 guard.control.notify(match result {
                                     Ok(ok) => ok,
-                                    Err(error) => format!("合并失败：{error}"),
+                                    Err(error) => crate::itext!("合并失败：{error}", error = error),
                                 });
                             }
                         }
@@ -890,10 +902,10 @@ impl eframe::App for App {
                         &self.snap.control.providers,
                     );
                     let note = match blocked {
-                        Some(why) => format!("Auto 跳过（{why}），仍用当前模型"),
+                        Some(why) => crate::itext!("Auto 跳过（{why}），仍用当前模型", why = why),
                         None => {
                             handle.set_model(Some(target.provider.clone()), target.model_id.clone());
-                            format!("Auto：{} · {}", target.model_id, reason.label())
+                            crate::itext!("Auto：{} · {}", target.model_id, reason.label())
                         }
                     };
                     if let Some(shared) = &self.shared {
@@ -913,6 +925,18 @@ impl eframe::App for App {
                 }
             }
             if let Some(handle) = &self.handle {
+                // 协作模式：主路之外并发派一路 worker（壳侧做的：内核没有协作命令）
+                if self.snap.control.collab {
+                    let id = self.fleet.spawn(text.clone());
+                    if let Some(shared) = &self.shared {
+                        if let Ok(mut guard) = shared.lock() {
+                            guard.control.notify(crate::i18n::fill(
+                                crate::i18n::t("协作：已并发派发 worker {id}（独立 worktree，成果提交到分支 {id}）"),
+                                &[("id", id.clone())],
+                            ));
+                        }
+                    }
+                }
                 handle.prompt(text);
             }
         }
@@ -1070,7 +1094,7 @@ impl eframe::App for App {
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
                     guard.control.notify(
-                        if saved { format!("已重命名为「{title}」") } else { "重命名失败".to_string() },
+                        if saved { crate::itext!("已重命名为「{title}」") } else { "重命名失败".to_string() },
                         );
                 }
             }
@@ -1187,9 +1211,9 @@ fn main() -> eframe::Result {
                 .map(|call| match &call.result {
                     Some(result) => {
                         let head: String = result.chars().take(40).collect();
-                        format!(" [调用 {} {} → {}]", call.name, call.args, head)
+                        crate::itext!(" [调用 {} {} → {}]", call.name, call.args, head)
                     }
-                    None => format!(" [调用 {} {}]", call.name, call.args),
+                    None => crate::itext!(" [调用 {} {}]", call.name, call.args),
                 })
                 .collect();
             println!("  [{}] {head}{calls}", message.role.label());
@@ -1240,6 +1264,42 @@ fn main() -> eframe::Result {
     }
     if args.journal {
         println!("命令日志：{}", journal::summarize(&session_dir));
+        return Ok(());
+    }
+
+    // 联调入口：列 MCP 工具（stdio / streamable HTTP 两种传输都走这条）
+    if args.mcp_tools {
+        match mcp::list_tools(&session_dir) {
+            Ok(text) => println!("{text}"),
+            Err(error) => eprintln!("列工具失败：{error}"),
+        }
+        return Ok(());
+    }
+
+    // 联调入口：浏览器多页面 smoke
+    if let Some(url) = args.browser_smoke.clone() {
+        let result = browser_cdp::navigate(&url)
+            .and_then(|first| {
+                println!("{first}");
+                browser_cdp::new_page(&url)
+            })
+            .and_then(|second| {
+                println!("{second}");
+                browser_cdp::list_pages()
+            })
+            .and_then(|pages| {
+                println!("{pages}");
+                browser_cdp::use_page(0)
+            })
+            .and_then(|switched| {
+                println!("{switched}");
+                browser_cdp::evaluate("document.title")
+            });
+        match result {
+            Ok(title) => println!("title: {title}"),
+            Err(error) => eprintln!("失败：{error}"),
+        }
+        browser_cdp::shutdown();
         return Ok(());
     }
 
@@ -1404,7 +1464,7 @@ fn main() -> eframe::Result {
         .map(|list| {
             list.split(',')
                 .filter(|id| !id.trim().is_empty())
-                .map(|id| (id.trim().to_string(), format!("会话 {}", id.trim())))
+                .map(|id| (id.trim().to_string(), crate::itext!("会话 {}", id.trim())))
                 .collect()
         })
         .unwrap_or_default();

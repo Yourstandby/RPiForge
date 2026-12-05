@@ -334,7 +334,7 @@ pub fn draw_tab(
         bar_x += 50.0;
     }
     if target_count > 1 {
-        text(painter, bar_x + 4.0, bar_y + 2.0, 10.5, theme::color(p.accent), &format!("已选 {} 项", target_count));
+        text(painter, bar_x + 4.0, bar_y + 2.0, 10.5, theme::color(p.accent), &crate::itext!("已选 {} 项", target_count));
     } else if let Some(path) = &selected {
         text(painter, bar_x + 4.0, bar_y + 2.0, 10.5, faint, &crate::git::shorten(&path.to_string_lossy(), 26));
     }
@@ -399,7 +399,7 @@ pub fn draw_tab(
             &if query.trim().is_empty() {
                 "输入关键词，在文件内容里搜".to_string()
             } else {
-                format!("{} 处命中", grep.len())
+                crate::itext!("{} 处命中", grep.len())
             },
         );
         let mut y = box_rect.bottom() + 26.0;
@@ -433,7 +433,7 @@ pub fn draw_tab(
         box_rect.bottom() + 8.0,
         10.5,
         faint,
-        &format!("{} 个文件（仓库共 {}）", filtered.len(), all.len()),
+        &crate::itext!("{} 个文件（仓库共 {}）", filtered.len(), all.len()),
     );
     // 工具栏 18 + 间距；编辑行出现时再让 22
     let mut y = box_rect.bottom() + 26.0 + if editing.is_some() { 22.0 } else { 0.0 };

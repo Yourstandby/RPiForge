@@ -16,8 +16,8 @@
 | Provider | 已接（只读 + 连通性） | 读内核自己的 `~/.rpi/agent/models.json`：provider / baseUrl / 本地或公网 / 模型数；每行「测试」真连一次 `GET <baseUrl>/models`（3 秒连接超时，结果就地显示）；`--probe <id>` 可脱离界面联调 | 壳不写内核配置（写它也不会即时生效） |
 | Plugins | 已接 | `list_package_commands` 的每一行可点，走 `invoke_package_command`（内核渲染成 prompt 再跑一轮） | 包的安装 / 启停归内核 |
 | Dev | 已接 | 工具链版本（后台线程探测 + 缓存 + 重新检测）；**浏览器读取**：`browser_read` 真抓页面折正文（本地/内网走 no_proxy），分区里可「试读一个链接」 | （交互已接，见下一行）https 页面读取走系统代理 |
-| 浏览器交互 | 已接 | `browser_navigate` / `browser_eval`：壳找本机 Edge/Chrome，headless 起来后走 CDP（自带最小 WebSocket 客户端），`Runtime.evaluate` 点击/填表/读 DOM；第一次用到才启动，退出一起收；`RPI_BROWSER_PORT` 可连已有调试端口 | 只做单页面；不支持下载、多标签、文件上传 |
-| Extensions | 已接 | 两个扩展目录的真实内容 + `extension_ui_request` 的 `notify` 折成通知；**MCP 宿主**：`mcp.json` 里配 server，壳起 stdio 子进程，工具经 `mcp_servers`/`mcp_call` 桥给内核（每次调用独立进程、30 秒超时） | 其它 method 只在状态行记名字；扩展加载归内核；MCP 只做 stdio 传输（SSE / HTTP 传输未做） |
+| 浏览器交互 | 已接 | 壳找本机 Edge/Chrome，headless 起来后走 CDP（自带最小 WebSocket 客户端）：`browser_navigate`、`browser_eval`（点击/填表/读 DOM）、`browser_new_page`/`browser_pages`/`browser_use_page`（多页面）、`browser_upload`（真上传，DOM.setFileInputFiles）、`browser_downloads`（下载指到临时目录） | 下载目录固定在系统临时目录；不做代理设置与多浏览器实例 |
+| Extensions | 已接 | 两个扩展目录的真实内容 + `extension_ui_request` 的 `notify` 折成通知；**MCP 宿主**：`mcp.json` 配 server，两种传输都支持——stdio（起子进程）与 streamable HTTP（POST JSON-RPC，回包 JSON/SSE 都行）；工具经 `mcp_servers`/`mcp_call` 桥给内核，30 秒超时 | 其它 method 只在状态行记名字；扩展加载归内核；只做 streamable HTTP（老式 GET /sse 长连接未做） |
 | Skills | 已接（可改） | 扫四个技能根目录（带 `SKILL.md` 或 `SKILL.md.disabled` 都算）；停用/启用是真改名、安装是从本地目录复制到 `~/.agents/skills`（同名拒绝）、删除按两下才动手 | 项目级安装暂只支持全局；「内核何时重载技能表」由内核自己决定 |
 | Help | 已接 | 功能总览卡（与 F1 同一张），文案按实际接线更新 | —— |
 

@@ -19,6 +19,11 @@ use std::time::{Duration, Instant};
 
 pub const TOOL_NAVIGATE: &str = "browser_navigate";
 pub const TOOL_EVAL: &str = "browser_eval";
+pub const TOOL_NEW_PAGE: &str = "browser_new_page";
+pub const TOOL_PAGES: &str = "browser_pages";
+pub const TOOL_USE_PAGE: &str = "browser_use_page";
+pub const TOOL_UPLOAD: &str = "browser_upload";
+pub const TOOL_DOWNLOADS: &str = "browser_downloads";
 
 pub fn definitions() -> Value {
     json!([
@@ -31,6 +36,49 @@ pub fn definitions() -> Value {
                 "required": ["url"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": TOOL_NEW_PAGE,
+            "description": "在本机 headless 浏览器里新开一个页面并切过去（多页面并行）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "url": { "type": "string" } },
+                "required": ["url"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": TOOL_PAGES,
+            "description": "列出当前打开的所有页面（序号 + URL + 标题），配合 browser_use_page 切换。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": TOOL_USE_PAGE,
+            "description": "切换到某个已打开的页面（序号来自 browser_pages）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "index": { "type": "integer" } },
+                "required": ["index"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": TOOL_UPLOAD,
+            "description": "给页面里的 file input 设置本地文件（真上传）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "selector": { "type": "string", "description": "input[type=file] 的 CSS 选择器" },
+                    "path": { "type": "string", "description": "本地文件绝对路径" }
+                },
+                "required": ["selector", "path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": TOOL_DOWNLOADS,
+            "description": "列出本会话里 headless 浏览器下载的文件（壳会把下载行为指到临时目录）。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": TOOL_EVAL,
@@ -46,7 +94,16 @@ pub fn definitions() -> Value {
 }
 
 pub fn handles(name: &str) -> bool {
-    name == TOOL_NAVIGATE || name == TOOL_EVAL
+    matches!(
+        name,
+        TOOL_NAVIGATE
+            | TOOL_EVAL
+            | TOOL_NEW_PAGE
+            | TOOL_PAGES
+            | TOOL_USE_PAGE
+            | TOOL_UPLOAD
+            | TOOL_DOWNLOADS
+    )
 }
 
 pub fn execute(name: &str, arguments: &Value) -> Result<String, String> {
@@ -69,7 +126,28 @@ pub fn execute(name: &str, arguments: &Value) -> Result<String, String> {
             }
             evaluate(expression)
         }
-        other => Err(format!("不认识的浏览器交互工具：{other}")),
+        TOOL_NEW_PAGE => {
+            let url = arguments.get("url").and_then(|v| v.as_str()).unwrap_or_default().trim();
+            if !(url.starts_with("http://") || url.starts_with("https://") || url == "about:blank") {
+                return Err("只支持 http(s) 链接".to_string());
+            }
+            new_page(url)
+        }
+        TOOL_PAGES => list_pages(),
+        TOOL_USE_PAGE => {
+            let index = arguments.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            use_page(index)
+        }
+        TOOL_UPLOAD => {
+            let selector = arguments.get("selector").and_then(|v| v.as_str()).unwrap_or_default().trim();
+            let path = arguments.get("path").and_then(|v| v.as_str()).unwrap_or_default().trim();
+            if selector.is_empty() || path.is_empty() {
+                return Err("browser_upload 需要 selector 与 path".to_string());
+            }
+            upload(selector, path)
+        }
+        TOOL_DOWNLOADS => list_downloads(),
+        other => Err(format!("unrecognized browser tool: {other}")),
     }
 }
 
@@ -123,6 +201,95 @@ pub fn navigate(url: &str) -> Result<String, String> {
     })
 }
 
+pub fn new_page(url: &str) -> Result<String, String> {
+    with_browser(|cdp| {
+        let session = cdp.new_page(url)?;
+        std::thread::sleep(Duration::from_millis(600));
+        let title = cdp.evaluate_in(&session, "document.title").unwrap_or_default();
+        Ok(format!("新页面 #{} · {url} · {title}", cdp.pages.len() - 1))
+    })
+}
+
+pub fn list_pages() -> Result<String, String> {
+    with_browser(|cdp| {
+        if cdp.pages.is_empty() {
+            return Ok("还没有打开任何页面".to_string());
+        }
+        let mut out = Vec::new();
+        for (index, (session, url)) in cdp.pages.clone().iter().enumerate() {
+            let title = cdp.evaluate_in(session, "document.title").unwrap_or_default();
+            let mark = if index == cdp.current { "*" } else { " " };
+            out.push(format!("{mark} #{index} · {url} · {title}"));
+        }
+        Ok(out.join("
+"))
+    })
+}
+
+pub fn use_page(index: usize) -> Result<String, String> {
+    with_browser(|cdp| {
+        if index >= cdp.pages.len() {
+            return Err(format!("没有第 {index} 个页面"));
+        }
+        cdp.current = index;
+        let (session, url) = cdp.pages[index].clone();
+        let title = cdp.evaluate_in(&session, "document.title").unwrap_or_default();
+        Ok(format!("切到页面 #{index} · {url} · {title}"))
+    })
+}
+
+/// 给 file input 设置本地文件（真上传）：DOM.getDocument → querySelector → setFileInputFiles
+pub fn upload(selector: &str, path: &str) -> Result<String, String> {
+    if !std::path::Path::new(path).is_file() {
+        return Err(format!("{path} 不是文件"));
+    }
+    with_browser(|cdp| {
+        let session = cdp.ensure_page("about:blank")?;
+        let _ = cdp.call("DOM.enable", json!({}), Some(session.clone()));
+        let document = cdp.call("DOM.getDocument", json!({ "depth": -1 }), Some(session.clone()))?;
+        let root = document
+            .get("root")
+            .and_then(|root| root.get("nodeId"))
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "拿不到文档根节点".to_string())?;
+        let found = cdp.call(
+            "DOM.querySelector",
+            json!({ "nodeId": root, "selector": selector }),
+            Some(session.clone()),
+        )?;
+        let node = found
+            .get("nodeId")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if node == 0 {
+            return Err(format!("页面上找不到 {selector}"));
+        }
+        cdp.call(
+            "DOM.setFileInputFiles",
+            json!({ "files": [path], "nodeId": node }),
+            Some(session),
+        )?;
+        Ok(format!("已把 {path} 设置到 {selector}"))
+    })
+}
+
+pub fn list_downloads() -> Result<String, String> {
+    let dir = std::env::temp_dir().join("rpiforge-downloads");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok("还没有下载（下载目录还没建）".to_string());
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    if names.is_empty() {
+        return Ok(format!("还没有下载（目录 {}）", dir.display()));
+    }
+    Ok(names.join("
+"))
+}
+
 pub fn evaluate(expression: &str) -> Result<String, String> {
     with_browser(|cdp| {
         let session = cdp.ensure_page("about:blank")?;
@@ -159,7 +326,12 @@ struct Cdp {
     child: Option<Child>,
     ws: Ws,
     next_id: u64,
-    page: Option<String>,
+    /// 打开的页面：(CDP sessionId, url)
+    pages: Vec<(String, String)>,
+    /// 当前页面下标
+    current: usize,
+    /// 下载目录（launch 时把 Browser.setDownloadBehavior 指到这里）
+    downloads: std::path::PathBuf,
 }
 
 impl Cdp {
@@ -187,7 +359,9 @@ impl Cdp {
             return Err(format!("DevTools 端口 {port} 没起来（回包：{last_response}）"));
         };
         let ws = Ws::connect(&ws_url)?;
-        Ok(Self { child, ws, next_id: 1, page: None })
+        let downloads = std::env::temp_dir().join("rpiforge-downloads");
+        let _ = std::fs::create_dir_all(&downloads);
+        Ok(Self { child, ws, next_id: 1, pages: Vec::new(), current: 0, downloads })
     }
 
     fn launch() -> Result<Self, String> {
@@ -265,17 +439,27 @@ impl Cdp {
             }
         };
         let ws = Ws::connect(&ws_url)?;
-        Ok(Self { child: Some(child), ws, next_id: 1, page: None })
+        let downloads = std::env::temp_dir().join("rpiforge-downloads");
+        let _ = std::fs::create_dir_all(&downloads);
+        Ok(Self { child: Some(child), ws, next_id: 1, pages: Vec::new(), current: 0, downloads })
     }
 
     /// 确保有一个页面：没有就建一个 target 并 attach
     fn ensure_page(&mut self, url: &str) -> Result<String, String> {
-        if let Some(page) = self.page.clone() {
+        if let Some((page, _)) = self.pages.get(self.current).cloned() {
             if url != "about:blank" {
                 let _ = self.call("Page.navigate", json!({ "url": url }), Some(page.clone()));
+                if let Some(entry) = self.pages.get_mut(self.current) {
+                    entry.1 = url.to_string();
+                }
             }
             return Ok(page);
         }
+        self.new_page(url)
+    }
+
+    /// 新开一个页面（并在它上面继续后续调用）
+    fn new_page(&mut self, url: &str) -> Result<String, String> {
         let target = self.call("Target.createTarget", json!({ "url": url }), None)?;
         let target_id = target
             .get("targetId")
@@ -292,8 +476,23 @@ impl Cdp {
             .and_then(|v| v.as_str())
             .ok_or_else(|| "attach 失败（没有 sessionId）".to_string())?
             .to_string();
-        self.page = Some(session.clone());
+        self.pages.push((session.clone(), url.to_string()));
+        self.current = self.pages.len() - 1;
+        // 下载行为：允许下载并指到临时目录（页面里点下载会落到这里）
+        let downloads = self.downloads.display().to_string();
+        let _ = self.call(
+            "Browser.setDownloadBehavior",
+            json!({ "behavior": "allow", "downloadPath": downloads, "eventsEnabled": false }),
+            None,
+        );
         Ok(session)
+    }
+
+    fn session(&self) -> Result<String, String> {
+        self.pages
+            .get(self.current)
+            .map(|(session, _)| session.clone())
+            .ok_or_else(|| "还没有打开任何页面（先 browser_navigate）".to_string())
     }
 
     fn evaluate_in(&mut self, session: &str, expression: &str) -> Result<String, String> {

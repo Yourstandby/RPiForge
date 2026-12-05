@@ -49,7 +49,7 @@ pub fn handles(name: &str) -> bool {
 pub fn execute(name: &str, arguments: &Value) -> Result<String, String> {
     let url = arguments.get("url").and_then(|v| v.as_str()).unwrap_or_default().trim();
     if url.is_empty() {
-        return Err(format!("{name} 需要 url"));
+        return Err(crate::itext!("{name} 需要 url", name = name));
     }
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("只支持 http(s) 链接".to_string());
@@ -58,9 +58,9 @@ pub fn execute(name: &str, arguments: &Value) -> Result<String, String> {
         TOOL_READ => fetch_text(url),
         TOOL_OPEN => {
             crate::desktop::open_url(url)?;
-            Ok(format!("已在系统浏览器打开：{url}"))
+            Ok(crate::itext!("已在系统浏览器打开：{url}"))
         }
-        other => Err(format!("不认识的浏览器工具：{other}")),
+        other => Err(crate::itext!("不认识的浏览器工具：{other}", other = other)),
     }
 }
 
@@ -94,9 +94,9 @@ pub fn fetch_async(url: String, shared: Option<crate::state::Shared>) {
         let text = match fetch_text(&url) {
             Ok(text) => {
                 let preview: String = text.chars().take(120).collect();
-                format!("读到了：{preview}…")
+                crate::itext!("读到了：{preview}…", preview = preview)
             }
-            Err(error) => format!("读取失败：{error}"),
+            Err(error) => crate::itext!("读取失败：{error}"),
         };
         if let Some(shared) = shared_for_thread {
             if let Ok(mut guard) = shared.lock() {

@@ -322,6 +322,67 @@ const TABLE: &[(&str, &str)] = &[
     ("快捷键", "Shortcuts"),
     ("输入命令、会话或面板…（↑↓ 选，Enter 执行）", "Type a command, session or panel… (↑↓ to pick, Enter to run)"),
     ("引用仓库里的文件", "Reference a file from the repo"),
+    ("界面语言：{code}", "UI language: {code}"),
+    ("Auto {}：{}", "Auto {}: {}"),
+    ("打开失败：{error}", "Open failed: {error}"),
+    ("执行失败：{error}", "Run failed: {error}"),
+    ("worker {} 个（完成 {}，可合并）", "{} workers ({} done, mergeable)"),
+    ("worker {} 个（运行中 {}/{}，排队 {}）", "{} workers ({} / {} running, {} queued)"),
+    ("排队中（在跑 {} / 上限 {}）", "Queued ({} running / limit {})"),
+    ("合并失败：{error}", "Merge failed: {error}"),
+    ("Auto 跳过（{why}），仍用当前模型", "Auto skipped ({why}); keeping the current model"),
+    ("Auto：{} · {}", "Auto: {} · {}"),
+    (" [调用 {} {} → {}]", " [call {} {} → {}]"),
+    (" [调用 {} {}]", " [call {} {}]"),
+    ("会话 {}", "Session {}"),
+    ("会话目录建不出来：{error}", "Cannot create the session folder: {error}"),
+    ("tokio 运行时起不来：{error}", "Cannot start the tokio runtime: {error}"),
+    ("git status 失败：{}", "git status failed: {}"),
+    ("已把 {branch} 合回当前分支", "Merged {branch} into the current branch"),
+    ("合并 {branch} 失败并已回滚：{}", "Merging {branch} failed and was rolled back: {}"),
+    ("合并 {branch} 冲突并已回滚；冲突文件：{}", "Merging {branch} conflicted and was rolled back; conflicting files: {}"),
+    ("worktree 建不出来：{message}", "Could not create the worktree: {message}"),
+    ("起不了 git：{error}", "Could not run git: {error}"),
+    ("tokio 起不来：{error}", "Could not start tokio: {error}"),
+    ("发 prompt 失败：{error}", "Sending the prompt failed: {error}"),
+    ("提交失败：{}", "Commit failed: {}"),
+    ("提交失败：{error}", "Commit failed: {error}"),
+    ("worker {id}（{}）：{summary}", "worker {id} ({}): {summary}"),
+    ("改动已提交到分支 {id}（可合并）", "Changes committed to branch {id} (ready to merge)"),
+    ("worktree 没清掉：{}", "Worktree not cleaned up: {}"),
+    ("worktree 没清掉：{error}", "Worktree not cleaned up: {error}"),
+    ("{detail}；{cleanup}", "{detail}; {cleanup}"),
+    ("{name} 需要 url", "{name} needs a url"),
+    ("不认识的浏览器工具：{other}", "Unknown browser tool: {other}"),
+    ("读到了：{preview}…", "Read: {preview}…"),
+    ("连不上：{error}", "Cannot connect: {error}"),
+    ("回包解不开：{error}", "Cannot decode the response: {error}"),
+    ("HTTP {}：{first}", "HTTP {}: {first}"),
+    ("回包看不懂：{head}", "Unexpected response: {head}"),
+    ("{} 处命中", "{} matches"),
+    ("{} 个文件（仓库共 {}）", "{} files ({} in the repo)"),
+    ("工具 {}", "Tool {}"),
+    ("已拒绝 {name}：原生壳没有该工具的宿主实现", "Denied {name}: the native shell has no host for this tool"),
+    ("内核未声明 {command}", "The kernel does not declare {command}"),
+    ("调用 {name}", "Call {name}"),
+    ("切到会话：{}", "Switched to session: {}"),
+    ("面板：{}", "Panel: {}"),
+    ("文件权限：{}（点击切换）", "File access: {} (click to change)"),
+    ("思考强度：{}", "Thinking: {}"),
+    ("内核想{}", "Kernel wants to {}"),
+    ("（还有 {} 条）", "({} more)"),
+    ("{chars} 字长提示 → 强档", "long prompt ({chars} chars) → strong"),
+    ("命中「{word}」→ 强档", "matched {word} → strong"),
+    ("写入失败：{error}", "Write failed: {error}"),
+    ("不支持的操作 {other}", "Unsupported operation: {other}"),
+    ("引擎已就绪 · {model}", "Engine ready · {model}"),
+    ("引擎已就绪 · {model} · 思考{}", "Engine ready · {model} · thinking {}"),
+    ("引擎不可用：{reason}", "Engine unavailable: {reason}"),
+    ("从本地目录安装（复制到技能根）", "Install from a local folder (copied to a skills root)"),
+    ("安装到", "Install to"),
+    ("协作：已并发派发 worker {id}（独立 worktree，成果提交到分支 {id}）", "Collaborate: dispatched worker {id} in parallel (own worktree, results committed to branch {id})"),
+    ("协作：内核未声明协作命令", "Collaborate: the kernel declares no collaboration command"),
+    ("停用是真的：把 SKILL.md 改名成 SKILL.md.disabled（内核按 SKILL.md 找技能，下次加载技能表就不再带上它），启用是改回来。删除按两下才动手（第二下变「确认删除」）。安装是把目录复制到技能根（全局 ~/.agents/skills 或项目 <cwd>/.agents/skills），同名不覆盖。", "Disabling is real: SKILL.md is renamed to SKILL.md.disabled so the kernel drops it from the next skill load; enabling renames it back. Deleting needs two clicks. Installing copies the folder to a skills root (global ~/.agents/skills or project <cwd>/.agents/skills) and never overwrites."),
     ("没找到 %USERPROFILE%\\.rpi\\agent\\models.json —— 内核手上没有 provider 配置。", "No %USERPROFILE%\\\\.rpi\\\\agent\\\\models.json - the kernel has no provider config."),
     ("只读：这份文件归内核读，壳不改也不写（就算写了，也要重启内核才生效）。新增 Provider 请直接编辑上面那个文件；连通性以内核启动结果为准——起不来时它把 stderr 原样带到状态行。", "Read-only: the kernel reads this file; the shell neither edits nor writes it (a write would need a kernel restart anyway). Add providers by editing that file above; connectivity is whatever the kernel reports on start."),
     ("四个技能根目录里都没有技能：~/.agents/skills、~/.rpi/skills、<项目>/.agents/skills、<项目>/.rpi/skills。下面可以从本地目录装一个。", "No skills in any of the four roots: ~/.agents/skills, ~/.rpi/skills, <project>/.agents/skills, <project>/.rpi/skills. You can install one from a local folder below."),
@@ -349,6 +410,49 @@ pub fn tf(zh: &str) -> String {
     }
 }
 
+/// 查表 + 位置占位：format! 要求模板是字面量，查表模板只能用 fmt_seq 拼。
+///
+///   crate::itext!("文件权限：{}", tier.label())
+#[macro_export]
+macro_rules! itext {
+    ($tpl:literal $(,)?) => {
+        $crate::i18n::t($tpl).to_string()
+    };
+    ($tpl:literal, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::i18n::fill(
+            $crate::i18n::t($tpl),
+            &[$((stringify!($name), format!("{}", $value))),+],
+        )
+    };
+    ($tpl:literal, $($arg:expr),+ $(,)?) => {
+        $crate::i18n::fmt_seq($crate::i18n::t($tpl), &[$(format!("{}", $arg)),+])
+    };
+}
+
+/// 命名占位：把 {name} 换成值。
+/// format! 要求模板是字面量，查表得到的模板只能这样拼——所以要发通知的地方用它。
+pub fn fill(template: &str, pairs: &[(&str, String)]) -> String {
+    let mut out = template.to_string();
+    for (name, value) in pairs {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
+/// 位置占位：按顺序把 {} 换成值（够用就好，不支持宽度/精度这类格式说明）
+pub fn fmt_seq(template: &str, values: &[String]) -> String {
+    let mut out = template.to_string();
+    for value in values {
+        match out.find("{}") {
+            Some(index) => {
+                out.replace_range(index..index + 2, value);
+            }
+            None => break,
+        }
+    }
+    out
+}
+
 /// 覆盖情况：设置里如实显示（不假装全量）
 pub fn coverage() -> (usize, usize) {
     (TABLE.len(), TABLE.len())
@@ -357,6 +461,14 @@ pub fn coverage() -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 占位替换不改其它字() {
+        assert_eq!(fill("worker {id} 已派发", &[("id", "w1".into())]), "worker w1 已派发");
+        assert_eq!(fmt_seq("已安装到 {}（{} 个）", &["a".into(), "2".into()]), "已安装到 a（2 个）");
+        // 占位不够就原样留着，不 panic
+        assert_eq!(fmt_seq("{} 和 {}", &["a".into()]), "a 和 {}");
+    }
 
     #[test]
     fn 词条表没有重复中文_key() {

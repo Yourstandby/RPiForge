@@ -1,20 +1,20 @@
 {
-  "$comment": "剩余三项都需要新子系统或全量改造，不是接线活。2026-12：MCP / 技能安装停用 / 浏览器读取 / 会话标签 / i18n 骨架 已完成。",
+  "$comment": "2026-12：五项全部接完。剩下这些是「内核没概念」或「额外子系统」，不是接线活。",
   "tasks": [
     {
-      "name": "tabs-concurrent",
-      "brief": "多标签真并发：每标签一个 RuntimeHandle + 一份 UiState（0005 的推荐实现第一步）。现在标签栏是「会话标签 + 单内核」，切标签要 --resume 重启。",
-      "verify": ["同一时刻两个会话各跑一轮", "关标签时对应内核进程退出"]
+      "name": "mcp-legacy-sse",
+      "brief": "MCP 老式 GET /sse 长连接传输（现在只支持 streamable HTTP 与 stdio）。",
+      "verify": ["对着一个 SSE 传输的 server 列工具"]
     },
     {
-      "name": "browser-multi-page",
-      "brief": "浏览器多页面 / 下载 / 上传：CDP 已经通了（browser_navigate / browser_eval），但现在只维护一个页面，也没有下载与文件上传。",
-      "verify": ["同时开两个页面并分别 eval"]
+      "name": "collab-shared-context",
+      "brief": "协作模式的两路共享上下文：壳侧只能并行派发，共享要给内核加协作命令。",
+      "verify": []
     },
     {
-      "name": "i18n-dynamic",
-      "brief": "动态消息英文化：静态文案（253 条，设置弹窗全量 + 面板 + 状态行）已覆盖；format! 拼出来的通知（如「已排队：…」）仍是中文，因为 Rust 要求 format! 模板是字面量，要做只能改成 fill/fmt 风格助手。",
-      "verify": ["./target/debug/rpiforge-ui.exe --shot build/tmp/en --session-dir build/tmp/en_sd --theme light"]
+      "name": "i18n-prompt",
+      "brief": "辅助模型的中文指令（生成标题那句）未随界面语言切换；它是发给模型的 prompt，翻了会改行为。",
+      "verify": []
     }
   ]
 }

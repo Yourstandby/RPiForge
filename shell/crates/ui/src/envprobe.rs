@@ -437,19 +437,24 @@ pub fn set_skill_enabled(dir: &Path, enabled: bool) -> Result<(), String> {
     }
 }
 
-/// 安装：把一个本地技能目录（必须带 SKILL.md）复制到全局技能根 ~/.agents/skills/<名字>。
+/// 安装：把一个本地技能目录（必须带 SKILL.md）复制到技能根。
+///
+/// scope = "global" → ~/.agents/skills；scope = "project" → <cwd>/.agents/skills（要给 cwd）。
 /// 同名已存在就拒——不静默覆盖别人的技能。
-pub fn install_skill(src: &Path, scope: &str) -> Result<PathBuf, String> {
+pub fn install_skill(src: &Path, scope: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
     if !src.join("SKILL.md").is_file() {
         return Err(format!("{} 里没有 SKILL.md，不是技能目录", src.display()));
     }
-    if scope == "project" {
-        return Err("项目级安装要显式给项目目录（当前只支持全局）".to_string());
-    }
-    let root = home_dir()
-        .ok_or_else(|| "找不到用户目录".to_string())?
-        .join(".agents")
-        .join("skills");
+    let root = match scope {
+        "project" => cwd
+            .ok_or_else(|| "项目级安装要知道项目目录".to_string())?
+            .join(".agents")
+            .join("skills"),
+        _ => home_dir()
+            .ok_or_else(|| "找不到用户目录".to_string())?
+            .join(".agents")
+            .join("skills"),
+    };
     let name = src
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -698,10 +703,10 @@ mod tests {
         set_skill_enabled(&skill, true).unwrap();
         assert!(skill.join("SKILL.md").is_file());
         // 安装：成功则复制出 SKILL.md；目标已存在要明确拒
-        match install_skill(&skill, "global") {
+        match install_skill(&skill, "global", None) {
             Ok(path) => {
                 assert!(path.join("SKILL.md").is_file());
-                assert!(install_skill(&skill, "global").is_err());
+                assert!(install_skill(&skill, "global", None).is_err());
                 remove_skill(&path).unwrap();
             }
             Err(error) => assert!(error.contains("已存在"), "{error}"),
@@ -712,6 +717,17 @@ mod tests {
         assert!(remove_skill(&empty).is_err());
         remove_skill(&skill).unwrap();
         assert!(!skill.exists());
+        // 项目级安装：装到 <cwd>/.agents/skills（要给 cwd，不给就明确报错）
+        let project = root.join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let src2 = project.join("demo2");
+        std::fs::create_dir_all(&src2).unwrap();
+        std::fs::write(src2.join("SKILL.md"), "# demo2
+").unwrap();
+        assert!(install_skill(&src2, "project", None).is_err());
+        let installed = install_skill(&src2, "project", Some(&project)).unwrap();
+        assert!(installed.starts_with(project.join(".agents").join("skills")));
+        assert!(installed.join("SKILL.md").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
