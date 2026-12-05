@@ -14,6 +14,7 @@ mod auto;
 mod auxmodel;
 mod bg;
 mod browser;
+mod browser_cdp;
 mod composer;
 mod controls;
 mod desktop;
@@ -83,6 +84,10 @@ struct Args {
     read: Option<String>,
     /// 联调入口：预置几个标签（截图核对标签栏用，形如 a,b,c）
     tabs: Option<String>,
+    /// 联调入口：headless 浏览器打开一个页面（browser_navigate）
+    browser_nav: Option<String>,
+    /// 联调入口：在页面里执行 JS（browser_eval）
+    browser_eval: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
     /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
@@ -111,6 +116,8 @@ fn parse_args() -> Args {
         probe: None,
         read: None,
         tabs: None,
+        browser_nav: None,
+        browser_eval: None,
         fleet_smoke: false,
         where_kernel: false,
     };
@@ -189,6 +196,14 @@ fn parse_args() -> Args {
             }
             "--tabs" => {
                 args.tabs = value;
+                i += 2;
+            }
+            "--browser-nav" => {
+                args.browser_nav = value;
+                i += 2;
+            }
+            "--browser-eval" => {
+                args.browser_eval = value;
                 i += 2;
             }
             "--fleet-smoke" => {
@@ -1225,6 +1240,33 @@ fn main() -> eframe::Result {
     }
     if args.journal {
         println!("命令日志：{}", journal::summarize(&session_dir));
+        return Ok(());
+    }
+
+    // 联调入口：headless 浏览器（CDP）。两者都给时先打开再执行
+    if let Some(expression) = args.browser_eval.clone() {
+        let url = args
+            .browser_nav
+            .clone()
+            .unwrap_or_else(|| "about:blank".to_string());
+        let result = if url == "about:blank" {
+            browser_cdp::evaluate(&expression)
+        } else {
+            browser_cdp::navigate(&url).and_then(|_| browser_cdp::evaluate(&expression))
+        };
+        match result {
+            Ok(text) => println!("{text}"),
+            Err(error) => eprintln!("执行失败：{error}"),
+        }
+        browser_cdp::shutdown();
+        return Ok(());
+    }
+    if let Some(url) = args.browser_nav.clone() {
+        match browser_cdp::navigate(&url) {
+            Ok(text) => println!("{text}"),
+            Err(error) => eprintln!("打开失败：{error}"),
+        }
+        browser_cdp::shutdown();
         return Ok(());
     }
 

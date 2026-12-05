@@ -60,7 +60,11 @@ pub fn configure_frame() -> Value {
     // 桌面四件 + MCP 两件（mcp_servers / mcp_call）一起声明：MCP server 是壳自己起的，
     // 工具清单由 mcp_call 动态转发，所以不需要在 server 变化时重新 configure。
     let mut tools = definitions();
-    for extra in [crate::mcp::definitions(), crate::browser::definitions()] {
+    for extra in [
+        crate::mcp::definitions(),
+        crate::browser::definitions(),
+        crate::browser_cdp::definitions(),
+    ] {
         if let (Some(list), Some(more)) = (tools.as_array_mut(), extra.as_array().cloned()) {
             list.extend(more);
         }

@@ -1103,21 +1103,43 @@ fn section_dev(v: &mut Cursor, shared: Option<&Shared>) {
     v.y += 4.0;
     v.title("内置浏览器权限");
     v.kv("读取页面", "已接（browser_read：抓 HTML 折正文）");
-    v.kv("交互操作", "未接（没有浏览器驱动宿主）");
-    let url = v.input("browser-url", "试读一个链接：https://…");
-    if v.button("browser-read", "试读") {
+    v.kv("交互操作", "已接（browser_navigate / browser_eval，headless Edge）");
+    let url = v.input("browser-url", "页面链接：https://…");
+    if v.button("browser-open-page", "用 headless 浏览器打开") {
         let url = url.trim().to_string();
-        if url.is_empty() {
+        let shared = shared.cloned();
+        std::thread::spawn(move || {
+            let text = match crate::browser_cdp::navigate(&url) {
+                Ok(text) => text,
+                Err(error) => format!("打开失败：{error}"),
+            };
             if let Some(shared) = shared {
                 if let Ok(mut guard) = shared.lock() {
-                    guard.control.notify("浏览器读取：先填一个链接".to_string());
+                    guard.control.notify(text);
                 }
             }
-        } else {
-            crate::browser::fetch_async(url, shared.cloned());
-        }
+        });
     }
-    v.gap("读取是真的：browser_read 用 reqwest 抓页面、去掉脚本样式与标签折成纯文本（上限 8000 字），模型也能直接调这个工具。交互（点击 / 输入）需要浏览器驱动与 webview 宿主，壳里没有，那颗开关仍然空着——不摆假开关。");
+    let js = v.input("browser-js", "JavaScript：比如 document.title");
+    if v.button("browser-eval", "在这个页面上执行") {
+        let js = js.trim().to_string();
+        let shared = shared.cloned();
+        std::thread::spawn(move || {
+            let text = match crate::browser_cdp::evaluate(&js) {
+                Ok(text) => text,
+                Err(error) => format!("执行失败：{error}"),
+            };
+            if let Some(shared) = shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.notify(text);
+                }
+            }
+        });
+    }
+    if v.button("browser-close", "关掉浏览器") {
+        crate::browser_cdp::shutdown();
+    }
+    v.gap("读取是 reqwest 抓页面折文本（browser_read）；交互是真的 CDP：壳查本机 Edge/Chrome，headless 起来后用 WebSocket 说 DevTools 协议，browser_navigate 打开页面、browser_eval 执行 JS（点击、填表、读 DOM 都靠它）。浏览器进程第一次用到才启动，关标签/退出一起收。");
 }
 
 /// Extensions：内核加载扩展的两个目录（真实内容）+ 扩展 UI 请求的处理方式。

@@ -7,9 +7,9 @@
       "verify": ["同一时刻两个会话各跑一轮", "关标签时对应内核进程退出"]
     },
     {
-      "name": "browser-interact",
-      "brief": "浏览器交互（点击 / 输入）：需要浏览器驱动（CDP over WebSocket）+ 进程管理。读取（browser_read）已接，交互仍是空的。",
-      "verify": ["headless Edge 起得来", "点一个链接后能读回新页面"]
+      "name": "browser-multi-page",
+      "brief": "浏览器多页面 / 下载 / 上传：CDP 已经通了（browser_navigate / browser_eval），但现在只维护一个页面，也没有下载与文件上传。",
+      "verify": ["同时开两个页面并分别 eval"]
     },
     {
       "name": "i18n-full",

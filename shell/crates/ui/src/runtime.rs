@@ -224,7 +224,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                 .and_then(|v| v.as_str())
                                 .unwrap_or_default()
                                 .to_string();
-                            if crate::mcp::handles(&tool_name) || crate::browser::handles(&tool_name) {
+                            if crate::mcp::handles(&tool_name) || crate::browser::handles(&tool_name) || crate::browser_cdp::handles(&tool_name) {
                                 // MCP / 浏览器抓取都可能在网络或子进程上等：放线程里跑，
                                 // 回包经 out_tx 回事件循环（事件流不被卡住）
                                 let mut request = value.clone();
@@ -232,11 +232,7 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                     serde_json::json!(config.session_dir.to_string_lossy());
                                 let tx = out_tx.clone();
                                 std::thread::spawn(move || {
-                                    let reply = if crate::mcp::handles(&tool_name) {
-                                        crate::mcp::reply_for(&request)
-                                    } else {
-                                        crate::browser::reply_for(&request)
-                                    };
+                                    let reply = external_reply(&tool_name, &request);
                                     let _ = tx.send(reply);
                                 });
                             } else {
@@ -460,17 +456,13 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                                     .and_then(|v| v.as_str())
                                     .unwrap_or_default()
                                     .to_string();
-                                if crate::mcp::handles(&tool_name) || crate::browser::handles(&tool_name) {
+                                if crate::mcp::handles(&tool_name) || crate::browser::handles(&tool_name) || crate::browser_cdp::handles(&tool_name) {
                                     let mut request = (*pending.request).clone();
                                     request["__session_dir"] =
                                         serde_json::json!(config.session_dir.to_string_lossy());
                                     let tx = out_tx.clone();
                                     std::thread::spawn(move || {
-                                        let reply = if crate::mcp::handles(&tool_name) {
-                                            crate::mcp::reply_for(&request)
-                                        } else {
-                                            crate::browser::reply_for(&request)
-                                        };
+                                        let reply = external_reply(&tool_name, &request);
                                         let _ = tx.send(reply);
                                     });
                                     None
@@ -589,6 +581,18 @@ fn set_control_error(state: &Shared, reason: String) {
     if let Ok(mut guard) = state.lock() {
         guard.control.pending = None;
         guard.control.error = Some(reason);
+    }
+}
+
+
+/// 外部工具回包：MCP / 浏览器交互 / 浏览器读取，三者按工具名分派
+fn external_reply(tool_name: &str, request: &Value) -> Value {
+    if crate::mcp::handles(tool_name) {
+        crate::mcp::reply_for(request)
+    } else if crate::browser_cdp::handles(tool_name) {
+        crate::browser_cdp::reply_for(request)
+    } else {
+        crate::browser::reply_for(request)
     }
 }
 
