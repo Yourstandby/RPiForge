@@ -202,6 +202,24 @@ struct LexState {
     triple: Option<char>,
 }
 
+/// diff 行的类别（转录区按类别上色：+ 绿、- 红、@@ 灰、其余正文）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Add,
+    Remove,
+    Hunk,
+    Plain,
+}
+
+pub fn diff_line_kind(line: &str) -> DiffKind {
+    match line.chars().next() {
+        Some('+') => DiffKind::Add,
+        Some('-') => DiffKind::Remove,
+        Some('@') => DiffKind::Hunk,
+        _ => DiffKind::Plain,
+    }
+}
+
 /// 按行切 token：注释、字符串（含跨行三引号 / Rust 原始字符串）、数字、
 /// 关键字、类型、函数调用、属性与宏。语汇表按语言给，规则本身是通用的。
 pub fn highlight(body: &str, lang: &str) -> Vec<Vec<Token>> {
@@ -443,6 +461,17 @@ mod tests {
         assert!(kinds.contains(&TokenKind::Function), "render( 是函数");
         let python = highlight("@dataclass\nclass Foo:\n    pass", "python");
         assert!(python[0].iter().any(|t| t.kind == TokenKind::Attribute));
+    }
+
+    #[test]
+    fn diff_行分类() {
+        assert_eq!(diff_line_kind("+ let x = 1;"), DiffKind::Add);
+        assert_eq!(diff_line_kind("- let y = 2;"), DiffKind::Remove);
+        assert_eq!(diff_line_kind("@@ -1,2 +1,3 @@"), DiffKind::Hunk);
+        assert_eq!(diff_line_kind(" context"), DiffKind::Plain);
+        assert_eq!(diff_line_kind(""), DiffKind::Plain);
+        // 文件头（+++ / ---）也算 Add/Remove：它们确实以 + / - 开头
+        assert_eq!(diff_line_kind("+++ b/x.rs"), DiffKind::Add);
     }
 
     #[test]

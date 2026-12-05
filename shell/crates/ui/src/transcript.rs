@@ -705,6 +705,26 @@ fn layout_code(painter: &egui::Painter, t: &Theme, lang: &str, body: &str) -> (V
     );
     let line_h = CODE_SIZE * 1.45;
     let mut items: Vec<Item> = Vec::new();
+    // diff / patch：按行上色（+绿 -红 @@灰），模型输出补丁时一眼能看出改了什么
+    if matches!(lang, "diff" | "patch") {
+        let lines: Vec<&str> = body.lines().collect();
+        for (row, line) in lines.iter().enumerate() {
+            let color = match md::diff_line_kind(line) {
+                md::DiffKind::Add => theme::color(p.success),
+                md::DiffKind::Remove => theme::color(p.danger),
+                md::DiffKind::Hunk => theme::color(p.ink_faint),
+                md::DiffKind::Plain => theme::color(p.ink),
+            };
+            let galley = painter.layout_no_wrap(
+                (*line).to_string(),
+                FontId::new(CODE_SIZE, FontFamily::Monospace),
+                color,
+            );
+            items.push(Item { x: 0.0, y: row as f32 * line_h, galley, color });
+        }
+        let rows = lines.len().max(1) as f32;
+        return (items, CODE_HEADER_H + rows * line_h + 14.0);
+    }
     let tokens = md::highlight(body, lang);
     for (row, line) in tokens.iter().enumerate() {
         let mut x = 0.0f32;

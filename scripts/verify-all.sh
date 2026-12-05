@@ -65,10 +65,11 @@ if [ -n "$kernel" ]; then
   if [ "$fast" -eq 0 ]; then
     say "原生外壳 live 冒烟（假模型 → 内核 → 界面）"
     sh scripts/smoke-native-live.sh | tail -4
-
-    say "多 agent 冒烟（假模型 → 独立 worktree + 独立内核进程 → 终态 + 自动清理）"
-    sh scripts/smoke-fleet.sh | tail -3
   fi
+
+  # 多 agent 冒烟只跑二十来秒，--fast 也带（它验证的是进程/worktree 生命周期，最容易被改坏）
+  say "多 agent 冒烟（假模型 → 独立 worktree + 独立内核进程 → 终态 + 自动清理）"
+  sh scripts/smoke-fleet.sh | tail -3
 else
   echo "（跳过真内核探针：没有构建 core/pi-rust/target/release/rpi）"
 fi
