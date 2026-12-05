@@ -405,7 +405,27 @@ impl eframe::App for App {
             if let Some(prompt) = spawn {
                 ctx.data_mut(|d| d.insert_temp(fleet::spawn_id(), Option::<String>::None));
                 if !prompt.trim().is_empty() {
-                    self.fleet.spawn(prompt);
+                    // fabric 面板选了目标项目就派到那儿，否则用当前项目
+                    let target: Option<String> = ctx.data(|d| d.get_temp(fleet::target_id()));
+                    match target {
+                        Some(path) if !path.is_empty() => {
+                            self.fleet.spawn_in(prompt, std::path::PathBuf::from(path));
+                        }
+                        _ => {
+                            self.fleet.spawn(prompt);
+                        }
+                    }
+                }
+            }
+            // worker 命令：停止 / 取消排队 / 提到队首
+            let command: Option<(String, String)> = ctx.data(|d| d.get_temp(fleet::command_id()));
+            if let Some((id, action)) = command {
+                ctx.data_mut(|d| d.insert_temp(fleet::command_id(), Option::<(String, String)>::None));
+                match action.as_str() {
+                    "stop" => self.fleet.stop(&id),
+                    "cancel" => self.fleet.cancel(&id),
+                    "promote" => self.fleet.promote(&id),
+                    _ => {}
                 }
             }
             let data = self.background.data();

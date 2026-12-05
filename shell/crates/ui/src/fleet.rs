@@ -27,6 +27,10 @@ pub enum Status {
     Running,
     Done,
     Failed,
+    /// 用户点了停止
+    Stopped,
+    /// 用户把排队项取消了
+    Cancelled,
 }
 
 impl Status {
@@ -37,6 +41,8 @@ impl Status {
             Status::Running => "运行中",
             Status::Done => "完成",
             Status::Failed => "失败",
+            Status::Stopped => "已停止",
+            Status::Cancelled => "已取消",
         }
     }
 
@@ -45,7 +51,7 @@ impl Status {
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Status::Done | Status::Failed)
+        matches!(self, Status::Done | Status::Failed | Status::Stopped | Status::Cancelled)
     }
 }
 
@@ -75,10 +81,22 @@ pub fn register_id() -> egui::Id {
     egui::Id::new("rpiforge-fleet-register")
 }
 
+/// 面板的 worker 命令：(worker id, "stop" | "cancel" | "promote")
+pub fn command_id() -> egui::Id {
+    egui::Id::new("rpiforge-fleet-command")
+}
+
+/// 派发目标项目（fabric 面板选中）
+pub fn target_id() -> egui::Id {
+    egui::Id::new("rpiforge-fleet-target")
+}
+
 struct Inner {
     workers: Mutex<Vec<Worker>>,
-    /// 队列：(prompt, 项目目录)
-    queue: Mutex<Vec<(String, PathBuf)>>,
+    /// 队列：(排队 id, prompt, 项目目录)
+    queue: Mutex<Vec<(String, String, PathBuf)>>,
+    /// 停止信号：worker id → 通道
+    stops: Mutex<std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<()>>>,
     projects: Mutex<Vec<PathBuf>>,
     counter: Mutex<u32>,
     kernel: PathBuf,
@@ -107,6 +125,7 @@ impl Fleet {
             inner: Arc::new(Inner {
                 workers: Mutex::new(Vec::new()),
                 queue: Mutex::new(Vec::new()),
+                stops: Mutex::new(std::collections::HashMap::new()),
                 projects: Mutex::new(projects),
                 counter: Mutex::new(0),
                 kernel,
@@ -154,9 +173,13 @@ impl Fleet {
         }
     }
 
-    /// 派任务：有空位就直接起，没空位进队列（返回 id）
+    /// 派任务到当前项目
     pub fn spawn(&self, prompt: String) -> String {
-        let project = self.inner.cwd.clone();
+        self.spawn_in(prompt, self.inner.cwd.clone())
+    }
+
+    /// 派任务到指定项目（fabric 面板的跨项目派发走这里）
+    pub fn spawn_in(&self, prompt: String, project: PathBuf) -> String {
         if has_slot(self.active()) {
             self.launch(prompt, project)
         } else {
@@ -181,9 +204,40 @@ impl Fleet {
                 );
             }
             if let Ok(mut queue) = self.inner.queue.lock() {
-                queue.push((prompt, project));
+                queue.push((id.clone(), prompt, project));
             }
             id
+        }
+    }
+
+    /// 停止一个在跑的 worker
+    pub fn stop(&self, id: &str) {
+        let sender = self.inner.stops.lock().ok().and_then(|map| map.get(id).cloned());
+        if let Some(sender) = sender {
+            let _ = sender.send(());
+        }
+    }
+
+    /// 取消排队项
+    pub fn cancel(&self, id: &str) {
+        if let Ok(mut queue) = self.inner.queue.lock() {
+            queue.retain(|(queued_id, _, _)| queued_id != id);
+        }
+        if let Ok(mut list) = self.inner.workers.lock() {
+            if let Some(worker) = list.iter_mut().find(|worker| worker.id == id) {
+                worker.status = Status::Cancelled;
+                worker.detail = "已取消".to_string();
+            }
+        }
+    }
+
+    /// 把排队项提到队首
+    pub fn promote(&self, id: &str) {
+        if let Ok(mut queue) = self.inner.queue.lock() {
+            if let Some(index) = queue.iter().position(|(queued_id, _, _)| queued_id == id) {
+                let item = queue.remove(index);
+                queue.insert(0, item);
+            }
         }
     }
 
@@ -271,9 +325,20 @@ impl Fleet {
                 fleet.finish(&worker_id, Status::Failed, format!("发 prompt 失败：{error}"));
                 return;
             }
+            let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+            if let Ok(mut map) = fleet.inner.stops.lock() {
+                map.insert(worker_id.clone(), stop_tx);
+            }
             let mut rx = session.subscribe();
             loop {
-                match rx.recv().await {
+              tokio::select! {
+                _ = stop_rx.recv() => {
+                    let _ = session.call(json!({ "type": "abort" })).await;
+                    let _ = session.call(json!({ "type": "stop" })).await;
+                    fleet.finish(&worker_id, Status::Stopped, "已按用户要求停止".to_string());
+                    return;
+                }
+                incoming = rx.recv() => match incoming {
                     Ok(value) => {
                         if let Some(delta) = read_text_delta(&value) {
                             fleet.append_text(&worker_id, &delta);
@@ -290,7 +355,8 @@ impl Fleet {
                         fleet.finish(&worker_id, Status::Failed, line);
                         return;
                     }
-                }
+                },
+              }
             }
         });
     }
@@ -350,6 +416,9 @@ impl Fleet {
                 Err(error) => cleanup = format!("worktree 没清掉：{error}"),
             }
         }
+        if let Ok(mut map) = self.inner.stops.lock() {
+            map.remove(id);
+        }
         if let Ok(mut list) = self.inner.workers.lock() {
             if let Some(worker) = list.iter_mut().find(|worker| worker.id == id) {
                 worker.status = status;
@@ -377,7 +446,7 @@ impl Fleet {
                     Some(queue.remove(0))
                 }
             });
-            let Some((prompt, project)) = next else { return };
+            let Some((_queued_id, prompt, project)) = next else { return };
             if let Ok(mut list) = self.inner.workers.lock() {
                 list.retain(|worker| worker.status != Status::Queued);
             }
@@ -442,6 +511,13 @@ mod tests {
             detail: String::new(),
             started: Instant::now(),
         }
+    }
+
+    #[test]
+    fn 状态覆盖停止与取消() {
+        assert!(Status::Stopped.is_terminal() && Status::Cancelled.is_terminal());
+        assert_eq!(Status::Stopped.label(), "已停止");
+        assert_eq!(Status::Cancelled.label(), "已取消");
     }
 
     #[test]

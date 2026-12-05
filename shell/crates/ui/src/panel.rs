@@ -402,12 +402,43 @@ pub fn draw(
                     crate::fleet::Status::Failed => theme::color(p.danger),
                     crate::fleet::Status::Starting => faint,
                     crate::fleet::Status::Queued => theme::color(p.ink_muted),
+                    crate::fleet::Status::Stopped | crate::fleet::Status::Cancelled => faint,
                 };
                 painter.circle_filled(egui::pos2(left + 3.0, y + 5.0), 2.5, color);
                 text(painter, left + 12.0, y, 10.5, muted, &format!("{} · {}", worker.id, worker.status.label()));
                 y += 15.0;
                 let line = worker.text.lines().last().unwrap_or(&worker.prompt);
-                text(painter, left + 12.0, y, 10.0, faint, &crate::git::shorten(line, 46));
+                text(painter, left + 12.0, y, 10.0, faint, &crate::git::shorten(line, 40));
+                // 行尾动作：在跑的「停止」，排队的「提前 / 取消」
+                let action = match worker.status {
+                    crate::fleet::Status::Running | crate::fleet::Status::Starting => Some("停止"),
+                    crate::fleet::Status::Queued => Some("取消"),
+                    _ => None,
+                };
+                if let Some(label) = action {
+                    let btn = Rect::from_min_size(egui::pos2(rect.right() - 46.0, y - 2.0), egui::vec2(36.0, 15.0));
+                    text(painter, btn.left() + 4.0, btn.top() + 1.0, 10.0, theme::color(p.danger), label);
+                    if ui.interact(btn, egui::Id::new(("rpiforge-fleet-action", worker.id.as_str())), egui::Sense::click()).clicked() {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                crate::fleet::command_id(),
+                                Some((worker.id.clone(), if label == "停止" { "stop" } else { "cancel" }.to_string())),
+                            )
+                        });
+                    }
+                }
+                if worker.status == crate::fleet::Status::Queued {
+                    let up = Rect::from_min_size(egui::pos2(rect.right() - 84.0, y - 2.0), egui::vec2(32.0, 15.0));
+                    text(painter, up.left() + 4.0, up.top() + 1.0, 10.0, muted, "提前");
+                    if ui.interact(up, egui::Id::new(("rpiforge-fleet-promote", worker.id.as_str())), egui::Sense::click()).clicked() {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                crate::fleet::command_id(),
+                                Some((worker.id.clone(), "promote".to_string())),
+                            )
+                        });
+                    }
+                }
                 y += 16.0;
             }
         }
@@ -442,10 +473,29 @@ pub fn draw(
                 .unwrap_or_default();
             row("登记项目", &registered.len().to_string(), muted, &mut y);
             y += 4.0;
+            let target_key = crate::fleet::target_id();
+            let target: Option<String> = ui.ctx().data(|d| d.get_temp(target_key));
             for path in registered.iter().take(5) {
-                text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(path, 44));
+                let row_rect = Rect::from_min_size(egui::pos2(left + 4.0, y - 1.0), egui::vec2(rect.width() - 20.0, 15.0));
+                let picked = target.as_deref() == Some(path.as_str());
+                if picked {
+                    painter.rect_filled(row_rect, theme::corner(4.0), theme::color(p.bg_selected));
+                }
+                text(
+                    painter,
+                    left + 8.0,
+                    y,
+                    10.5,
+                    if picked { theme::color(p.accent) } else { muted },
+                    &crate::git::shorten(path, 44),
+                );
+                if ui.interact(row_rect, egui::Id::new(("rpiforge-fleet-target", path.as_str())), egui::Sense::click()).clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(target_key, Some(path.clone())));
+                }
                 y += 15.0;
             }
+            let current_target = target.clone().unwrap_or_else(|| "（当前项目）".to_string());
+            text(painter, left, y, 10.5, faint, &format!("派发目标：{}", crate::git::shorten(&current_target, 34)));
             // 登记当前项目
             let btn = Rect::from_min_size(egui::pos2(left, y + 4.0), egui::vec2(96.0, 20.0));
             painter.rect_filled(btn, theme::corner(4.0), theme::color(p.bg_selected));
@@ -454,7 +504,7 @@ pub fn draw(
                 ui.ctx().data_mut(|d| d.insert_temp(crate::fleet::register_id(), true));
             }
             y = btn.bottom() + 8.0;
-            text(painter, left, y, 10.5, faint, "跨项目派发还没做：登记表只用于汇总与展示");
+            text(painter, left, y, 10.5, faint, "点上面的项目可切换派发目标（舰队面板派发时用它）");
         }
         11 => {
             // Agents：worker 详情（输出 + worktree），比舰队面板多给几行
