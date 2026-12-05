@@ -194,6 +194,8 @@ struct App {
     draft: String,
     /// 每个会话各自的草稿（切会话不丢；新会话用空 key ""）
     drafts: std::collections::HashMap<String, String>,
+    /// 上一次落盘的会话用量（(会话 id, tokens)：变了才写）
+    stats_saved: Option<(String, u64)>,
     /// 会话列表（只在 live 模式下扫描磁盘；shot 模式必须保持空，否则金图基线会漂）
     sessions: Vec<sessions::SessionRow>,
     /// 侧栏搜索框内容（过滤会话列表）
@@ -565,6 +567,39 @@ impl eframe::App for App {
                 handle.prompt(text);
             }
         }
+        // Ctrl+滚轮 = 整体缩放（0.8x..1.5x）：字小的时候不用去改系统缩放
+        {
+            let (ctrl, wheel) = ctx.input(|i| {
+                (
+                    i.modifiers.command || i.modifiers.ctrl,
+                    i.smooth_scroll_delta.y,
+                )
+            });
+            if ctrl && wheel.abs() > 0.5 {
+                let step = if wheel > 0.0 { 0.05 } else { -0.05 };
+                let next = (ctx.zoom_factor() + step).clamp(0.8, 1.5);
+                ctx.set_zoom_factor(next);
+            }
+        }
+
+        // 会话用量记账：内核只给当前会话的 get_stats，历史会话靠这条落盘
+        if let Some(stats) = self.snap.control.stats {
+            let key = self.active.clone().unwrap_or_default();
+            let changed = self
+                .stats_saved
+                .as_ref()
+                .map(|(saved_id, saved_tokens)| saved_id != &key || *saved_tokens != stats.total_tokens)
+                .unwrap_or(true);
+            if changed && !key.is_empty() {
+                state::save_session_stat(
+                    &self.session_dir,
+                    &key,
+                    state::SessionStat { tokens: stats.total_tokens, cost: stats.cost_total },
+                );
+                self.stats_saved = Some((key, stats.total_tokens));
+            }
+        }
+
         // Ctrl+E：导出当前会话为 Markdown（写盘交给后台线程）
         if ctx.input(|i| i.key_pressed(egui::Key::E) && (i.modifiers.command || i.modifiers.ctrl)) {
             let stamp = std::time::SystemTime::now()
@@ -885,6 +920,7 @@ fn main() -> eframe::Result {
                 live,
                 draft: String::new(),
                 drafts: std::collections::HashMap::new(),
+                stats_saved: None,
                 sessions: Vec::new(),
                 filter: String::new(),
                 rail_active: 1,

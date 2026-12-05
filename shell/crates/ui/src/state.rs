@@ -100,6 +100,65 @@ pub struct ModelOption {
 }
 
 /// 内核运行统计（get_stats）：token 用量、费用、操作计数、缓存命中率。
+/// 一条会话的用量（token / 费用）。内核只给「当前会话」的 get_stats，
+/// 历史会话要壳自己记账 —— 记在这里，会话列表就能显示每个会话花了多少。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SessionStat {
+    pub tokens: u64,
+    pub cost: f64,
+}
+
+fn session_stats_path(session_dir: &std::path::Path) -> std::path::PathBuf {
+    session_dir.join("session-stats.json")
+}
+
+pub fn load_session_stats(session_dir: &std::path::Path) -> std::collections::HashMap<String, SessionStat> {
+    let Ok(text) = std::fs::read_to_string(session_stats_path(session_dir)) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out = std::collections::HashMap::new();
+    if let Some(map) = value.as_object() {
+        for (id, item) in map {
+            out.insert(
+                id.clone(),
+                SessionStat {
+                    tokens: item.get("tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+                    cost: item.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                },
+            );
+        }
+    }
+    out
+}
+
+/// 写一条会话的用量（合并进已有表；tokens 没变就不写，避免每帧落盘）
+pub fn save_session_stat(session_dir: &std::path::Path, id: &str, stat: SessionStat) {
+    if id.is_empty() {
+        return;
+    }
+    let mut all = load_session_stats(session_dir);
+    if let Some(existing) = all.get(id) {
+        if existing.tokens == stat.tokens && (existing.cost - stat.cost).abs() < 1e-9 {
+            return;
+        }
+    }
+    all.insert(id.to_string(), stat);
+    let mut map = serde_json::Map::new();
+    for (key, value) in all {
+        map.insert(
+            key,
+            serde_json::json!({ "tokens": value.tokens, "cost": value.cost }),
+        );
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(map)) {
+        let _ = std::fs::create_dir_all(session_dir);
+        let _ = std::fs::write(session_stats_path(session_dir), text);
+    }
+}
+
 /// 壳侧界面偏好（只存真正需要跨启动保留的：右栏宽度）
 pub fn load_ui_prefs(session_dir: &std::path::Path) -> Option<f32> {
     let text = std::fs::read_to_string(session_dir.join("ui.json")).ok()?;
@@ -354,6 +413,24 @@ mod tests {
         assert!(messages[0].calls[1].is_error, "tool error 要标成失败");
         // 找不到的 id 不能乱挂
         assert!(!attach_tool_result(&mut messages, "call_zzz", "x"));
+    }
+
+    #[test]
+    fn 会话用量能按_id_存取且幂等() {
+        let dir = std::env::temp_dir().join("rpiforge-session-stats-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load_session_stats(&dir).is_empty());
+        save_session_stat(&dir, "s1", SessionStat { tokens: 1200, cost: 0.03 });
+        save_session_stat(&dir, "s2", SessionStat { tokens: 50, cost: 0.0 });
+        let all = load_session_stats(&dir);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all["s1"].tokens, 1200);
+        assert!((all["s1"].cost - 0.03).abs() < 1e-9);
+        // 空 id 不写
+        save_session_stat(&dir, "", SessionStat { tokens: 9, cost: 9.0 });
+        assert_eq!(load_session_stats(&dir).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub struct SessionRow {
     pub turns: usize,
     /// 这条会话里发生过多少次工具调用（扫文件时顺手数，不额外读盘）
     pub calls: usize,
+    /// 壳侧记的用量（token / 费用）：内核只给当前会话的 get_stats
+    pub tokens: u64,
+    pub cost: f64,
     pub modified: SystemTime,
 }
 
@@ -49,11 +52,18 @@ impl SessionRow {
         } else {
             format!("{} 天前", ago / 86400)
         };
-        if self.calls == 0 {
-            format!("{} 条 · {}", self.turns, human)
-        } else {
-            format!("{} 条 · {} 工具 · {}", self.turns, self.calls, human)
+        let mut parts = vec![format!("{} 条", self.turns)];
+        if self.calls > 0 {
+            parts.push(format!("{} 工具", self.calls));
         }
+        if self.tokens > 0 {
+            parts.push(format!("{:.1}k tok", self.tokens as f64 / 1000.0));
+        }
+        if self.cost > 0.0 {
+            parts.push(format!("USD {:.3}", self.cost));
+        }
+        parts.push(human);
+        parts.join(" · ")
     }
 }
 
@@ -200,6 +210,8 @@ pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
                 title: if title.is_empty() { "（空会话）".to_string() } else { title },
                 turns,
                 calls,
+                tokens: 0,
+                cost: 0.0,
                 modified,
             });
         }
@@ -207,7 +219,12 @@ pub fn discover(session_dir: &Path) -> Vec<SessionRow> {
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
     // 用户改过的标题优先（壳侧覆盖，不动内核文件）
     let titles = load_titles(session_dir);
+    let stats = crate::state::load_session_stats(session_dir);
     for row in &mut out {
+        if let Some(stat) = stats.get(&row.id) {
+            row.tokens = stat.tokens;
+            row.cost = stat.cost;
+        }
         if let Some(title) = titles.get(&row.id) {
             if !title.trim().is_empty() {
                 row.title = title.clone();
@@ -294,6 +311,8 @@ mod tests {
             title: id.to_string(),
             turns,
             calls: 1,
+            tokens: 0,
+            cost: 0.0,
             modified: SystemTime::now(),
         };
         let groups = group(vec![
@@ -394,6 +413,8 @@ mod tests {
             title: "把工具条补齐".into(),
             turns: 2,
             calls: 0,
+            tokens: 0,
+            cost: 0.0,
             modified: SystemTime::UNIX_EPOCH,
         };
         assert!(matches("", &row));

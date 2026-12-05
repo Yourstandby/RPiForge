@@ -46,6 +46,8 @@ pub fn run() -> Result<(), String> {
         // 3 轮 → 归到项目组，不被折叠
         turns: 3,
         calls: 2,
+        tokens: 1200,
+        cost: 0.03,
         modified: SystemTime::now(),
     }];
     let mut filter = String::new();

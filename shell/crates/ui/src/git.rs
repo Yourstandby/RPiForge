@@ -130,10 +130,16 @@ pub struct DiffLine {
 pub const MAX_DIFF_LINES: usize = 400;
 
 /// 跑 git diff 并解析。只看相对 HEAD 的改动（含暂存）：够回答「我改了什么」。
-pub fn diff(cwd: &Path, path: &str) -> Vec<DiffLine> {
-    let text = run_git(cwd, &["diff", "--no-color", "-U3", "HEAD", "--", path])
-        .or_else(|| run_git(cwd, &["diff", "--no-color", "-U3", "--", path]))
-        .unwrap_or_default();
+/// 看哪一侧的 diff：工作区（默认）或暂存区（--cached）
+pub fn diff(cwd: &Path, path: &str, staged: bool) -> Vec<DiffLine> {
+    let text = if staged {
+        // 暂存区：已暂存的内容 vs HEAD
+        run_git(cwd, &["diff", "--no-color", "-U3", "--cached", "--", path]).unwrap_or_default()
+    } else {
+        run_git(cwd, &["diff", "--no-color", "-U3", "HEAD", "--", path])
+            .or_else(|| run_git(cwd, &["diff", "--no-color", "-U3", "--", path]))
+            .unwrap_or_default()
+    };
     let mut lines = parse_diff(&text);
     lines.truncate(MAX_DIFF_LINES);
     lines
@@ -426,6 +432,9 @@ pub fn draw_panel(
     let diff_key = egui::Id::new("rpiforge-git-diff-scroll");
     let selected_key = egui::Id::new("rpiforge-git-selected");
     let cache_key = egui::Id::new("rpiforge-git-diff-cache");
+    // 工作区 / 暂存区 切换（放到 diff 区标题行左侧）
+    let mode_key = egui::Id::new("rpiforge-git-diff-staged");
+    let staged_view: bool = ui.ctx().data(|d| d.get_temp(mode_key)).unwrap_or(false);
     let mut list_scroll = ui.ctx().data(|d| d.get_temp::<f32>(list_key)).unwrap_or(0.0);
     let mut diff_scroll = ui.ctx().data(|d| d.get_temp::<f32>(diff_key)).unwrap_or(0.0);
     let selected: Option<String> = ui.ctx().data(|d| d.get_temp(selected_key));
@@ -535,12 +544,13 @@ pub fn draw_panel(
         if selection.0 != path {
             selection = (path.clone(), Vec::new());
         }
+        let cache_id = format!("{path}|{staged_view}");
         let lines = match cached {
-            Some((cached_path, lines)) if cached_path == path => lines,
+            Some((cached_path, lines)) if cached_path == cache_id => lines,
             _ => {
-                let lines = diff(cwd, &path);
+                let lines = diff(cwd, &path, staged_view);
                 ui.ctx().data_mut(|d| {
-                    d.insert_temp(cache_key, (path.clone(), lines.clone()));
+                    d.insert_temp(cache_key, (cache_id.clone(), lines.clone()));
                     d.insert_temp(egui::Id::new("rpiforge-git-diff-at"), now);
                 });
                 lines
@@ -549,6 +559,23 @@ pub fn draw_panel(
         // diff 区标题行：文件名 + 打开 / 复制 diff
         let head = egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, list_bottom - 20.0), egui::vec2(rect.width() - 20.0, 16.0));
         text(painter, head.left(), head.top(), 10.5, muted, &crate::git::shorten(&path, 34));
+        // 「工作区 / 暂存区」两个小标签
+        let mut tab_x = head.left() + crate::git::shorten(&path, 34).chars().count() as f32 * 5.6 + 10.0;
+        for (label, want_staged) in [("工作区", false), ("暂存区", true)] {
+            let tab = egui::Rect::from_min_size(egui::pos2(tab_x, head.top() - 1.0), egui::vec2(40.0, 15.0));
+            let active = staged_view == want_staged;
+            if active {
+                painter.rect_filled(tab, theme::corner(3.0), theme::color(p.bg_selected));
+            }
+            text(painter, tab.left() + 4.0, tab.top() + 1.0, 10.0, if active { ink } else { faint }, label);
+            if ui.interact(tab, egui::Id::new(("rpiforge-git-diff-mode", label)), egui::Sense::click()).clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(mode_key, want_staged);
+                    d.insert_temp(cache_key, (String::new(), Vec::<DiffLine>::new()));
+                });
+            }
+            tab_x += 44.0;
+        }
         let open_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 62.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
         let copy_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 30.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
         if !selection.1.is_empty() {
