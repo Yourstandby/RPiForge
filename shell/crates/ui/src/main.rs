@@ -3,6 +3,7 @@
 //! 用法：
 //!   rpiforge-ui                                          开窗口并连内核（默认 live）
 //!   rpiforge-ui --shot <path> --theme light               只渲染一帧，不连内核（金图基线用）
+//!   rpiforge-ui --shot <path> --settings skills            设置弹窗直接开到某个分区（核对分区内容）
 //!   rpiforge-ui --shot <path> --live --wait-events 3      连内核、等 3 条事件后截图
 //!
 //! 关键约定：**shot 模式默认不连内核**。金图基线就是在没有内核的情况下抓的，
@@ -67,6 +68,8 @@ struct Args {
     journal: bool,
     /// 交互自检：用合成指针事件点一遍界面，打印每处结局（不开窗口）
     selftest: bool,
+    /// 启动即打开设置弹窗到某个分区（截金图 / 核对分区内容用）
+    settings: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
     /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
@@ -90,6 +93,7 @@ fn parse_args() -> Args {
         replay: None,
         journal: false,
         selftest: false,
+        settings: None,
         fleet_smoke: false,
         where_kernel: false,
     };
@@ -149,6 +153,10 @@ fn parse_args() -> Args {
             "--selftest" => {
                 args.selftest = true;
                 i += 1;
+            }
+            "--settings" => {
+                args.settings = value;
+                i += 2;
             }
             "--fleet-smoke" => {
                 args.fleet_smoke = true;
@@ -981,6 +989,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     let shared_for_app = if live { Some(shared) } else { None };
+    let section_for_app = args.settings.clone();
     eframe::run_native(
         "RPiForge",
         options,
@@ -995,6 +1004,13 @@ fn main() -> eframe::Result {
                 if let Some(zoom) = state::load_ui_zoom(&session_dir_for_app) {
                     cc.egui_ctx.set_zoom_factor(zoom);
                 }
+            }
+            // 设置弹窗直接开到指定分区（与点导航同一套临时数据键）
+            if let Some(section) = section_for_app.as_ref() {
+                cc.egui_ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("rpiforge-settings-open"), true);
+                    d.insert_temp(egui::Id::new("rpiforge-settings-section"), section.clone());
+                });
             }
             Ok(Box::new(App {
                 assets,
