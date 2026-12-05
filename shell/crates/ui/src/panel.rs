@@ -356,7 +356,16 @@ pub fn draw(
                 .ctx()
                 .data(|d| d.get_temp::<Vec<crate::fleet::Worker>>(crate::fleet::view_id()))
                 .unwrap_or_default();
-            text(painter, left, y, 11.0, faint, &format!("worker {} 个", workers.len()));
+            let active = workers.iter().filter(|w| w.status.is_active()).count();
+            let queued = workers.iter().filter(|w| w.status == crate::fleet::Status::Queued).count();
+            text(
+                painter,
+                left,
+                y,
+                11.0,
+                faint,
+                &format!("worker {} 个（运行中 {}/{}，排队 {}）", workers.len(), active, crate::fleet::MAX_ACTIVE, queued),
+            );
             y += 18.0;
             // 派发输入框
             let input_key = egui::Id::new("rpiforge-fleet-prompt");
@@ -392,6 +401,7 @@ pub fn draw(
                     crate::fleet::Status::Done => theme::color(p.success),
                     crate::fleet::Status::Failed => theme::color(p.danger),
                     crate::fleet::Status::Starting => faint,
+                    crate::fleet::Status::Queued => theme::color(p.ink_muted),
                 };
                 painter.circle_filled(egui::pos2(left + 3.0, y + 5.0), 2.5, color);
                 text(painter, left + 12.0, y, 10.5, muted, &format!("{} · {}", worker.id, worker.status.label()));
@@ -416,14 +426,35 @@ pub fn draw(
             row("worktree", &workspaces.len().to_string(), muted, &mut y);
             row(
                 "运行中",
-                &workers.iter().filter(|w| w.status == crate::fleet::Status::Running).count().to_string(),
+                &workers.iter().filter(|w| w.status.is_active()).count().to_string(),
                 muted,
                 &mut y,
             );
-            y += 6.0;
-            text(painter, left, y, 10.5, faint, "fabric 在 Web 里是跨项目的 agent 网格；");
-            y += 15.0;
-            text(painter, left, y, 10.5, faint, "壳现在只登记了当前项目，多项目要加一张登记表");
+            let projects: Vec<String> = ui
+                .ctx()
+                .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
+                .map(|_| Vec::new())
+                .unwrap_or_default();
+            let _ = projects;
+            let registered: Vec<String> = ui
+                .ctx()
+                .data(|d| d.get_temp::<Vec<String>>(egui::Id::new("rpiforge-fleet-projects")))
+                .unwrap_or_default();
+            row("登记项目", &registered.len().to_string(), muted, &mut y);
+            y += 4.0;
+            for path in registered.iter().take(5) {
+                text(painter, left + 8.0, y, 10.5, muted, &crate::git::shorten(path, 44));
+                y += 15.0;
+            }
+            // 登记当前项目
+            let btn = Rect::from_min_size(egui::pos2(left, y + 4.0), egui::vec2(96.0, 20.0));
+            painter.rect_filled(btn, theme::corner(4.0), theme::color(p.bg_selected));
+            text(painter, btn.left() + 8.0, btn.top() + 3.0, 10.5, muted, "登记当前项目");
+            if ui.interact(btn, egui::Id::new("rpiforge-fleet-register"), egui::Sense::click()).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(crate::fleet::register_id(), true));
+            }
+            y = btn.bottom() + 8.0;
+            text(painter, left, y, 10.5, faint, "跨项目派发还没做：登记表只用于汇总与展示");
         }
         11 => {
             // Agents：worker 详情（输出 + worktree），比舰队面板多给几行

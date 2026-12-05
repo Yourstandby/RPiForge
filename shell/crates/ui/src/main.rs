@@ -206,7 +206,7 @@ struct App {
     /// 上一次落盘的右栏宽度（变了才写文件）
     right_width_saved: f32,
     /// 壳侧多 agent（fleet / agents / fabric 面板）
-    fleet: fleet::Fleet,
+    fleet: std::sync::Arc<fleet::Fleet>,
     /// 上次已经响过的轮次计数（0 = 还没响过）
     last_beep: u64,
 }
@@ -389,6 +389,18 @@ impl eframe::App for App {
             // fleet 快照给面板读；面板派发请求写进队列，这里统一执行
             let workers = self.fleet.snapshot();
             ctx.data_mut(|d| d.insert_temp(fleet::view_id(), workers));
+            let projects: Vec<String> = self
+                .fleet
+                .projects()
+                .iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-fleet-projects"), projects));
+            let register: bool = ctx.data(|d| d.get_temp(fleet::register_id())).unwrap_or(false);
+            if register {
+                ctx.data_mut(|d| d.insert_temp(fleet::register_id(), false));
+                self.fleet.register(self.cwd.clone());
+            }
             let spawn: Option<String> = ctx.data(|d| d.get_temp(fleet::spawn_id()));
             if let Some(prompt) = spawn {
                 ctx.data_mut(|d| d.insert_temp(fleet::spawn_id(), Option::<String>::None));
@@ -818,11 +830,11 @@ fn main() -> eframe::Result {
                 background: bg::Background::start(),
                 // 右栏宽度跨启动保留（壳侧偏好，写 session_dir/ui.json）
                 right_width_saved: state::load_ui_prefs(&session_dir_for_app).unwrap_or(475.0),
-                fleet: fleet::Fleet::new(
+                fleet: std::sync::Arc::new(fleet::Fleet::new(
                     kernel_for_app.clone().unwrap_or_else(|| PathBuf::from("rpi")),
                     session_dir_for_app.join("fleet-sessions"),
                     cwd_for_app.clone(),
-                ),
+                )),
                 last_beep: 0,
                 bench_frames: args.bench,
             }))
