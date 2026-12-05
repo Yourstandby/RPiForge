@@ -142,20 +142,39 @@ impl<'a> Reader<'a> {
     fn num(&mut self) -> Option<f32> {
         self.skip_sep();
         let start = self.i;
+        let mut dot = false;
         while self.i < self.b.len() {
             let c = self.b[self.i];
-            if c.is_ascii_digit() || c == b'-' || c == b'+' || c == b'.' || c == b'e' || c == b'E' {
+            if c.is_ascii_digit() {
+                self.i += 1;
+                continue;
+            }
+            if c == b'.' {
+                // 第二个小数点是**下一个数字的开头**：SVG 允许 "1.68.474" / "-1.68.474" 这种连写，
+                // 一并吞掉会让 parse 失败、整条 path 从这里截断（拼图图标就只画出一半）。
+                if dot {
+                    break;
+                }
+                dot = true;
+                self.i += 1;
+                continue;
+            }
+            if c == b'-' || c == b'+' {
                 // 指数里的正负号不能当成新数字的开头
-                if (c == b'-' || c == b'+') && self.i > start {
+                if self.i > start {
                     let prev = self.b[self.i - 1];
                     if prev != b'e' && prev != b'E' {
                         break;
                     }
                 }
                 self.i += 1;
-            } else {
-                break;
+                continue;
             }
+            if c == b'e' || c == b'E' {
+                self.i += 1;
+                continue;
+            }
+            break;
         }
         if start == self.i {
             return None;
@@ -405,4 +424,57 @@ fn arc_points(
             (x as f32, y as f32)
         })
         .collect()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bbox(polys: &[Vec<(f32, f32)>]) -> ((f32, f32), (f32, f32), usize) {
+        let mut min = (f32::MAX, f32::MAX);
+        let mut max = (f32::MIN, f32::MIN);
+        let mut n = 0usize;
+        for p in polys.iter().flatten() {
+            min = (min.0.min(p.0), min.1.min(p.1));
+            max = (max.0.max(p.0), max.1.max(p.1));
+            n += 1;
+        }
+        (min, max, n)
+    }
+
+    #[test]
+    fn 连写小数点要当成两个数字() {
+        // 拼图图标的 path 里有 "a1 1 0 0 0-1.68.474"：吞掉第二个小数点会让 parse 失败，
+        // 整条 path 从这里截断，现象就是图标只画出一半。
+        let polys = flatten("M10 10L1.68.474");
+        let last = *polys.last().unwrap().last().unwrap();
+        assert!((last.0 - 1.68).abs() < 1e-3, "x={}", last.0);
+        assert!((last.1 - 0.474).abs() < 1e-3, "y={}", last.1);
+    }
+
+    #[test]
+    fn 拼图图标要画全() {
+        // 就是侧栏底部最左边那颗（DOM x=36.6, y=848）；这个 bug 的现场就是它只剩右半边。
+        let icon = ICONS
+            .iter()
+            .find(|i| (i.x - 36.6).abs() < 0.1 && (i.y - 848.0).abs() < 0.1)
+            .expect("找不到拼图图标");
+        let polys: Vec<Vec<(f32, f32)>> = icon.shapes.iter().flat_map(|s| flatten(s)).collect();
+        let (min, max, n) = bbox(&polys);
+        assert!(n > 120, "折线点太少（{n}），path 被截断了");
+        assert!(min.0 < 3.0, "左半边没了：{:?}", min);
+        assert!(max.0 > 21.0 && max.1 > 21.0, "右下被截断：{:?}", max);
+    }
+
+    #[test]
+    fn 所有图标的折线都不越界也不为空() {
+        for (index, icon) in ICONS.iter().enumerate() {
+            let polys: Vec<Vec<(f32, f32)>> = icon.shapes.iter().flat_map(|s| flatten(s)).collect();
+            let (min, max, n) = bbox(&polys);
+            assert!(n > 0, "#{index} @({},{}) 一个点都没解出来", icon.x, icon.y);
+            // viewBox 是 0 0 24 24；越界说明解析把数字接错了
+            assert!(min.0 > -1.0 && min.1 > -1.0 && max.0 < 25.0 && max.1 < 25.0, "#{index} 越界：{:?}..{:?}", min, max);
+        }
+    }
 }
