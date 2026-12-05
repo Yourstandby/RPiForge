@@ -27,6 +27,7 @@ mod runtime;
 mod sessions;
 mod shell;
 mod selftest;
+mod settings;
 mod shot;
 mod state;
 mod svg;
@@ -582,6 +583,14 @@ impl eframe::App for App {
         if viewer::draw(ui, &viewer_painter, &control_theme, viewer_text.as_deref()) {
             self.background.clear_preview();
         }
+        // 设置弹窗最上层（遮罩 + 双栏卡片）：Esc / 点遮罩 / 点 × 关闭
+        settings::draw(
+            ui,
+            &viewer_painter,
+            &control_theme,
+            &self.snap,
+            self.handle.as_ref(),
+        );
 
         let draw_ms = draw_start.elapsed().as_secs_f32() * 1000.0;
         if let Some(text) = outcome.send {
@@ -697,9 +706,8 @@ impl eframe::App for App {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-palette-open"), true));
         }
         if outcome.toggle_help {
-            let key = egui::Id::new("rpiforge-help");
-            let open: bool = ctx.data(|d| d.get_temp(key)).unwrap_or(false);
-            ctx.data_mut(|d| d.insert_temp(key, !open));
+            // Web 的帮助按钮打开 HelpModal；原生把这份内容放在设置弹窗的 Help 分区
+            settings::open(ui, "help");
         }
         // 改名/删除都要有回执：静悄悄成功也是「没反馈」
         if outcome.theme_toggle {

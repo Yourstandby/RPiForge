@@ -1,0 +1,566 @@
+//! 设置：与 Web 侧「设置菜单 + 设置弹窗」结构对齐。
+//!
+//! Web 的底部齿轮弹 11 项菜单（Workbench.tsx 的 settingsMenu），每一项打开一个独立的设置弹窗。
+//! 原生侧照抄这个结构：菜单 11 项 + 一个双栏弹窗（左导航 / 右内容）。
+//!
+//! 每一项只有两种状态，不写第三种：
+//! 1. **已接**：值来自内核回读（模型 / 思考档位）或壳自己的状态（主题 / 缩放），点了真的生效；
+//! 2. **未接**：弹窗里写清「Web 侧是什么」「这里为什么没有」（内核 v0.36.0 缺命令，或那功能
+//!    属于 Web 的 agent-host），不留假开关。
+//!
+//! 金图基线不受影响：弹窗默认关闭，且 shot 模式没有指针。
+
+use eframe::egui::{self, pos2, vec2, Color32, FontFamily, FontId, Rect};
+
+use crate::runtime::RuntimeHandle;
+use crate::shell::{soft_shadow, text, text_b, text_center};
+use crate::state::Snapshot;
+use crate::theme::{self, Theme};
+
+pub struct Section {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// 菜单里的副标题（照 Web 的 settings.menu.*Hint）
+    pub hint: &'static str,
+}
+
+/// 11 项，顺序与 Web 的菜单完全一致。
+pub const SECTIONS: &[Section] = &[
+    Section { id: "general", label: "General", hint: "常规：语言、字号、热加载" },
+    Section { id: "models", label: "Models", hint: "模型与登录：选择模型、登录账号" },
+    Section { id: "auto", label: "Auto", hint: "Auto 路由：按任务难度自动选快 / 强模型" },
+    Section { id: "aux", label: "Aux", hint: "辅助模型：生图、决策、标题等轻量任务" },
+    Section { id: "scene", label: "Scene", hint: "场景：私密模式下只用本地模型" },
+    Section { id: "provider", label: "Provider", hint: "自定义 Provider：Ollama、自建网关等" },
+    Section { id: "plugins", label: "Plugins", hint: "插件：启用 / 停用扩展" },
+    Section { id: "dev", label: "Dev", hint: "开发环境与内置浏览器权限" },
+    Section { id: "extensions", label: "Extensions", hint: "扩展与集成总览" },
+    Section { id: "skills", label: "Skills", hint: "技能安装与管理" },
+    Section { id: "help", label: "Help", hint: "帮助：PiForge 功能总览" },
+];
+
+fn open_key() -> egui::Id {
+    egui::Id::new("rpiforge-settings-open")
+}
+
+fn section_key() -> egui::Id {
+    egui::Id::new("rpiforge-settings-section")
+}
+
+fn scroll_key() -> egui::Id {
+    egui::Id::new("rpiforge-settings-scroll")
+}
+
+pub fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(open_key())).unwrap_or(false)
+}
+
+pub fn open(ui: &egui::Ui, section: &str) {
+    ui.ctx().data_mut(|d| d.insert_temp(open_key(), true));
+    ui.ctx().data_mut(|d| d.insert_temp(section_key(), section.to_string()));
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_key(), 0.0f32));
+}
+
+pub fn close(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(open_key(), false));
+}
+
+fn current_section(ctx: &egui::Context) -> String {
+    ctx.data(|d| d.get_temp::<String>(section_key())).unwrap_or_else(|| "general".to_string())
+}
+
+/// 设置菜单（Web 的 absolute bottom-full left-2 right-2 popover）。
+///
+/// 只有菜单开着的时候，壳才调它；bottom 是弹层下边缘（底部工具行上方）。
+pub fn menu(ui: &egui::Ui, painter: &egui::Painter, t: &Theme, hover_pos: Option<egui::Pos2>, bottom: f32) {
+    let p = t.palette;
+    let ink = theme::color(p.ink);
+    let faint = theme::color(p.ink_faint);
+    let width = 243.0;
+    let row_h = 30.0;
+    let height = SECTIONS.len() as f32 * row_h + 12.0;
+    let menu = Rect::from_min_size(pos2(8.0, bottom - height), vec2(width, height));
+    soft_shadow(painter, menu, 12.0, 4.0, 10.0, 2);
+    painter.rect_filled(menu, theme::corner(10.0), theme::color(p.bg_elevated));
+    painter.rect_stroke(
+        menu,
+        theme::corner(10.0),
+        egui::Stroke::new(1.0, theme::color(p.border)),
+        egui::StrokeKind::Inside,
+    );
+    for (index, section) in SECTIONS.iter().enumerate() {
+        let row = Rect::from_min_size(
+            pos2(menu.left() + 6.0, menu.top() + 6.0 + index as f32 * row_h),
+            vec2(width - 12.0, row_h - 2.0),
+        );
+        if hover_pos.map(|pos| row.contains(pos)).unwrap_or(false) {
+            painter.rect_filled(row, theme::corner(6.0), theme::color(p.bg_hover));
+        }
+        text_b(painter, row.left() + 8.0, row.top() + 2.0, 12.0, ink, section.label);
+        text(painter, row.left() + 8.0, row.top() + 15.0, 10.0, faint, section.hint);
+        if ui.interact(row, egui::Id::new(("rpiforge-settings-item", section.id)), egui::Sense::click()).clicked() {
+            open(ui, section.id);
+        }
+    }
+}
+
+/// 弹窗本体。Esc / 点遮罩 / 点 × 关闭。
+pub fn draw(ui: &egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
+    if !is_open(ui.ctx()) {
+        return;
+    }
+    let p = t.palette;
+    let ink = theme::color(p.ink);
+    let faint = theme::color(p.ink_faint);
+    let soft_line = theme::color(p.border_subtle);
+
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close(ui.ctx());
+        return;
+    }
+
+    // 遮罩：点空白关窗（Web 的 ModalSurface 同语义）
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1320.0, 880.0));
+    painter.rect_filled(screen, 0.0, Color32::from_black_alpha(28));
+    if ui.interact(screen, egui::Id::new("rpiforge-settings-backdrop"), egui::Sense::click()).clicked() {
+        close(ui.ctx());
+        return;
+    }
+
+    let card = Rect::from_min_size(pos2(280.0, 120.0), vec2(760.0, 600.0));
+    soft_shadow(painter, card, 16.0, 6.0, 16.0, 3);
+    painter.rect_filled(card, theme::corner(14.0), theme::color(p.bg_elevated));
+    painter.rect_stroke(
+        card,
+        theme::corner(14.0),
+        egui::Stroke::new(1.0, theme::color(p.border)),
+        egui::StrokeKind::Inside,
+    );
+
+    let section = current_section(ui.ctx());
+    let title = SECTIONS.iter().find(|s| s.id == section).map(|s| s.label).unwrap_or("Settings");
+
+    text_b(painter, card.left() + 18.0, card.top() + 14.0, 15.0, ink, title);
+    painter.line_segment(
+        [pos2(card.left(), card.top() + 44.0), pos2(card.right(), card.top() + 44.0)],
+        egui::Stroke::new(1.0, soft_line),
+    );
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let close_btn = Rect::from_min_size(pos2(card.right() - 40.0, card.top() + 10.0), vec2(28.0, 28.0));
+    if hover_pos.map(|pos| close_btn.contains(pos)).unwrap_or(false) {
+        painter.rect_filled(close_btn, theme::corner(8.0), theme::color(p.bg_hover));
+    }
+    text_center(painter, close_btn.center().x, close_btn.top() + 6.0, 15.0, faint, "×");
+    if ui.interact(close_btn, egui::Id::new("rpiforge-settings-close"), egui::Sense::click()).clicked() {
+        close(ui.ctx());
+        return;
+    }
+
+    // 左导航（11 项）
+    let nav = Rect::from_min_size(pos2(card.left() + 10.0, card.top() + 52.0), vec2(180.0, card.height() - 64.0));
+    for (index, entry) in SECTIONS.iter().enumerate() {
+        let row = Rect::from_min_size(pos2(nav.left(), nav.top() + index as f32 * 30.0), vec2(nav.width(), 28.0));
+        let active = entry.id == section;
+        if active {
+            painter.rect_filled(row, theme::corner(8.0), theme::color(p.bg_selected));
+        } else if hover_pos.map(|pos| row.contains(pos)).unwrap_or(false) {
+            painter.rect_filled(row, theme::corner(8.0), theme::color(p.bg_hover));
+        }
+        let color = if active { theme::color(p.accent_strong) } else { ink };
+        text_b(painter, row.left() + 10.0, row.top() + 7.0, 12.5, color, entry.label);
+        if ui.interact(row, egui::Id::new(("rpiforge-settings-nav", entry.id)), egui::Sense::click()).clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(section_key(), entry.id.to_string()));
+            ui.ctx().data_mut(|d| d.insert_temp(scroll_key(), 0.0f32));
+        }
+    }
+
+    // 右内容区（滚轮滚动，超出裁剪）
+    let content = Rect::from_min_size(
+        pos2(nav.right() + 14.0, card.top() + 52.0),
+        vec2(card.right() - nav.right() - 28.0, card.height() - 76.0),
+    );
+    painter.line_segment(
+        [pos2(content.left() - 8.0, card.top() + 52.0), pos2(content.left() - 8.0, card.bottom() - 24.0)],
+        egui::Stroke::new(1.0, soft_line),
+    );
+    let mut scroll: f32 = ui.ctx().data(|d| d.get_temp(scroll_key())).unwrap_or(0.0);
+    if hover_pos.map(|pos| content.contains(pos)).unwrap_or(false) {
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        scroll = (scroll - wheel).max(0.0);
+    }
+    let clipped = painter.with_clip_rect(content);
+    let start_y = content.top() - scroll;
+    let mut cursor = Cursor {
+        painter: &clipped,
+        ui,
+        t,
+        content,
+        y: start_y,
+    };
+    match section.as_str() {
+        "general" => section_general(&mut cursor, snap, handle),
+        "models" => section_models(&mut cursor, snap, handle),
+        "plugins" => section_plugins(&mut cursor, snap),
+        "help" => section_help(&mut cursor),
+        other => section_gap(&mut cursor, other),
+    }
+    let used = cursor.y - start_y;
+    let max_scroll = (used - content.height()).max(0.0);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_key(), scroll.min(max_scroll)));
+}
+
+/// 内容区绘制用的坐标上下文：y 自上而下推进。
+struct Cursor<'a> {
+    painter: &'a egui::Painter,
+    ui: &'a egui::Ui,
+    t: &'a Theme,
+    content: Rect,
+    y: f32,
+}
+
+impl<'a> Cursor<'a> {
+    fn ink(&self) -> Color32 {
+        theme::color(self.t.palette.ink)
+    }
+
+    fn muted(&self) -> Color32 {
+        theme::color(self.t.palette.ink_muted)
+    }
+
+    fn faint(&self) -> Color32 {
+        theme::color(self.t.palette.ink_faint)
+    }
+
+    fn title(&mut self, s: &str) {
+        text_b(self.painter, self.content.left(), self.y, 12.5, self.ink(), s);
+        self.y += 20.0;
+    }
+
+    /// 自动换行的段落
+    fn para(&mut self, s: &str, size: f32, color: Color32) {
+        let galley = self.painter.layout(
+            s.to_string(),
+            FontId::new(size, FontFamily::Proportional),
+            color,
+            self.content.width(),
+        );
+        let h = galley.size().y;
+        self.painter.galley(egui::pos2(self.content.left(), self.y), galley, color);
+        self.y += h + 6.0;
+    }
+
+    /// 缺口说明：浅底一块，说清为什么没接
+    fn gap(&mut self, why: &str) {
+        let galley = self.painter.layout(
+            why.to_string(),
+            FontId::new(11.5, FontFamily::Proportional),
+            self.faint(),
+            self.content.width() - 16.0,
+        );
+        let h = galley.size().y + 12.0;
+        let box_rect = Rect::from_min_size(egui::pos2(self.content.left(), self.y), vec2(self.content.width(), h));
+        self.painter.rect_filled(box_rect, theme::corner(8.0), theme::color(self.t.palette.bg_subtle));
+        self.painter.galley(egui::pos2(box_rect.left() + 8.0, box_rect.top() + 6.0), galley, self.faint());
+        self.y += h + 12.0;
+    }
+
+    /// 一行「标签 + 分段按钮」，返回点了第几档（已经是当前档则返回 None）
+    fn segmented(&mut self, label: &str, id: &str, options: &[(&str, bool)], hint: &str) -> Option<usize> {
+        text_b(self.painter, self.content.left(), self.y + 3.0, 12.0, self.ink(), label);
+        let mut x = self.content.left() + 96.0;
+        let mut clicked = None;
+        for (index, (name, active)) in options.iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(x, self.y), vec2(64.0, 24.0));
+            let fill = if *active { self.t.palette.accent_soft } else { self.t.palette.bg_subtle };
+            self.painter.rect_filled(rect, theme::corner(6.0), theme::color(fill));
+            let color = if *active { theme::color(self.t.palette.accent_strong) } else { self.muted() };
+            text_center(self.painter, rect.center().x, rect.top() + 4.0, 11.5, color, name);
+            if self
+                .ui
+                .interact(rect, egui::Id::new(("rpiforge-settings-seg", id, index)), egui::Sense::click())
+                .clicked()
+                && !*active
+            {
+                clicked = Some(index);
+            }
+            x += 70.0;
+        }
+        if !hint.is_empty() {
+            text(self.painter, x + 4.0, self.y + 5.0, 10.5, self.faint(), hint);
+        }
+        self.y += 32.0;
+        clicked
+    }
+
+    fn kv(&mut self, key: &str, value: &str) {
+        text_b(self.painter, self.content.left(), self.y, 11.5, self.muted(), key);
+        text(self.painter, self.content.left() + 96.0, self.y, 11.5, self.ink(), value);
+        self.y += 20.0;
+    }
+}
+
+fn section_general(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
+    let dark = matches!(v.t.mode, rpiforge_theme::Mode::Dark);
+    v.title("外观");
+    if v.segmented("主题", "theme", &[("浅色", !dark), ("深色", dark)], "").is_some() {
+        // 换主题要清排版缓存，只有 main 拿得到那个 View：借命令面板的动作通道
+        v.ui.ctx().data_mut(|d| {
+            d.insert_temp(crate::controls::palette_action_id(), Some("theme".to_string()))
+        });
+    }
+    let zoom = v.ui.ctx().zoom_factor();
+    let options = [
+        ("90%", (zoom - 0.9).abs() < 0.01),
+        ("100%", (zoom - 1.0).abs() < 0.01),
+        ("110%", (zoom - 1.1).abs() < 0.01),
+    ];
+    if let Some(index) = v.segmented("界面缩放", "zoom", &options, "") {
+        v.ui.ctx().set_zoom_factor([0.9, 1.0, 1.1][index]);
+    }
+    v.gap("Web 把缩放写进 localStorage；原生壳只保留到本次运行（面板宽度写 session_dir/ui.json，缩放还没写）。");
+    v.y += 4.0;
+
+    v.title("思考强度");
+    if snap.control.levels.is_empty() {
+        v.para("内核还没回读可用档位（未连接）。", 11.5, v.faint());
+    } else {
+        let levels: Vec<String> = snap.control.levels.iter().cloned().collect();
+        let mut x = v.content.left();
+        for (index, level) in levels.iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(x, v.y), vec2(52.0, 24.0));
+            let active = snap.control.thinking == *level;
+            let fill = if active { v.t.palette.accent_soft } else { v.t.palette.bg_subtle };
+            v.painter.rect_filled(rect, theme::corner(6.0), theme::color(fill));
+            let color = if active { theme::color(v.t.palette.accent_strong) } else { v.muted() };
+            text_center(v.painter, rect.center().x, rect.top() + 4.0, 11.0, color, level);
+            if v.ui.interact(rect, egui::Id::new(("rpiforge-settings-level", index)), egui::Sense::click()).clicked() {
+                if let Some(handle) = handle {
+                    handle.set_thinking(level.clone());
+                }
+            }
+            x += 58.0;
+            if x + 52.0 > v.content.right() {
+                x = v.content.left();
+                v.y += 30.0;
+            }
+        }
+        v.y += 32.0;
+        let now = if snap.control.thinking.is_empty() { "未知" } else { snap.control.thinking.as_str() };
+        v.para(&format!("当前：{now}（值以内核 get_state 回读为准）"), 11.0, v.faint());
+    }
+    v.y += 4.0;
+
+    v.title("输入");
+    v.kv("Enter", "发送（Shift+Enter 换行）");
+    v.gap("Web 可选「Enter 打断 / 排队」，排队要内核支持消息队列；v0.36.0 没有队列命令，本机固定打断式。");
+    v.title("语言");
+    v.kv("当前", "中文（原生壳硬编码）");
+    v.gap("Web 有 系统 / 简体中文 / English 三档（i18n 字典）；原生壳文案写死在代码里，换语言得先把文案抽成字典。");
+}
+
+fn section_models(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
+    let current = snap
+        .control
+        .model
+        .as_ref()
+        .map(|m| format!("{} · {}", m.provider.clone().unwrap_or_else(|| "-".to_string()), m.name))
+        .unwrap_or_else(|| "未连接".to_string());
+    v.kv("当前模型", &current);
+    let thinking = if snap.control.thinking.is_empty() { "未知" } else { snap.control.thinking.as_str() };
+    v.kv("思考强度", thinking);
+    v.y += 6.0;
+    v.title("内核声明的模型");
+    if snap.control.models.is_empty() {
+        v.para("内核还没回读模型表（未连接或凭据缺失）。", 11.5, v.faint());
+    } else {
+        let models: Vec<_> = snap.control.models.iter().cloned().collect();
+        let mut provider = String::new();
+        for (index, model) in models.iter().enumerate() {
+            if model.provider != provider {
+                provider = model.provider.clone();
+                v.y += 4.0;
+                text(v.painter, v.content.left(), v.y, 10.5, v.faint(), &provider);
+                v.y += 16.0;
+            }
+            let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 24.0));
+            let active = snap
+                .control
+                .model
+                .as_ref()
+                .map(|m| m.model == model.model_id)
+                .unwrap_or(false);
+            if active {
+                v.painter.rect_filled(row, theme::corner(6.0), theme::color(v.t.palette.bg_selected));
+            }
+            let color = if active { theme::color(v.t.palette.accent_strong) } else { v.ink() };
+            text(v.painter, row.left() + 8.0, row.top() + 4.0, 11.5, color, &model.name);
+            text(v.painter, row.left() + 240.0, row.top() + 5.0, 10.5, v.faint(), &model.model_id);
+            if !active
+                && v.ui
+                    .interact(row, egui::Id::new(("rpiforge-settings-model", index)), egui::Sense::click())
+                    .clicked()
+            {
+                if let Some(handle) = handle {
+                    handle.set_model(Some(model.provider.clone()), model.model_id.clone());
+                }
+            }
+            v.y += 26.0;
+        }
+    }
+    v.y += 6.0;
+    v.gap("登录 / 账号体系在 Web 的 agent-host 里；本机凭据由内核自己读配置，壳不改也不存。");
+}
+
+fn section_plugins(v: &mut Cursor, snap: &Snapshot) {
+    v.title("内核包命令（list_package_commands）");
+    if snap.control.package_commands.is_empty() {
+        v.para("内核没装任何包命令。", 11.5, v.faint());
+    } else {
+        for name in snap.control.package_commands.iter() {
+            text(v.painter, v.content.left(), v.y, 11.5, v.ink(), name);
+            v.y += 18.0;
+        }
+    }
+    v.y += 6.0;
+    v.title("壳侧工具");
+    for name in ["desktop_open_url", "desktop_clipboard_read", "desktop_clipboard_write", "desktop_notify"] {
+        text(v.painter, v.content.left(), v.y, 11.5, v.ink(), name);
+        v.y += 18.0;
+    }
+    v.y += 6.0;
+    v.gap("Web 的 Plugins 弹窗能启用 / 停用扩展（写 agent-host 的插件清单）；v0.36.0 内核只有「列包命令」，没有启停命令，所以这里只读。");
+}
+
+fn section_gap(v: &mut Cursor, section: &str) {
+    let (web, here) = match section {
+        "auto" => (
+            "Auto 路由：按任务难度在快模型与强模型之间自动选择，并可设阈值。",
+            "内核 v0.36.0 的 52 条命令里没有路由相关命令，模型只能手动切。",
+        ),
+        "aux" => (
+            "辅助模型：生图、标题生成、决策等轻量任务单独指定小模型。",
+            "内核没有辅助模型概念，也没有生图 / 标题生成命令；会话标题由壳侧 titles.json 覆盖，不经过模型。",
+        ),
+        "scene" => (
+            "场景：私密场景下强制只用本地模型，避免内容出网。",
+            "内核没有场景 / 私密模式命令；本机也没有本地模型托管，切了也没有第二套模型可用。",
+        ),
+        "provider" => (
+            "自定义 Provider：接入 Ollama、自建网关、任意 OpenAI 兼容服务，可测连通性。",
+            "Provider 列表来自内核 get_available_models（只读）。写配置属于内核的配置文件，壳不改内核、也不碰它的配置。",
+        ),
+        "dev" => (
+            "开发环境：检测工具链、配置内置浏览器的访问权限（浏览器自动化）。",
+            "原生壳没有内嵌 webview / 浏览器自动化宿主；桌面工具只做 open_url / 剪贴板 / 通知四个。",
+        ),
+        "extensions" => (
+            "扩展与集成总览：统一管理扩展来源与连接状态。",
+            "内核 v0.36.0 没有扩展清单命令；壳侧只有 list_package_commands 的只读结果（见 Plugins）。",
+        ),
+        "skills" => (
+            "技能库：安装 / 更新技能包，按时装在合适任务上被匹配。",
+            "技能安装要写内核的技能目录并触发重载，属于内核改动范围（本项目铁律：内核零改动），未接。",
+        ),
+        _ => ("未知分区。", "没有对应实现。"),
+    };
+    v.title("Web 侧");
+    v.para(web, 12.0, v.ink());
+    v.y += 4.0;
+    v.title("本机");
+    v.para(here, 12.0, v.muted());
+    v.y += 6.0;
+    v.gap("状态：未接。这里不摆开关——摆了也只会改本地变量，模型那边不会变。");
+}
+
+struct Group {
+    title: &'static str,
+    items: &'static [(&'static str, &'static str)],
+}
+
+const HELP_GROUPS: &[Group] = &[
+    Group {
+        title: "对话与会话",
+        items: &[
+            ("Agent 对话", "描述目标，Pi 会读文件、跑命令并逐步完成；支持 @ 引用文件与拖拽附件。"),
+            ("会话标签", "顶部标签可同时打开多个会话（每个独立运行、独立草稿）。"),
+            ("分支 / Fork", "从任意一条消息开新分支或克隆整段会话，原会话不受影响。"),
+            ("Plan 模式", "只读分析先给计划，确认后再改；工具条第 2 颗按钮。"),
+            ("消息队列", "运行中 Enter 打断并发送，Alt+Enter 入队稍后执行。"),
+        ],
+    },
+    Group {
+        title: "右侧面板",
+        items: &[
+            ("Files", "项目文件树，带 Git 改动标记；点文件浮层查看内容。"),
+            ("Git", "工作区 / 暂存区改动与 diff，可行级暂存与提交。"),
+            ("Browser", "内置浏览器：Agent 可打开页面（原生壳只有外链，没有内嵌 webview）。"),
+            ("Processes / Terminal", "受管进程与终端；原生侧跑一行命令，无 PTY。"),
+            ("Agents / Fleet", "子代理与多代理并行视图（原生侧有 fleet 面板）。"),
+            ("Orchestrator", "拆任务给多个代理并行推进。"),
+        ],
+    },
+    Group {
+        title: "左栏与底部",
+        items: &[
+            ("Plugins", "插件面板：查看扩展与内核包命令（本机只读）。"),
+            ("Agents", "子代理面板：每个子任务的输入、工具调用与产出。"),
+            ("Skills / MCP", "技能库与 MCP 服务（内核无对应命令，未接）。"),
+            ("底部四颗", "插件 / Agents / 设置 / 帮助；设置菜单共 11 项，逐项写着接没接。"),
+        ],
+    },
+    Group {
+        title: "设置项",
+        items: &[
+            ("Models", "选模型、看思考强度支持情况（已接内核）。"),
+            ("Auto / Aux / Provider", "路由、辅助模型、自定义 Provider（内核缺命令，未接）。"),
+            ("Dev / Extensions / Skills", "开发环境、扩展总览、技能库（缺宿主实现，未接）。"),
+            ("状态栏", "引擎状态、模型、权限档、思考强度、Token / 费用 / 工具调用。"),
+        ],
+    },
+];
+
+fn section_help(v: &mut Cursor) {
+    for group in HELP_GROUPS {
+        v.title(group.title);
+        for (name, desc) in group.items {
+            text_b(v.painter, v.content.left(), v.y, 11.5, v.ink(), name);
+            v.y += 16.0;
+            v.para(desc, 11.0, v.faint());
+        }
+        v.y += 6.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SECTIONS;
+
+    #[test]
+    fn 设置菜单是_web_的十一项且顺序一致() {
+        let ids: Vec<&str> = SECTIONS.iter().map(|s| s.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "general",
+                "models",
+                "auto",
+                "aux",
+                "scene",
+                "provider",
+                "plugins",
+                "dev",
+                "extensions",
+                "skills",
+                "help"
+            ]
+        );
+    }
+
+    #[test]
+    fn 每项都有标签与说明() {
+        for section in SECTIONS {
+            assert!(!section.label.is_empty());
+            assert!(!section.hint.is_empty());
+        }
+    }
+}

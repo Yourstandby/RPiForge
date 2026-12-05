@@ -739,64 +739,15 @@ pub fn draw(
                 }
             }
 
-            // 设置菜单（Web 是 absolute bottom-full 的 material-popover）：这里只列壳侧真能做的，
-            // 不摆空壳——General/Models/Auto/… 那 11 项要设置弹窗，内核 v0.36.0 没有对应命令。
-            if ui.ctx().data(|d| d.get_temp::<bool>(settings_key)).unwrap_or(false) {
-                let items: [(&str, &str); 4] = [
-                    ("theme", "切换浅色 / 深色主题"),
-                    ("export", "导出当前会话（Markdown）"),
-                    ("new", "新建会话"),
-                    ("compact", "压缩上下文"),
-                ];
-                let height = items.len() as f32 * 26.0 + 12.0 + 18.0;
-                let menu = Rect::from_min_size(pos2(8.0, 836.0 - height), vec2(243.0, height));
-                soft_shadow(&painter, menu, 12.0, 4.0, 10.0, 2);
-                painter.rect_filled(menu, theme::corner(10.0), theme::color(p.bg_elevated));
-                painter.rect_stroke(
-                    menu,
-                    theme::corner(10.0),
-                    egui::Stroke::new(1.0, theme::color(p.border)),
-                    egui::StrokeKind::Inside,
-                );
-                for (index, (action, label)) in items.iter().enumerate() {
-                    let row = Rect::from_min_size(
-                        pos2(menu.left() + 6.0, menu.top() + 6.0 + index as f32 * 26.0),
-                        vec2(menu.width() - 12.0, 26.0),
-                    );
-                    if hover_pos.map(|pos| row.contains(pos)).unwrap_or(false) {
-                        painter.rect_filled(row, theme::corner(6.0), theme::color(p.bg_hover));
-                    }
-                    text(&painter, row.left() + 8.0, row.top() + 6.0, 12.0, ink, label);
-                    if ui.interact(row, egui::Id::new(("footer-settings-item", index)), egui::Sense::click()).clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(settings_key, false));
-                        match *action {
-                            "export" => {
-                                // 与 Ctrl+E 同一条通道：写盘在后台线程，回执走 toast
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(crate::controls::palette_action_id(), Some("export".to_string()))
-                                });
-                            }
-                            "compact" => {
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(crate::controls::palette_action_id(), Some("compact".to_string()))
-                                });
-                            }
-                            _ => {
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(crate::controls::palette_action_id(), Some((*action).to_string()))
-                                });
-                            }
-                        }
-                    }
-                }
-                text(
-                    &painter,
-                    menu.left() + 12.0,
-                    menu.bottom() - 16.0,
-                    10.0,
-                    faint,
-                    "设置弹窗（General/Models/…）本机未实现，这里只列壳侧能做的",
-                );
+            // 设置菜单：11 项，与 Web 的 settingsMenu 完全一致（内容在 settings.rs）。
+            // 弹窗一开就收菜单，否则菜单会盖在遮罩下面。
+            let menu_open = ui.ctx().data(|d| d.get_temp::<bool>(settings_key)).unwrap_or(false)
+                && !crate::settings::is_open(ui.ctx());
+            if menu_open {
+                crate::settings::menu(ui, &painter, t, hover_pos, 836.0);
+            }
+            if crate::settings::is_open(ui.ctx()) {
+                ui.ctx().data_mut(|d| d.insert_temp(settings_key, false));
             }
 
             // ---- 右：面板 475×844 @x845 ----
