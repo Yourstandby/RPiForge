@@ -205,6 +205,131 @@ pub fn private_block(private: bool, provider: Option<&str>, known: &[ProviderInf
     }
 }
 
+
+// ---- provider 连通性（真连一次，不猜） ----
+
+use std::collections::{HashMap, HashSet};
+
+static PROBES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static PROBE_BUSY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// 最近一次探测结果（"可达：N 个模型" / "不可达：具体原因"）
+pub fn probe_result(id: &str) -> Option<String> {
+    PROBES.lock().ok()?.as_ref()?.get(id).cloned()
+}
+
+/// 后台线程真连一次；同一个 provider 已有探测在跑就不重复起
+pub fn probe_async(id: String) -> bool {
+    {
+        let Ok(mut busy) = PROBE_BUSY.lock() else {
+            return false;
+        };
+        let set = busy.get_or_insert_with(HashSet::new);
+        if !set.insert(id.clone()) {
+            return false;
+        }
+    }
+    if let Ok(mut slot) = PROBES.lock() {
+        slot.get_or_insert_with(HashMap::new).remove(&id);
+    }
+    let task_id = id.clone();
+    let spawned = std::thread::Builder::new()
+        .name("rpiforge-provider-probe".into())
+        .spawn(move || {
+            let result = match probe(&task_id) {
+                Ok(text) => text,
+                Err(error) => format!("不可达：{error}"),
+            };
+            if let Ok(mut slot) = PROBES.lock() {
+                slot.get_or_insert_with(HashMap::new).insert(task_id.clone(), result);
+            }
+            if let Ok(mut busy) = PROBE_BUSY.lock() {
+                if let Some(set) = busy.as_mut() {
+                    set.remove(&task_id);
+                }
+            }
+        });
+    if spawned.is_err() {
+        if let Ok(mut busy) = PROBE_BUSY.lock() {
+            if let Some(set) = busy.as_mut() {
+                set.remove(&id);
+            }
+        }
+        return false;
+    }
+    true
+}
+
+/// 真连一次：GET <baseUrl>/models，3 秒连接超时、8 秒读超时。只支持 http://（不引 TLS 栈）。
+pub fn probe(id: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let (base, key) = provider_auth(id).ok_or_else(|| format!("{id} 不在 models.json 的 provider 表里"))?;
+    let rest = base.trim();
+    let http = rest
+        .strip_prefix("http://")
+        .ok_or_else(|| "只测 http:// 端点（https 要 TLS 栈，本机没引）".to_string())?;
+    let authority = http.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("baseUrl 里没有主机".to_string());
+    }
+    let tail = http[authority.len()..].trim_end_matches('/');
+    let path = format!("{tail}/models");
+    let address = if let Ok(addr) = authority.parse::<std::net::SocketAddr>() {
+        addr
+    } else {
+        authority
+            .to_socket_addrs()
+            .map_err(|error| format!("解析 {authority} 失败：{error}"))?
+            .next()
+            .ok_or_else(|| format!("解析 {authority} 没有地址"))?
+    };
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
+        .map_err(|error| format!("连不上 {authority}：{error}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).map_err(|e| e.to_string())?;
+    parse_models_response(&response)
+}
+
+/// 从 /models 的响应里读状态码与模型条数（chunked 也吃）
+pub fn parse_models_response(response: &str) -> Result<String, String> {
+    let status = response
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("");
+    if status.is_empty() {
+        return Err("没有回包".to_string());
+    }
+    if status != "200" {
+        return Err(format!("HTTP {status}"));
+    }
+    let (headers, body) = match response.split_once("\r\n\r\n") {
+        Some((headers, body)) => (headers, body),
+        None => ("", ""),
+    };
+    let body = if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        crate::auxmodel::dechunk(body)
+    } else {
+        body.to_string()
+    };
+    let start = body.find('{').ok_or_else(|| "回包里没有 JSON".to_string())?;
+    let value: Value = serde_json::from_str(&body[start..]).map_err(|e| format!("回包解析失败：{e}"))?;
+    let count = value
+        .get("data")
+        .and_then(|v| v.as_array())
+        .map(|list| list.len())
+        .or_else(|| value.get("models").and_then(|v| v.as_array()).map(|list| list.len()))
+        .unwrap_or(0);
+    Ok(format!("可达：{count} 个模型"))
+}
+
 // ---- 技能库 ----
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,6 +616,23 @@ mod tests {
         assert!(private_block(true, Some("cloud"), &known).unwrap().contains("公网"));
         assert!(private_block(true, None, &known).unwrap().contains("没带 provider"));
         assert!(private_block(true, Some("ghost"), &known).unwrap().contains("不在 models.json"));
+    }
+
+    #[test]
+    fn 解析_models_响应读状态码与条数() {
+        let body = "{\"data\":[{\"id\":\"a\"},{\"id\":\"b\"}]}";
+        let ok = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+        assert_eq!(parse_models_response(&ok).unwrap(), "可达：2 个模型");
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        );
+        assert_eq!(parse_models_response(&chunked).unwrap(), "可达：2 个模型");
+        assert_eq!(
+            parse_models_response("HTTP/1.1 401 Unauthorized\r\n\r\n{}").unwrap_err(),
+            "HTTP 401"
+        );
+        assert_eq!(parse_models_response("").unwrap_err(), "没有回包");
     }
 
     #[test]

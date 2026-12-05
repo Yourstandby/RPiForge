@@ -74,6 +74,8 @@ struct Args {
     settings: Option<String>,
     /// 联调入口：用配置好的辅助模型生成一条标题并打印
     aux_title: Option<String>,
+    /// 联调入口：测某个 provider 的连通性（GET <baseUrl>/models）
+    probe: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
     /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
@@ -99,6 +101,7 @@ fn parse_args() -> Args {
         selftest: false,
         settings: None,
         aux_title: None,
+        probe: None,
         fleet_smoke: false,
         where_kernel: false,
     };
@@ -165,6 +168,10 @@ fn parse_args() -> Args {
             }
             "--aux-title" => {
                 args.aux_title = value;
+                i += 2;
+            }
+            "--probe" => {
+                args.probe = value;
                 i += 2;
             }
             "--fleet-smoke" => {
@@ -1023,6 +1030,15 @@ fn main() -> eframe::Result {
     }
     if args.journal {
         println!("命令日志：{}", journal::summarize(&session_dir));
+        return Ok(());
+    }
+
+    // 联调入口：测 provider 连通性（真连一次 <baseUrl>/models）
+    if let Some(id) = args.probe.clone() {
+        match envprobe::probe(&id) {
+            Ok(text) => println!("{id}: {text}"),
+            Err(error) => eprintln!("{id}: 不可达：{error}"),
+        }
         return Ok(());
     }
 

@@ -885,9 +885,34 @@ fn section_provider(v: &mut Cursor, snap: &Snapshot) {
             } else {
                 ("公网", theme::color(v.t.palette.danger))
             };
-            text(v.painter, row.right() - 132.0, row.top() + 5.0, 10.5, color, tag);
-            text(v.painter, row.right() - 68.0, row.top() + 5.0, 10.5, v.faint(), &format!("{} 模型", info.models));
-            v.y += 28.0;
+            text(v.painter, row.right() - 176.0, row.top() + 5.0, 10.5, color, tag);
+            text(v.painter, row.right() - 116.0, row.top() + 5.0, 10.5, v.faint(), &format!("{} 模型", info.models));
+            // 测连通性：真连一次 <baseUrl>/models（后台线程，界面不等网络）
+            let btn = Rect::from_min_size(pos2(row.right() - 56.0, row.top() + 3.0), vec2(48.0, 17.0));
+            let hover = v
+                .ui
+                .input(|i| i.pointer.hover_pos())
+                .map(|pos| btn.contains(pos))
+                .unwrap_or(false);
+            let fill = if hover { v.t.palette.bg_hover } else { v.t.palette.bg_subtle };
+            v.painter.rect_filled(btn, theme::corner(5.0), theme::color(fill));
+            text_center(v.painter, btn.center().x, btn.top() + 1.0, 10.0, v.muted(), "测试");
+            if v.ui
+                .interact(btn, egui::Id::new(("rpiforge-settings-probe", &info.id)), egui::Sense::click())
+                .clicked()
+            {
+                crate::envprobe::probe_async(info.id.clone());
+            }
+            v.y += 26.0;
+            if let Some(result) = crate::envprobe::probe_result(&info.id) {
+                let color = if result.starts_with("可达") {
+                    v.muted()
+                } else {
+                    theme::color(v.t.palette.danger)
+                };
+                v.para(&result, 10.0, color);
+            }
+            v.y += 2.0;
         }
     }
     v.y += 4.0;
