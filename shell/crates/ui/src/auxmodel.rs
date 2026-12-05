@@ -3,12 +3,9 @@
 //! 内核 v0.36.0 没有「生成标题」命令，壳的标题原本靠首条消息截断（titles.json 覆盖）。
 //! 这里补的是 Web 侧 Aux 的一条真实用途：拿辅助模型把首条需求压成一行标题。
 //!
-//! 传输刻意写死成 \`http://\`：本机的 provider（127.0.0.1:8081 / 192.168.1.227:18080）都是明文 HTTP，
-//! 而 https 要 TLS 栈——为了一条标题引入整个 TLS 依赖不值得，界面如实写「只支持 http 端点」，
-//! 不做点了没反应的假支持。请求在后台线程里跑，绝不在绘制线程等网络。
+//! HTTP 走 reqwest（blocking + rustls）：http 与 https 端点都能用，跟 Web 侧支持的
+//! OpenAI 兼容服务完全一致。请求在后台线程里跑，绝不在绘制线程等网络。
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -59,100 +56,75 @@ pub fn request_body(model_id: &str, prompt: &str) -> serde_json::Value {
     })
 }
 
-/// HTTP/1.1 请求串（\`Host\` 取 baseUrl 的 authority）
-pub fn request_text(host: &str, path: &str, api_key: &str, body: &str) -> String {
-    format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: Bearer {api_key}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}",
-        len = body.len()
-    )
+/// 拼出完整 URL（http / https 都行，末尾斜杠归一）
+pub fn completions_url(base_url: &str) -> String {
+    format!("{}/chat/completions", base_url.trim().trim_end_matches('/'))
 }
 
-/// 把 baseUrl 拆成 (host:port, path)，只认 http://
-pub fn endpoint(base_url: &str) -> Option<(String, String)> {
-    let rest = base_url.trim().strip_prefix("http://")?;
-    let authority = rest.split('/').next()?.to_string();
-    if authority.is_empty() {
-        return None;
-    }
-    let path = rest[authority.len()..].trim_end_matches('/');
-    let path = if path.is_empty() { String::new() } else { path.to_string() };
-    Some((authority, format!("{path}/chat/completions")))
-}
-
-/// 从响应里取 models 的正文：跳过头、处理 chunked、取第一个 JSON 的 choices[0].message.content
-pub fn parse_content(response: &str) -> Option<String> {
-    let (headers, body) = match response.split_once("\r\n\r\n") {
-        Some((headers, body)) => (headers, body),
-        None => ("", response),
-    };
-    let body = if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        dechunk(body)
+/// 网络错误翻成人话：超时 / 连不上 / 其它
+pub fn friendly(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "请求超时".to_string()
+    } else if error.is_connect() {
+        format!("连不上：{error}")
+    } else if error.is_decode() {
+        format!("回包解不开：{error}")
     } else {
-        body.to_string()
-    };
+        error.to_string()
+    }
+}
+
+/// 从响应体里取 choices[0].message.content（reqwest 已解压/解码，不含 chunked 头）
+pub fn parse_content(body: &str) -> Option<String> {
     let start = body.find('{')?;
     let value: serde_json::Value = serde_json::from_str(&body[start..]).ok()?;
-    let content = value
-        .get("choices")?
-        .get(0)?
-        .get("message")?
-        .get("content")?
-        .as_str()?
-        .to_string();
-    Some(content)
-}
-
-/// chunked 解包（够用就行：十六进制长度行 + 数据块，长度 0 结束）
-pub fn dechunk(body: &str) -> String {
-    let mut out = String::new();
-    let mut rest = body;
-    loop {
-        let Some((line, tail)) = rest.split_once("\r\n") else {
-            break;
-        };
-        let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).unwrap_or(0);
-        if size == 0 || tail.len() < size {
-            out.push_str(&tail[..tail.len().min(size)]);
-            break;
-        }
-        out.push_str(&tail[..size]);
-        rest = tail[size..].trim_start_matches("\r\n");
-    }
-    out
+    value.get("choices")?.get(0)?.get("message")?.get("content")?.as_str().map(str::to_string)
 }
 
 /// 模型给的东西压成一行标题：去引号、去「标题：」前缀、折叠空白、按字符截断
 pub fn tidy_title(raw: &str) -> String {
-    let line = raw
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    let line = line.trim_matches(|c: char| c == '"' || c == '\'' || c == '「' || c == '」' || c == '：' || c == ':');
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    let line = line.trim_matches(|c: char| {
+        c == '"' || c == '\'' || c == '「' || c == '」' || c == '：' || c == ':'
+    });
     let line = line.trim_start_matches("标题").trim_start_matches('：').trim_start_matches(':').trim();
     let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.chars().take(TITLE_CHARS).collect()
 }
 
-/// 真的发一次请求（后台线程里调）。超时 20 秒，失败照实返回原因。
-pub fn fetch_title(base_url: &str, api_key: &str, model_id: &str, prompt: &str) -> Result<String, String> {
-    let (authority, path) = endpoint(base_url).ok_or_else(|| "辅助模型端点不是 http:// （https 需要 TLS 栈，本机未支持）".to_string())?;
-    let body = request_body(model_id, prompt).to_string();
-    let request = request_text(&authority, &path, api_key, &body);
-    let mut stream = TcpStream::connect(&authority).map_err(|e| format!("连不上 {authority}：{e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(20))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
-    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).map_err(|e| e.to_string())?;
-    let content = parse_content(&response).ok_or_else(|| {
-        let head: String = response.lines().take(3).collect::<Vec<_>>().join(" / ");
-        if head.is_empty() {
-            "辅助模型没有回包".to_string()
-        } else {
-            format!("辅助模型回包看不懂：{head}")
-        }
-    })?;
+/// 真的发一次请求（后台线程里调）。超时 30 秒，失败照实返回原因。
+pub fn fetch_title(
+    base_url: &str,
+    api_key: &str,
+    model_id: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    if base_url.trim().is_empty() {
+        return Err("provider 没有 baseUrl".to_string());
+    }
+    // no_proxy：本地 / 内网 provider 不该走系统代理（否则代理一拒就变成「连不上」，
+    // 把「模型服务没开」误报成「网络有问题」——踩过）。
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .no_proxy()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut request = client.post(completions_url(base_url)).json(&request_body(model_id, prompt));
+    if !api_key.is_empty() {
+        request = request.bearer_auth(api_key);
+    }
+    let response = request.send().map_err(|error| friendly(&error))?;
+    let status = response.status();
+    let body = response.text().map_err(|error| friendly(&error))?;
+    if !status.is_success() {
+        let first = body.lines().next().unwrap_or("").chars().take(120).collect::<String>();
+        return Err(format!("HTTP {}：{first}", status.as_u16()));
+    }
+    let content = parse_content(&body).unwrap_or_else(|| {
+        let head: String = body.chars().take(120).collect();
+        format!("回包看不懂：{head}")
+    });
     let title = tidy_title(&content);
     if title.is_empty() {
         Err("辅助模型给了空标题".to_string())
@@ -198,36 +170,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 端点只认_http_并拼出_completions_路径() {
+    fn 拼_url_归一末尾斜杠() {
         assert_eq!(
-            endpoint("http://127.0.0.1:8081/v1"),
-            Some(("127.0.0.1:8081".to_string(), "/v1/chat/completions".to_string()))
+            completions_url("http://127.0.0.1:8081/v1"),
+            "http://127.0.0.1:8081/v1/chat/completions"
         );
         assert_eq!(
-            endpoint("http://192.168.1.227:18080/v1/"),
-            Some(("192.168.1.227:18080".to_string(), "/v1/chat/completions".to_string()))
+            completions_url("https://api.deepseek.com/v1/"),
+            "https://api.deepseek.com/v1/chat/completions"
         );
-        assert!(endpoint("https://api.deepseek.com/v1").is_none());
     }
 
     #[test]
-    fn 请求串带授权与长度() {
-        let body = request_body("m1", "重构登录").to_string();
-        let text = request_text("127.0.0.1:8081", "/v1/chat/completions", "k-1", &body);
-        assert!(text.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
-        assert!(text.contains("Host: 127.0.0.1:8081\r\n"));
-        assert!(text.contains("Authorization: Bearer k-1\r\n"));
-        assert!(text.contains(&format!("Content-Length: {}\r\n", body.len())));
+    fn 请求体带模型与指令() {
+        let body = request_body("m1", "重构登录");
+        assert_eq!(body["model"], "m1");
+        assert_eq!(body["stream"], false);
+        assert!(body["messages"][0]["content"].as_str().unwrap().contains("重构登录"));
     }
 
     #[test]
-    fn 解析_chunked_响应拿到正文() {
+    fn 解析响应拿到正文() {
         let body = "{\"choices\":[{\"message\":{\"content\":\"修登录\"}}]}";
-        let chunked = format!("{:x}\r\n{}\r\n0\r\n\r\n", body.len(), body);
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{chunked}"
-        );
-        assert_eq!(parse_content(&response).as_deref(), Some("修登录"));
+        assert_eq!(parse_content(body).as_deref(), Some("修登录"));
+        assert!(parse_content("{\"error\":\"x\"}").is_none());
+        assert!(parse_content("not json").is_none());
     }
 
     #[test]

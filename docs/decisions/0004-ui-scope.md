@@ -32,11 +32,11 @@
 | orchestrator 标签 | **已接**：worker 真实状态 + 每行「合并」（`git merge --no-ff`；工作区不干净就拒；冲突 abort 并列出文件）+ worktree 实况 | 合并只做整分支三方合并，没有「按文件挑拣」；不依赖 orchestrator crate 的命令行 |
 | plugins 标签 | 已列出内核包命令（`list_package_commands`，探测为空）+ 壳的四个桌面工具 | 调用包命令的入口没做（要权限档 + 确认）；装包后才有的内容 |
 | 设置 · Scene（场景） | **已接**：常规 / 私密开关写 `ui.json`；私密是真闸门——runtime 切模型时拿 `models.json` 里真实的 provider 表核对，公网或表里没有的 provider 一律不下发，原因写进状态行 | 闸门只管壳能拦的那条出口（主对话模型）；Auto/生图/决策三条通道本机不存在，界面上标「未接」而不是画假开关 |
-| 设置 · Provider | **已接**：读内核自己那份 `~/.rpi/agent/models.json`，列出 provider / baseUrl / 本地或公网 / 模型数 | 只读。壳不写内核配置（写了也得重启内核才生效），测连通性以内核启动结果为准 |
+| 设置 · Provider | **已接**：读内核自己那份 `~/.rpi/agent/models.json`，列出 provider / baseUrl / 本地或公网 / 模型数；每行「测试」真连 `GET <baseUrl>/models`（http / https 都行） | 只读。壳不写内核配置（写了也得重启内核才生效） |
 | 设置 · Skills | **已接**：扫四个技能根目录（`~/.agents/skills`、`~/.rpi/skills`、项目侧两份），带 `SKILL.md` 才算，取 head 的名字与描述 | 只读。安装 / 停用要写这些目录并让内核重载技能表，属于内核改动 |
 | 设置 · Dev | **已接**：工具链走真实进程探测（node/pnpm/cargo/rustc/git/python，后台线程 + 5 分钟缓存，「重新检测」可刷新） | 内置浏览器两颗权限开关仍是未接：没有 webview 与浏览器自动化宿主 |
 | 设置 · Auto 路由 | **已接（壳侧规则）**：快档 / 强档两套模型；发送前按「≥240 字」或「命中复杂词表」决定 set_model，状态行写理由 | 规则是壳的，不是模型难度判定；两档没配齐就不干预 |
-| 设置 · Aux 辅助模型 | **已接（仅标题）**：OpenAI 兼容 `/chat/completions` 给会话起标题，后台线程发，结果写 `titles.json`；开着就一轮跑完自动起一次（每会话一次），也可手点 | 只支持 `http://` 端点（不引 TLS 栈）；生图 / 决策两条通道本机没有 |
+| 设置 · Aux 辅助模型 | **已接（仅标题）**：OpenAI 兼容 `/chat/completions` 给会话起标题，后台线程发，结果写 `titles.json`；开着就一轮跑完自动起一次（每会话一次），也可手点 | 生图 / 决策两条通道本机没有 |
 | 设置 · Plugins | **已接**：`list_package_commands` 的每一行可点，走内核 `invoke_package_command`（它渲染成 prompt 再跑一轮） | 包的安装 / 启停归内核，壳不装不卸 |
 | 设置 · Extensions | **已接**：内核扩展目录的真实内容 + `extension_ui_request` 的 notify 折成通知 | 其它 method 只在状态行记名字；扩展加载归内核 |
 | 消息队列 | **已接**：Composer 的 Alt+Enter 走内核 `queue_message`（deliverAs=nextTurn），不打断当前这一轮 | 队列只能等本轮结束；停止仍走 abort |

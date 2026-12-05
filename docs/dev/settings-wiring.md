@@ -11,9 +11,9 @@
 | General | 已接 | 主题切换、界面缩放（写 `ui.json`，重启沿用）、思考档位（内核 `get_available_thinking_levels`/`set_thinking_level`）、完成提示音、文件权限三档（`configure_file_io`）、**Enter 行为偏好**（发送 / 排队，写 `ui.json`；Alt+Enter 永远取反；排队走内核 `queue_message`） | 语言只有中文（文案写死在代码里，要换语言得先抽字典）；「隐藏思考过程」「显示图片」没有对应通道 |
 | Models | 已接（只读 + 切换） | 当前模型 / 思考档位来自内核 `get_state`；模型表 `get_available_models`；点行 `set_model` | 登录 / 账号体系在 Web 的 agent-host，内核凭据由它自己读 `models.json` |
 | Auto | 已接（壳侧规则） | 快档 / 强档两套模型存 `ui.json`；发送前按「≥240 字 / 命中复杂词表」决定 `set_model`，状态行写理由；私密模式下目标 provider 非本地就整条跳过 | 规则是壳的启发式，不是模型难度判定；Web 侧由服务端路由 |
-| Aux | 已接（仅标题） | 两条路：① 开着一轮跑完自动起标题（每会话只试一次，已重命名的不动）；② 分区里手点「用辅助模型生成」。都走 OpenAI 兼容 `/chat/completions`（后台线程），结果写壳侧 `titles.json` 并进通知中心；`--aux-title` 可脱离界面联调 | 只支持 `http://` 端点（不引 TLS 栈）；生图 / 决策两条通道本机没有 |
+| Aux | 已接（仅标题） | 两条路：① 开着一轮跑完自动起标题（每会话只试一次，已重命名的不动）；② 分区里手点「用辅助模型生成」。都走 OpenAI 兼容 `/chat/completions`（reqwest + rustls，http / https 都支持；`no_proxy` 免得代理把本地服务误报成连不上；后台线程），结果写壳侧 `titles.json` 并进通知中心；`--aux-title` 可脱离界面联调 | 生图 / 决策两条通道本机没有 |
 | Scene | 已接（真闸门） | 常规 / 私密写 `ui.json`；私密时 runtime 的 `set_model` 拿 `models.json` 真实 provider 表核对，公网或表里没有的一律不下发；Auto 两档同样受闸门约束 | 生图 / 决策通道不存在（标未接，不算漏洞） |
-| Provider | 已接（只读 + 连通性） | 读内核自己的 `~/.rpi/agent/models.json`：provider / baseUrl / 本地或公网 / 模型数；每行「测试」真连一次 `GET <baseUrl>/models`（3 秒连接超时，结果就地显示）；`--probe <id>` 可脱离界面联调 | 壳不写内核配置（写它也不会即时生效）；https 端点不测（要 TLS 栈） |
+| Provider | 已接（只读 + 连通性） | 读内核自己的 `~/.rpi/agent/models.json`：provider / baseUrl / 本地或公网 / 模型数；每行「测试」真连一次 `GET <baseUrl>/models`（3 秒连接超时，结果就地显示）；`--probe <id>` 可脱离界面联调 | 壳不写内核配置（写它也不会即时生效） |
 | Plugins | 已接 | `list_package_commands` 的每一行可点，走 `invoke_package_command`（内核渲染成 prompt 再跑一轮） | 包的安装 / 启停归内核 |
 | Dev | 已接 | 工具链版本（node / pnpm / cargo / rustc / git / python），后台线程探测 + 5 分钟缓存 + 重新检测 | 内置浏览器的读取 / 交互两颗开关：没有 webview 与浏览器自动化宿主 |
 | Extensions | 已接 | 两个扩展目录的真实内容 + `extension_ui_request` 的 `notify` 折成通知（与 Web remote/session.rs 同语义） | 其它 method 只在状态行记名字；扩展加载归内核 |

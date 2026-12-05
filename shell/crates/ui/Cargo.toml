@@ -12,3 +12,4 @@ tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt
 eframe = "0.38.0"
 egui = "0.38.0"
 png = "0.17"
+reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "rustls-tls"] }

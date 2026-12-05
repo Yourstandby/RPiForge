@@ -22,8 +22,8 @@
       "verify": []
     },
     {
-      "name": "https-aux",
-      "brief": "辅助模型的 https 端点（现在只有 http://）：要引 TLS 栈（rustls + webpki-roots）或复用 reqwest。",
+      "name": "i18n",
+      "brief": "界面语言（系统 / 简中 / English）：壳的文案全写死在代码里，要先抽成字典再谈切换。",
       "verify": []
     }
   ]

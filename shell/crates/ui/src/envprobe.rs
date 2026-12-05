@@ -260,67 +260,39 @@ pub fn probe_async(id: String) -> bool {
     true
 }
 
-/// 真连一次：GET <baseUrl>/models，3 秒连接超时、8 秒读超时。只支持 http://（不引 TLS 栈）。
+/// 真连一次：GET <baseUrl>/models（http / https 都行）。3 秒连接超时、8 秒读超时。
 pub fn probe(id: &str) -> Result<String, String> {
-    use std::io::{Read, Write};
-    use std::net::{TcpStream, ToSocketAddrs};
-
-    let (base, key) = provider_auth(id).ok_or_else(|| format!("{id} 不在 models.json 的 provider 表里"))?;
-    let rest = base.trim();
-    let http = rest
-        .strip_prefix("http://")
-        .ok_or_else(|| "只测 http:// 端点（https 要 TLS 栈，本机没引）".to_string())?;
-    let authority = http.split('/').next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("baseUrl 里没有主机".to_string());
+    let (base, key) =
+        provider_auth(id).ok_or_else(|| format!("{id} 不在 models.json 的 provider 表里"))?;
+    if base.trim().is_empty() {
+        return Err("provider 没有 baseUrl".to_string());
     }
-    let tail = http[authority.len()..].trim_end_matches('/');
-    let path = format!("{tail}/models");
-    let address = if let Ok(addr) = authority.parse::<std::net::SocketAddr>() {
-        addr
-    } else {
-        authority
-            .to_socket_addrs()
-            .map_err(|error| format!("解析 {authority} 失败：{error}"))?
-            .next()
-            .ok_or_else(|| format!("解析 {authority} 没有地址"))?
-    };
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
-        .map_err(|error| format!("连不上 {authority}：{error}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(8))).ok();
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {key}\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).map_err(|e| e.to_string())?;
-    parse_models_response(&response)
+    let url = format!("{}/models", base.trim().trim_end_matches('/'));
+    // 同上：探测本地 / 内网 provider 不能走系统代理
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(8))
+        .no_proxy()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut request = client.get(&url);
+    if !key.is_empty() {
+        request = request.bearer_auth(&key);
+    }
+    let response = request.send().map_err(|error| crate::auxmodel::friendly(&error))?;
+    let status = response.status();
+    let body = response.text().map_err(|error| crate::auxmodel::friendly(&error))?;
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    parse_models_body(&body)
 }
 
-/// 从 /models 的响应里读状态码与模型条数（chunked 也吃）
-pub fn parse_models_response(response: &str) -> Result<String, String> {
-    let status = response
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .unwrap_or("");
-    if status.is_empty() {
-        return Err("没有回包".to_string());
-    }
-    if status != "200" {
-        return Err(format!("HTTP {status}"));
-    }
-    let (headers, body) = match response.split_once("\r\n\r\n") {
-        Some((headers, body)) => (headers, body),
-        None => ("", ""),
-    };
-    let body = if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        crate::auxmodel::dechunk(body)
-    } else {
-        body.to_string()
-    };
+/// 从 /models 的响应体里数模型条数（data / models 两种形状都吃）
+pub fn parse_models_body(body: &str) -> Result<String, String> {
     let start = body.find('{').ok_or_else(|| "回包里没有 JSON".to_string())?;
-    let value: Value = serde_json::from_str(&body[start..]).map_err(|e| format!("回包解析失败：{e}"))?;
+    let value: Value =
+        serde_json::from_str(&body[start..]).map_err(|error| format!("回包解析失败：{error}"))?;
     let count = value
         .get("data")
         .and_then(|v| v.as_array())
@@ -619,20 +591,13 @@ mod tests {
     }
 
     #[test]
-    fn 解析_models_响应读状态码与条数() {
-        let body = "{\"data\":[{\"id\":\"a\"},{\"id\":\"b\"}]}";
-        let ok = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
-        assert_eq!(parse_models_response(&ok).unwrap(), "可达：2 个模型");
-        let chunked = format!(
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
-            body.len()
-        );
-        assert_eq!(parse_models_response(&chunked).unwrap(), "可达：2 个模型");
+    fn 解析_models_响应体数条数() {
         assert_eq!(
-            parse_models_response("HTTP/1.1 401 Unauthorized\r\n\r\n{}").unwrap_err(),
-            "HTTP 401"
+            parse_models_body("{\"data\":[{\"id\":\"a\"},{\"id\":\"b\"}]}").unwrap(),
+            "可达：2 个模型"
         );
-        assert_eq!(parse_models_response("").unwrap_err(), "没有回包");
+        assert_eq!(parse_models_body("{\"models\":[{\"id\":\"a\"}]}").unwrap(), "可达：1 个模型");
+        assert!(parse_models_body("not json").is_err());
     }
 
     #[test]
