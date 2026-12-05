@@ -540,18 +540,6 @@ fn section_plugins(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandl
 
 fn section_gap(v: &mut Cursor, section: &str) {
     let (web, here) = match section {
-        "auto" => (
-            "Auto 路由：按任务难度在快模型与强模型之间自动选择，并可设阈值。",
-            "内核 v0.36.0 的 52 条命令里没有路由相关命令，模型只能手动切。",
-        ),
-        "aux" => (
-            "辅助模型：生图、标题生成、决策等轻量任务单独指定小模型。",
-            "内核没有辅助模型概念，也没有生图 / 标题生成命令；会话标题由壳侧 titles.json 覆盖，不经过模型。",
-        ),
-        "extensions" => (
-            "扩展与集成总览：统一管理扩展来源与连接状态。",
-            "内核 v0.36.0 没有扩展清单命令；壳侧只有 list_package_commands 的只读结果（见 Plugins）。",
-        ),
         _ => ("未知分区。", "没有对应实现。"),
     };
     v.title("Web 侧");
@@ -600,13 +588,36 @@ fn section_scene(
         None => (provider.clone().unwrap_or_else(|| "未连接".to_string()), "无法确认 → 拒绝", false),
     };
     v.lane("主对话模型", &detail, if private { status } else { "不限" }, !private || ok);
+    // Auto 的两档也是真通道：私密模式下它必须同样落在本地/内网（发送前会被 main.rs 拦）
+    let auto = snap.control.auto.clone();
+    let lane_of = |model: &Option<crate::auto::ModelRef>| match model {
+        Some(model) => {
+            let local = crate::envprobe::model_provider_local(Some(&model.provider), &known);
+            let status = match local {
+                Some(true) => "本地/内网",
+                Some(false) => "公网 → 跳过",
+                None => "无法确认 → 跳过",
+            };
+            (model.model_id.clone(), status, local == Some(true))
+        }
+        None => ("未配置".to_string(), "未配置", true),
+    };
+    for (name, model) in [("Auto 快档", &auto.fast), ("Auto 强档", &auto.strong)] {
+        let (picked, status, local) = lane_of(model);
+        let state = if !auto.on {
+            "未启用"
+        } else if private {
+            status
+        } else {
+            "不限"
+        };
+        v.lane(name, &picked, state, !auto.on || !private || local);
+    }
     v.lane("文件读写", "壳侧执行，不出网", "通过", true);
-    v.lane("Auto 快档 / 强档", "本机无此通道（见 Auto）", "未接", true);
-    v.lane("生图", "本机无此通道（见 Aux）", "未接", true);
-    v.lane("决策模型", "本机无此通道（见 Aux）", "未接", true);
+    v.lane("生图 / 决策模型", "本机没有这两条通道", "未接", true);
     v.y += 6.0;
     let gate = if private { "开" } else { "关" };
-    v.para(&format!("闸门当前：{gate}。只有「主对话模型」这一条真的会出网且已接，其余四条通道本机不存在——不存在就不算漏洞，也不摆假开关。"), 11.0, v.faint());
+    v.para(&format!("闸门当前：{gate}。真会出网的通道只有三条：主对话模型、Auto 快档、Auto 强档——三条都在这里按 models.json 的真实地址判定，私密模式下指向公网就跳过（发送前拦，不靠自觉）。生图 / 决策本机没有，故标未接。"), 11.0, v.faint());
 }
 
 /// Provider：读内核自己那份 models.json 的真实 provider 表（只读，含本地/内网判定）。

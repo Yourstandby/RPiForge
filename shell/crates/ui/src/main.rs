@@ -651,10 +651,23 @@ impl eframe::App for App {
             // 理由写进状态行——切了哪个模型、为什么切，用户当场能看见
             if let Some(handle) = &self.handle {
                 if let Some((target, reason)) = auto::decide(&self.snap.control.auto, &text) {
-                    handle.set_model(Some(target.provider.clone()), target.model_id.clone());
+                    // 私密场景下 Auto 也得让路：目标 provider 不是本地/内网就整条路由跳过，
+                    // 否则等于绕开 Scene 的闸门把内容发到公网
+                    let blocked = envprobe::private_block(
+                        self.snap.control.scene_private,
+                        Some(target.provider.as_str()),
+                        &self.snap.control.providers,
+                    );
+                    let note = match blocked {
+                        Some(why) => format!("Auto 跳过（{why}），仍用当前模型"),
+                        None => {
+                            handle.set_model(Some(target.provider.clone()), target.model_id.clone());
+                            format!("Auto：{} · {}", target.model_id, reason.label())
+                        }
+                    };
                     if let Some(shared) = &self.shared {
                         if let Ok(mut guard) = shared.lock() {
-                            guard.control.notify(format!("Auto：{} · {}", target.model_id, reason.label()));
+                            guard.control.notify(note);
                         }
                     }
                 }

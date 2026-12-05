@@ -1,0 +1,28 @@
+# 设置十一个分区：接了什么、没接什么
+
+每一条都能在本机跑起来验证（`--settings <分区>` 直接出一帧）：
+
+    cargo run -p rpiforge-ui -- --shot build/tmp/s --settings skills --theme light
+
+判据只有两条：**数据来自磁盘 / 内核 / 真进程**，或者**明说没有**。不摆只改本地变量的假开关。
+
+| 分区 | 状态 | 数据源 / 动作 | 没接的部分与原因 |
+| --- | --- | --- | --- |
+| General | 已接 | 主题切换、界面缩放（写 `ui.json`，重启沿用）、思考档位（内核 `get_available_thinking_levels`/`set_thinking_level`）、完成提示音、文件权限三档（`configure_file_io`）、Enter / Shift+Enter / Alt+Enter（`queue_message`） | 语言只有中文（文案写死在代码里，要换语言得先抽字典） |
+| Models | 已接（只读 + 切换） | 当前模型 / 思考档位来自内核 `get_state`；模型表 `get_available_models`；点行 `set_model` | 登录 / 账号体系在 Web 的 agent-host，内核凭据由它自己读 `models.json` |
+| Auto | 已接（壳侧规则） | 快档 / 强档两套模型存 `ui.json`；发送前按「≥240 字 / 命中复杂词表」决定 `set_model`，状态行写理由；私密模式下目标 provider 非本地就整条跳过 | 规则是壳的启发式，不是模型难度判定；Web 侧由服务端路由 |
+| Aux | 已接（仅标题） | OpenAI 兼容 `/chat/completions` 给会话起标题（后台线程），结果写壳侧 `titles.json` 并进通知中心；`--aux-title` 可脱离界面联调 | 只支持 `http://` 端点（不引 TLS 栈）；生图 / 决策两条通道本机没有 |
+| Scene | 已接（真闸门） | 常规 / 私密写 `ui.json`；私密时 runtime 的 `set_model` 拿 `models.json` 真实 provider 表核对，公网或表里没有的一律不下发；Auto 两档同样受闸门约束 | 生图 / 决策通道不存在（标未接，不算漏洞） |
+| Provider | 已接（只读） | 读内核自己的 `~/.rpi/agent/models.json`：provider / baseUrl / 本地或公网 / 模型数 | 壳不写内核配置；连通性以内核启动结果为准（stderr 原样带回） |
+| Plugins | 已接 | `list_package_commands` 的每一行可点，走 `invoke_package_command`（内核渲染成 prompt 再跑一轮） | 包的安装 / 启停归内核 |
+| Dev | 已接 | 工具链版本（node / pnpm / cargo / rustc / git / python），后台线程探测 + 5 分钟缓存 + 重新检测 | 内置浏览器的读取 / 交互两颗开关：没有 webview 与浏览器自动化宿主 |
+| Extensions | 已接 | 两个扩展目录的真实内容 + `extension_ui_request` 的 `notify` 折成通知（与 Web remote/session.rs 同语义） | 其它 method 只在状态行记名字；扩展加载归内核 |
+| Skills | 已接（只读） | 扫四个技能根目录（`~/.agents/skills`、`~/.rpi/skills`、项目侧两份），带 `SKILL.md` 才算，取 head 的名字与描述 | 安装 / 停用要写目录并让内核重载技能表，属于内核改动 |
+| Help | 已接 | 功能总览卡（与 F1 同一张），文案按实际接线更新 | —— |
+
+## 验证入口
+
+    export CARGO_TARGET_DIR="$PWD/target"     # 本机全局 CARGO_TARGET_DIR 指向别的项目，必须显式覆盖
+    cargo test -p rpiforge-ui                  # 113 项（含端点判定 / SKILL.md 解析 / merg 冲突回滚）
+    ./target/debug/rpiforge-ui.exe --selftest  # 30 个点击目标，菜单与设置分区全覆盖
+    sh scripts/golden.sh check                 # 金图门禁（ssim 1.0000 才算没改坏基线）
