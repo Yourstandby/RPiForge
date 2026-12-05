@@ -72,6 +72,11 @@ pub fn run() -> Result<(), String> {
         ("标签栏：协作", pos2(786.0, 55.0)),
         ("标题栏：主题切换", pos2(1206.0, 18.0)),
         ("标题栏：关闭", pos2(1270.0, 18.0)),
+        // 侧栏底部四颗（DOM: 按钮 32×32 @y840，x=28.59/85.2/141.8/198.39）
+        ("侧栏底：插件", pos2(44.6, 856.0)),
+        ("侧栏底：Agents", pos2(101.2, 856.0)),
+        ("侧栏底：设置", pos2(157.8, 856.0)),
+        ("侧栏底：帮助", pos2(214.4, 856.0)),
     ];
 
     let mut missed: Vec<&str> = Vec::new();
@@ -151,6 +156,9 @@ pub fn run() -> Result<(), String> {
             || o.switch.is_some()
             || o.send.is_some()
             || o.rail.is_some()
+            || o.open_panel.is_some()
+            || o.open_palette
+            || o.toggle_help
             || o.delete.is_some()
             || o.rename.is_some()
             || o.abort

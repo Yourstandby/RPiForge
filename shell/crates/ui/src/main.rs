@@ -659,6 +659,15 @@ impl eframe::App for App {
                             handle.compact();
                         }
                     }
+                    "export" => {
+                        // 与 Ctrl+E 同一条路径（设置菜单也走这里）
+                        let stamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let path = self.session_dir.join("exports").join(format!("session-{stamp}.md"));
+                        self.background.request(bg::Job::Export { path, text: self.snap.to_markdown() });
+                    }
                     "theme" => {
                         self.mode = match self.mode {
                             rpiforge_theme::Mode::Light => rpiforge_theme::Mode::Dark,
@@ -678,6 +687,19 @@ impl eframe::App for App {
         }
         if let Some(index) = outcome.rail {
             self.rail_active = index;
+        }
+        // 侧栏底部四颗：插件 / Agents 面板、设置菜单、帮助卡
+        if let Some(index) = outcome.open_panel {
+            self.rail_active = index;
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-right-panel"), 0u8));
+        }
+        if outcome.open_palette {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-palette-open"), true));
+        }
+        if outcome.toggle_help {
+            let key = egui::Id::new("rpiforge-help");
+            let open: bool = ctx.data(|d| d.get_temp(key)).unwrap_or(false);
+            ctx.data_mut(|d| d.insert_temp(key, !open));
         }
         // 改名/删除都要有回执：静悄悄成功也是「没反馈」
         if outcome.theme_toggle {

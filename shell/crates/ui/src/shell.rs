@@ -202,6 +202,9 @@ pub fn draw(
     let mut delete: Option<std::path::PathBuf> = None;
     let mut rename: Option<(String, String)> = None;
     let mut theme_toggle = false;
+    let mut open_panel: Option<usize> = None;
+    let mut open_palette = false;
+    let mut toggle_help = false;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -688,6 +691,114 @@ pub fn draw(
             composer_abort = outcome.abort;
 
 
+            // ---- 侧栏底部工具行（DOM: 8,840 243×32；四个 32×32 按钮，justify-evenly）----
+            // 与 Web 一一对应：插件面板 / Agents 面板 / 设置菜单 / 快捷键帮助。
+            // 图标本身在 icons.rs 里（x=36.6 / 93.2 / 149.8 / 206.4, y=848），这里只做命中区、
+            // 悬停底与提示，并把点按变成 ShellOutcome。
+            let footer = [
+                (28.59_f32, "插件", "footer-plugins"),
+                (85.2, "Agents", "footer-agents"),
+                (141.8, "设置", "footer-settings"),
+                (198.39, "帮助", "footer-help"),
+            ];
+            let hover_pos = ui.input(|i| i.pointer.hover_pos());
+            let settings_key = egui::Id::new("rpiforge-footer-settings-open");
+            for (x, label, id) in footer {
+                let rect = Rect::from_min_size(pos2(x, 840.0), vec2(32.0, 32.0));
+                let hovered = hover_pos.map(|pos| rect.contains(pos)).unwrap_or(false);
+                if hovered {
+                    painter.rect_filled(rect, theme::corner(8.0), theme::color(p.bg_hover));
+                }
+                if ui.interact(rect, egui::Id::new(id), egui::Sense::click()).clicked() {
+                    match id {
+                        "footer-plugins" => open_panel = Some(10),
+                        "footer-agents" => open_panel = Some(11),
+                        "footer-settings" => {
+                            let open: bool =
+                                ui.ctx().data(|d| d.get_temp(settings_key)).unwrap_or(false);
+                            ui.ctx().data_mut(|d| d.insert_temp(settings_key, !open));
+                        }
+                        _ => toggle_help = true,
+                    }
+                }
+                if hovered {
+                    // Web 用 title 属性；这里画一个 11px 小提示，位置在按钮上方
+                    let width = 20.0 + label.chars().count() as f32 * 11.0;
+                    let tip = Rect::from_min_size(
+                        pos2(rect.center().x - width * 0.5, rect.top() - 27.0),
+                        vec2(width, 21.0),
+                    );
+                    painter.rect_filled(tip, theme::corner(6.0), theme::color(p.bg_elevated));
+                    painter.rect_stroke(
+                        tip,
+                        theme::corner(6.0),
+                        egui::Stroke::new(1.0, soft_line),
+                        egui::StrokeKind::Inside,
+                    );
+                    text_center(&painter, tip.center().x, tip.top() + 4.0, 11.0, ink, label);
+                }
+            }
+
+            // 设置菜单（Web 是 absolute bottom-full 的 material-popover）：这里只列壳侧真能做的，
+            // 不摆空壳——General/Models/Auto/… 那 11 项要设置弹窗，内核 v0.36.0 没有对应命令。
+            if ui.ctx().data(|d| d.get_temp::<bool>(settings_key)).unwrap_or(false) {
+                let items: [(&str, &str); 4] = [
+                    ("theme", "切换浅色 / 深色主题"),
+                    ("export", "导出当前会话（Markdown）"),
+                    ("new", "新建会话"),
+                    ("compact", "压缩上下文"),
+                ];
+                let height = items.len() as f32 * 26.0 + 12.0 + 18.0;
+                let menu = Rect::from_min_size(pos2(8.0, 836.0 - height), vec2(243.0, height));
+                soft_shadow(&painter, menu, 12.0, 4.0, 10.0, 2);
+                painter.rect_filled(menu, theme::corner(10.0), theme::color(p.bg_elevated));
+                painter.rect_stroke(
+                    menu,
+                    theme::corner(10.0),
+                    egui::Stroke::new(1.0, theme::color(p.border)),
+                    egui::StrokeKind::Inside,
+                );
+                for (index, (action, label)) in items.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        pos2(menu.left() + 6.0, menu.top() + 6.0 + index as f32 * 26.0),
+                        vec2(menu.width() - 12.0, 26.0),
+                    );
+                    if hover_pos.map(|pos| row.contains(pos)).unwrap_or(false) {
+                        painter.rect_filled(row, theme::corner(6.0), theme::color(p.bg_hover));
+                    }
+                    text(&painter, row.left() + 8.0, row.top() + 6.0, 12.0, ink, label);
+                    if ui.interact(row, egui::Id::new(("footer-settings-item", index)), egui::Sense::click()).clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(settings_key, false));
+                        match *action {
+                            "export" => {
+                                // 与 Ctrl+E 同一条通道：写盘在后台线程，回执走 toast
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(crate::controls::palette_action_id(), Some("export".to_string()))
+                                });
+                            }
+                            "compact" => {
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(crate::controls::palette_action_id(), Some("compact".to_string()))
+                                });
+                            }
+                            _ => {
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(crate::controls::palette_action_id(), Some((*action).to_string()))
+                                });
+                            }
+                        }
+                    }
+                }
+                text(
+                    &painter,
+                    menu.left() + 12.0,
+                    menu.bottom() - 16.0,
+                    10.0,
+                    faint,
+                    "设置弹窗（General/Models/…）本机未实现，这里只列壳侧能做的",
+                );
+            }
+
             // ---- 右：面板 475×844 @x845 ----
             let right = Rect::from_min_size(pos2(VIEWPORT[0] - right_w, body_top), vec2(right_w, VIEWPORT[1] - body_top));
             fill(&painter, right, surface(t, Surface::Panel));
@@ -989,6 +1100,9 @@ pub fn draw(
         delete,
         rename,
         theme_toggle,
+        open_panel,
+        open_palette,
+        toggle_help,
     }
 }
 
@@ -1011,4 +1125,10 @@ pub struct ShellOutcome {
     pub rename: Option<(String, String)>,
     /// 点了标题栏的主题切换
     pub theme_toggle: bool,
+    /// 侧栏底部「插件 / Agents」按钮：要切到的面板标签号
+    pub open_panel: Option<usize>,
+    /// 设置菜单里点了「打开命令面板」
+    pub open_palette: bool,
+    /// 侧栏底部「帮助」按钮（与 F1 同一张卡）
+    pub toggle_help: bool,
 }
