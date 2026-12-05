@@ -249,6 +249,31 @@ fn keywords(lang: &str) -> &'static [&'static str] {
             "as", "try", "except", "raise", "None", "True", "False", "self", "lambda", "yield",
             "async", "await",
         ],
+        "go" | "golang" => &[
+            "package", "import", "func", "var", "const", "type", "struct", "interface", "map",
+            "chan", "go", "defer", "select", "case", "default", "return", "if", "else", "for",
+            "range", "switch", "break", "continue", "nil", "true", "false",
+        ],
+        "java" | "kotlin" | "kt" => &[
+            "class", "interface", "enum", "public", "private", "protected", "static", "final",
+            "void", "int", "long", "double", "float", "boolean", "char", "String", "new", "return",
+            "if", "else", "for", "while", "switch", "case", "break", "continue", "try", "catch",
+            "finally", "throw", "throws", "extends", "implements", "import", "package", "null",
+            "true", "false", "fun", "val", "var", "when", "object", "data", "suspend",
+        ],
+        "c" | "cpp" | "c++" | "h" | "hpp" | "cc" => &[
+            "include", "define", "ifdef", "ifndef", "endif", "struct", "class", "enum", "union",
+            "typedef", "static", "const", "extern", "void", "int", "long", "double", "float",
+            "char", "unsigned", "signed", "return", "if", "else", "for", "while", "switch",
+            "case", "break", "continue", "sizeof", "namespace", "template", "public", "private",
+            "protected", "virtual", "override", "nullptr", "true", "false", "auto",
+        ],
+        "sql" => &[
+            "select", "from", "where", "insert", "into", "values", "update", "set", "delete",
+            "create", "table", "index", "drop", "alter", "join", "left", "right", "inner", "outer",
+            "on", "group", "by", "order", "having", "limit", "offset", "as", "and", "or", "not",
+            "null", "is", "in", "exists", "union", "all", "distinct", "count", "sum", "avg",
+        ],
         "sh" | "bash" | "shell" | "zsh" => &[
             "if", "then", "else", "fi", "for", "do", "done", "case", "esac", "function", "export",
             "local", "return", "set", "cd", "echo",
@@ -261,6 +286,8 @@ fn keywords(lang: &str) -> &'static [&'static str] {
 #[derive(Default)]
 struct LexState {
     triple: Option<char>,
+    /// C 风格块注释的嵌套深度（Rust 支持嵌套，这里一并支持）
+    block_depth: u32,
 }
 
 /// diff 行的类别（转录区按类别上色：+ 绿、- 红、@@ 灰、其余正文）
@@ -297,6 +324,39 @@ pub fn highlight(body: &str, lang: &str) -> Vec<Vec<Token>> {
         .collect()
 }
 
+/// 续上上一行没闭合的块注释：吃掉到 */ 为止，剩下的接着按正常规则分词
+fn close_block_comment(
+    chars: Vec<char>,
+    words: &[&str],
+    hash_comment: bool,
+    rust_like: bool,
+    python_like: bool,
+    state: &mut LexState,
+) -> Vec<Token> {
+    let mut i = 0;
+    let mut depth = state.block_depth;
+    while i < chars.len() {
+        if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                state.block_depth = 0;
+                let mut out = vec![Token { kind: TokenKind::Comment, text: chars[..i].iter().collect() }];
+                return finish(out, &chars[i..], words, hash_comment, rust_like, python_like, state);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    state.block_depth = depth;
+    vec![Token { kind: TokenKind::Comment, text: chars.iter().collect() }]
+}
+
 fn tokenize_line(
     line: &str,
     words: &[&str],
@@ -306,6 +366,10 @@ fn tokenize_line(
     state: &mut LexState,
 ) -> Vec<Token> {
     let chars: Vec<char> = line.chars().collect();
+    // 上一行的块注释还没闭合：吃掉直到 */（嵌套也算）
+    if state.block_depth > 0 {
+        return close_block_comment(chars, words, hash_comment, rust_like, python_like, state);
+    }
     // 上一行的三引号还没闭合：这一整行都是字符串，直到闭合处
     if let Some(quote) = state.triple {
         let closing = [quote, quote, quote];
@@ -355,6 +419,37 @@ fn finish(
                     return out;
                 }
             }
+            continue;
+        }
+        // C 风格块注释 /* … */（Rust 支持嵌套，json/ts/go 也用它）
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            if !plain.is_empty() {
+                out.push(Token { kind: TokenKind::Plain, text: std::mem::take(&mut plain) });
+            }
+            let mut depth = 0u32;
+            let mut j = i;
+            while j < chars.len() {
+                if chars[j] == '/' && j + 1 < chars.len() && chars[j + 1] == '*' {
+                    depth += 1;
+                    j += 2;
+                    continue;
+                }
+                if chars[j] == '*' && j + 1 < chars.len() && chars[j + 1] == '/' {
+                    depth -= 1;
+                    j += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                j += 1;
+            }
+            out.push(Token { kind: TokenKind::Comment, text: chars[i..j.min(chars.len())].iter().collect() });
+            if depth > 0 {
+                state.block_depth = depth;
+                return out;
+            }
+            i = j;
             continue;
         }
         // Rust 原始字符串 r"..."
@@ -474,6 +569,26 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 块注释跨行且支持嵌套() {
+        let code = "let a = 1; /* start\n/* nested */\nstill comment */ let b = 2;";
+        let lines = highlight(code, "rust");
+        let flat: Vec<(TokenKind, String)> = lines
+            .into_iter()
+            .flatten()
+            .map(|token| (token.kind, token.text))
+            .collect();
+        let comments: String = flat
+            .iter()
+            .filter(|(kind, _)| *kind == TokenKind::Comment)
+            .map(|(_, text)| text.clone())
+            .collect();
+        assert!(comments.contains("nested"), "{comments}");
+        // 注释结束后代码要变回普通 token：出现 keyword let 与数字 2
+        assert!(flat.iter().any(|(kind, text)| *kind == TokenKind::Keyword && text == "let"));
+        assert!(flat.iter().any(|(kind, text)| *kind == TokenKind::Number && text == "2"));
+    }
 
     #[test]
     fn 标题列表引用都认() {

@@ -227,6 +227,8 @@ pub fn draw(
     let mut rail = None;
     let mut composer_abort = false;
     let mut queue: Option<String> = None;
+    let mut cancel_queue = false;
+    let mut execute_plan = false;
     let mut switch: Option<String> = None;
     let mut delete: Option<std::path::PathBuf> = None;
     let mut rename: Option<(String, String)> = None;
@@ -826,6 +828,8 @@ pub fn draw(
             let outcome = crate::composer::draw(ui, &painter, t, snap, draft);
             send = outcome.send;
             queue = outcome.queue;
+            cancel_queue = outcome.cancel_queue;
+            execute_plan = outcome.execute_plan;
             composer_abort = outcome.abort;
 
 
@@ -1199,6 +1203,8 @@ pub fn draw(
         open_palette,
         toggle_help,
         queue,
+        cancel_queue,
+        execute_plan,
         tab: tab_click,
         tab_close,
     }
@@ -1229,6 +1235,10 @@ pub struct ShellOutcome {
     pub open_palette: bool,
     /// Alt+Enter 排队：交给内核 queue_message，本轮结束自动发出
     pub queue: Option<String>,
+    /// 点了「排队 N 条 · 点此取消」
+    pub cancel_queue: bool,
+    /// 点了「执行计划」（计划模式：切回全量工具并发确认）
+    pub execute_plan: bool,
     /// 点了某个标签（切到那个会话）
     pub tab: Option<String>,
     /// 点了某个标签上的 ×（关掉它）

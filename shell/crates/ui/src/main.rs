@@ -329,10 +329,12 @@ struct App {
     parked: Vec<ParkedTab>,
     /// 截图核对用的假标签（--tabs a,b,c），正常运行为空
     debug_tabs: Vec<(String, String)>,
+    /// 上次开过的标签（从 ui.json 恢复）：只在标签栏占位，点开时才起内核
+    cold_tabs: Vec<String>,
 }
 
 /// 同时最多几个标签（每个标签一个内核进程 + 一份 UiState）
-const MAX_TABS: usize = 3;
+const MAX_TABS: usize = 5;
 
 /// 一个非活动标签：它的内核还在跑，只是不画。
 struct ParkedTab {
@@ -362,8 +364,25 @@ impl App {
         if let Some(id) = &self.active {
             out.push((id.clone(), self.tab_title(id)));
         }
+        for id in &self.cold_tabs {
+            out.push((id.clone(), self.tab_title(id)));
+        }
         out.extend(self.debug_tabs.iter().cloned());
         out
+    }
+
+    /// 标签变化后落盘（下次启动恢复标签栏）
+    fn save_tabs(&self) {
+        if !self.live {
+            return;
+        }
+        let mut ids: Vec<String> = self.parked.iter().map(|tab| tab.id.clone()).collect();
+        if let Some(active) = &self.active {
+            ids.push(active.clone());
+        }
+        ids.extend(self.cold_tabs.iter().cloned());
+        ids.dedup();
+        state::save_ui_tabs(&self.session_dir, &ids);
     }
 
     fn tab_title(&self, id: &str) -> String {
@@ -398,6 +417,7 @@ impl App {
         });
         self.active = None;
         self.last_beep = 0;
+        self.save_tabs();
     }
 
     /// 把某个停放标签换成当前标签：纯内存交换，不重启内核
@@ -420,6 +440,7 @@ impl App {
             }
         }
         self.last_beep = self.snap.control.beeps;
+        self.save_tabs();
     }
 
     /// 起一个新标签：resume = None 为新会话，Some(id) 为接着某条历史会话聊
@@ -468,6 +489,8 @@ impl App {
         };
         self.active = resume;
         self.last_beep = 0;
+        self.cold_tabs.retain(|id| Some(id) != self.active.as_ref());
+        self.save_tabs();
     }
 
     /// 辅助模型自动起标题：一个会话只试一次，已经有壳侧标题（用户重命名过）就不动。
@@ -925,8 +948,22 @@ impl eframe::App for App {
                 }
             }
             if let Some(handle) = &self.handle {
-                // 协作模式：主路之外并发派一路 worker（壳侧做的：内核没有协作命令）
-                if self.snap.control.collab {
+                // 计划模式：这一轮只出计划——前缀一句约束，并记下「计划待执行」
+                if self.snap.control.plan_mode {
+                    let prefixed = crate::i18n::fill(
+                        crate::i18n::t("【计划模式】先给出可执行的步骤清单，不要修改任何文件；我确认后再执行。需求：{brief}"),
+                        &[("brief", text.clone())],
+                    );
+                    if let Some(shared) = &self.shared {
+                        if let Ok(mut guard) = shared.lock() {
+                            guard.control.plan_pending = true;
+                        }
+                    }
+                    // 计划这一轮不派 worker：先计划，确认执行时再并发
+                    handle.prompt(prefixed);
+                } else {
+                    // 协作模式：主路之外并发派一路 worker（壳侧做的：内核没有协作命令）
+                    if self.snap.control.collab {
                     let id = self.fleet.spawn(text.clone());
                     if let Some(shared) = &self.shared {
                         if let Ok(mut guard) = shared.lock() {
@@ -936,8 +973,27 @@ impl eframe::App for App {
                             ));
                         }
                     }
+                    }
+                    handle.prompt(text);
                 }
-                handle.prompt(text);
+            }
+        }
+        // 计划模式：先让内核只出计划（工具集已经是只读），跑了再点「执行计划」
+        if outcome.execute_plan {
+            if let Some(handle) = &self.handle {
+                handle.set_plan_mode(false);
+                handle.prompt(crate::i18n::t("执行上面的计划"));
+            }
+            if let Some(shared) = &self.shared {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.control.plan_pending = false;
+                    guard.control.notify(crate::i18n::t("计划已确认：切回全量工具，开始执行"));
+                }
+            }
+        }
+        if outcome.cancel_queue {
+            if let Some(handle) = &self.handle {
+                handle.cancel_queued(None);
             }
         }
         // Alt+Enter：排队（内核 queue_message），不打断当前这一轮
@@ -1036,12 +1092,18 @@ impl eframe::App for App {
         }
         // 标签上的 ×：关掉那个标签（内核句柄一丢，内核线程 select 收到 None 后退出）
         if let Some(id) = outcome.tab_close {
+            if self.cold_tabs.iter().any(|cold| cold == &id) {
+                // 只是标签栏里的占位（内核还没起）：移掉就行
+                self.cold_tabs.retain(|cold| cold != &id);
+                self.save_tabs();
+            } else {
             match self.parked.iter().position(|tab| tab.id == id) {
                 Some(index) => {
                     let tab = self.parked.remove(index);
                     if let Some(handle) = &tab.handle {
                         handle.shutdown();
                     }
+                    self.save_tabs();
                 }
                 None => {
                     // 关的是当前标签：结束它的内核，再切到最近一个停放标签；没有就新起一个
@@ -1060,6 +1122,7 @@ impl eframe::App for App {
                         self.start_tab(None);
                     }
                 }
+            }
             }
         }
         if outcome.new_session {
@@ -1457,6 +1520,8 @@ fn main() -> eframe::Result {
 
     let shared_for_app = if live { Some(shared) } else { None };
     let section_for_app = args.settings.clone();
+    // 上次开过的标签：放回标签栏，点开时才起内核（启动不一次拉起 N 个进程）
+    let cold_tabs_for_app: Vec<String> = if live { state::load_ui_tabs(&session_dir) } else { Vec::new() };
     // 截图核对用：临时塞几个标签（正常运行时标签栏由打开过的会话填充）
     let tabs_for_app: Vec<(String, String)> = args
         .tabs
@@ -1533,6 +1598,7 @@ fn main() -> eframe::Result {
                 aux_tried: std::collections::HashSet::new(),
                 parked: Vec::new(),
                 debug_tabs: tabs_for_app.clone(),
+                cold_tabs: cold_tabs_for_app.clone(),
                 bench_frames: args.bench,
             }))
         }),

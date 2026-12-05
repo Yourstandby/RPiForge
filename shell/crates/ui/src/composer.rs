@@ -39,6 +39,10 @@ pub struct ComposerOutcome {
     pub send: Option<String>,
     /// Alt+Enter：排队（内核 queue_message，本轮结束后自动发出）
     pub queue: Option<String>,
+    /// 点了「排队 N 条」：把内核队列里的都取消
+    pub cancel_queue: bool,
+    /// 计划已就绪：点了「执行计划」（切换工具集并发确认）
+    pub execute_plan: bool,
     pub focused: bool,
 }
 
@@ -128,7 +132,51 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     // 图标由 icons.rs 按真实 path 画。之前我给它们画了边框，等于凭空造了三块方块。
     let _ = soft_line;
     // 11px 小字：试过按墨迹探针 +1.5 对齐 web，SSIM 反而 -0.0005，保持原值（AA 差异大于位置差）
-    text(painter, 370.0, 535.0 + dy, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
+    let mut cancel_queue = false;
+    let mut execute_plan = false;
+    text(
+        painter,
+        370.0,
+        535.0 + dy,
+        11.0,
+        faint,
+        crate::i18n::t("Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加"),
+    );
+    // 计划模式：只读那轮跑完了，给一颗「执行计划」（切回全量工具再发确认）
+    if snap.control.plan_mode && snap.control.plan_pending {
+        let rect = Rect::from_min_size(pos2(468.0, 530.0 + dy), vec2(118.0, 18.0));
+        let hover = ui
+            .input(|i| i.pointer.hover_pos())
+            .map(|pos| rect.contains(pos))
+            .unwrap_or(false);
+        let fill = if hover { p.bg_hover } else { p.accent_soft };
+        painter.rect_filled(rect, theme::corner(5.0), theme::color(fill));
+        let color = if hover { p.ink } else { p.accent_strong };
+        text(painter, rect.left() + 8.0, 533.0 + dy, 10.5, theme::color(color), crate::i18n::t("执行计划"));
+        if ui.interact(rect, egui::Id::new("rpiforge-execute-plan"), egui::Sense::click()).clicked() {
+            execute_plan = true;
+        }
+    }
+    // 排队提示（只在有排队时画，金图基线不变）：点一下把内核队列里的都取消
+    let queued = snap.control.queue.len();
+    if queued > 0 {
+        let label = crate::i18n::fmt_seq(
+            crate::i18n::t("排队 {} 条 · 点此取消"),
+            &[queued.to_string()],
+        );
+        let rect = Rect::from_min_size(pos2(596.0, 530.0 + dy), vec2(160.0, 18.0));
+        let hover = ui
+            .input(|i| i.pointer.hover_pos())
+            .map(|pos| rect.contains(pos))
+            .unwrap_or(false);
+        if hover {
+            painter.rect_filled(rect, theme::corner(5.0), theme::color(p.bg_hover));
+        }
+        text(painter, rect.left() + 6.0, 533.0 + dy, 10.5, faint, &label);
+        if ui.interact(rect, egui::Id::new("rpiforge-queue-cancel"), egui::Sense::click()).clicked() {
+            cancel_queue = true;
+        }
+    }
 
     // ---- 发送：Enter 发送、Shift+Enter 换行 ----
     let (enter, shift, alt) =
@@ -147,7 +195,14 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
                     .find(|file| query.is_empty() || file.to_lowercase().contains(&query))
                 {
                     replace_at(draft, &first);
-                    return ComposerOutcome { send: None, queue: None, focused, abort: false };
+                    return ComposerOutcome {
+                        send: None,
+                        queue: None,
+                        cancel_queue: false,
+                        execute_plan: false,
+                        focused,
+                        abort: false,
+                    };
                 }
             }
         }
@@ -274,7 +329,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
         draft.push(' ');
     }
 
-    ComposerOutcome { send, queue, focused, abort }
+    ComposerOutcome { send, queue, cancel_queue, execute_plan, focused, abort }
 }
 
 /// 补全浮层是不是正开着（开着的时候 Enter 归补全，不归发送）

@@ -48,6 +48,8 @@ pub enum KernelCommand {
     InvokePackage(String),
     /// 关标签：真的结束这个内核（退出 drive 循环 → session drop → 子进程收尾）
     Shutdown,
+    /// 取消排队：Some(entryId) 取消一条，None 取消全部
+    CancelQueued(Option<String>),
     /// 文件 IO 权限档位（内核 configure_file_io）
     SetIoTier(crate::fileio::Tier),
     /// 询问档下用户点了允许/拒绝
@@ -70,6 +72,11 @@ impl RuntimeHandle {
 
     pub fn invoke_package(&self, command: impl Into<String>) {
         let _ = self.tx.send(KernelCommand::InvokePackage(command.into()));
+    }
+
+    /// 取消排队（None = 全部取消）
+    pub fn cancel_queued(&self, entry_id: Option<String>) {
+        let _ = self.tx.send(KernelCommand::CancelQueued(entry_id));
     }
 
     /// 关标签时调：结束内核线程与子进程（只 drop 句柄不够——select 里的分支会静默禁用）
@@ -262,6 +269,26 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     // 用户消息由界面乐观上屏（main.rs），这里只记错误，避免重复一条
                     if let Ok(mut guard) = state.lock() {
                         guard.prompt_error = result.err().map(|e| e.to_string());
+                    }
+                }
+                // 取消排队：内核自己维护队列，壳只发 cancel_queued 再回读
+                Some(KernelCommand::CancelQueued(entry_id)) => {
+                    if !session.supports_command("cancel_queued") {
+                        set_control_error(&state, crate::controls::capability_error("cancel_queued"));
+                    } else {
+                        let ids: Vec<String> = match entry_id {
+                            Some(id) => vec![id],
+                            None => state
+                                .lock()
+                                .map(|guard| guard.control.queue.iter().map(|item| item.entry_id.clone()).collect())
+                                .unwrap_or_default(),
+                        };
+                        for id in ids {
+                            let frame = json!({ "type": "cancel_queued", "entryId": id });
+                            crate::journal::append_command(&config.session_dir, &frame);
+                            let _ = session.call(frame).await;
+                        }
+                        read_back(&session, &state).await;
                     }
                 }
                 // 关标签：跳出事件循环，session 随之 drop，内核子进程收尾
@@ -543,6 +570,36 @@ async fn read_back(session: &RpcSession, state: &Shared) {
         }
         Err(_) => Vec::new(),
     };
+    // 排队中的消息（get_queue：只留 status=queued；取消走 cancel_queued）
+    let queue = if session.supports_command("get_queue") {
+        match session.call(json!({ "type": "get_queue" })).await {
+            Ok(value) => {
+                let data = value.get("data").unwrap_or(&value);
+                data.get("items")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter(|item| item.get("status").and_then(|v| v.as_str()) == Some("queued"))
+                            .filter_map(|item| {
+                                Some(crate::state::QueueItem {
+                                    entry_id: item.get("entryId").and_then(|v| v.as_str())?.to_string(),
+                                    text: item
+                                        .get("text")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            }
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let models = match session.call(json!({ "type": "get_available_models" })).await {
         Ok(value) => crate::controls::parse_available_models(&value),
         Err(_) => Vec::new(),
@@ -570,6 +627,7 @@ async fn read_back(session: &RpcSession, state: &Shared) {
         guard.control.active_tools = Arc::new(active_tools);
         guard.control.stats = stats;
         guard.control.package_commands = Arc::new(package_commands);
+        guard.control.queue = Arc::new(queue);
         guard.control.pending = None;
         guard.control.notify("");
     }

@@ -572,6 +572,53 @@ pub fn draw(
                 .data(|d| d.get_temp::<Vec<crate::fleet::Worker>>(crate::fleet::view_id()))
                 .unwrap_or_default();
             if workers.is_empty() {
+                // fabric 看板：按项目汇总 worker（跑 / 完成 / 失败）
+                {
+                    let mut projects: Vec<(String, usize, usize, usize)> = Vec::new();
+                    for worker in workers.iter() {
+                        let name = crate::git::shorten(&worker.project, 26);
+                        let position = match projects.iter().position(|(project, ..)| *project == name) {
+                            Some(position) => position,
+                            None => {
+                                projects.push((name, 0, 0, 0));
+                                projects.len() - 1
+                            }
+                        };
+                        let entry = &mut projects[position];
+                        if worker.status.is_active() {
+                            entry.1 += 1;
+                        } else if worker.status == crate::fleet::Status::Done {
+                            entry.2 += 1;
+                        } else if worker.status == crate::fleet::Status::Failed {
+                            entry.3 += 1;
+                        }
+                    }
+                    text(
+                        painter,
+                        left,
+                        y,
+                        11.0,
+                        faint,
+                        &crate::i18n::fmt_seq(crate::i18n::t("按项目汇总：{} 个"), &[projects.len().to_string()]),
+                    );
+                    y += 16.0;
+                    for (project, running, done, failed) in projects {
+                        text(painter, left + 8.0, y, 10.5, muted, &project);
+                        text(
+                            painter,
+                            rect.right() - 130.0,
+                            y,
+                            10.5,
+                            faint,
+                            &crate::i18n::fmt_seq(
+                                crate::i18n::t("跑 {} / 完成 {} / 失败 {}"),
+                                &[running.to_string(), done.to_string(), failed.to_string()],
+                            ),
+                        );
+                        y += 14.0;
+                    }
+                    y += 4.0;
+                }
                 text(painter, left, y, 10.5, muted, "没有派生过 agent（在舰队面板里派一个任务）");
                 y += 16.0;
             }

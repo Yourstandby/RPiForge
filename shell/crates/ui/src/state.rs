@@ -248,6 +248,25 @@ pub fn save_ui_lang(session_dir: &std::path::Path, lang: &str) {
     merge_ui_pref(session_dir, "lang", serde_json::json!(lang));
 }
 
+/// 打开过的标签（ui.json 的 tabs 键）：下次启动把它们放回标签栏，点开时才起内核。
+pub fn load_ui_tabs(session_dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(session_dir.join("ui.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value.get("tabs").and_then(|v| v.as_array()).map(|list| {
+                list.iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_ui_tabs(session_dir: &std::path::Path, tabs: &[String]) {
+    merge_ui_pref(session_dir, "tabs", serde_json::json!(tabs));
+}
+
 /// 读改写：ui.json 里放好几个键，谁写都不能把别人的抹掉。
 fn merge_ui_pref(session_dir: &std::path::Path, key: &str, value: serde_json::Value) {
     let path = session_dir.join("ui.json");
@@ -347,6 +366,17 @@ pub struct Control {
     pub enter_queue: bool,
     /// 界面语言：system / zh / en（设置里切，写 ui.json）
     pub lang: String,
+    /// 内核队列里还排着的消息（get_queue 的 status=queued），壳只显示与取消
+    pub queue: Arc<Vec<QueueItem>>,
+    /// 计划模式：已经让内核出过一轮计划、还没执行（「执行计划」按钮据此显示）
+    pub plan_pending: bool,
+}
+
+/// 内核队列里的一条（get_queue 回读）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueItem {
+    pub entry_id: String,
+    pub text: String,
 }
 
 /// 一条等批准的文件 IO 请求。request 原样留着——批准时才按它去执行。
@@ -390,6 +420,8 @@ impl Default for Control {
             aux: crate::auxmodel::AuxConfig::default(),
             enter_queue: false,
             lang: "system".to_string(),
+            queue: Arc::new(Vec::new()),
+            plan_pending: false,
         }
     }
 }
