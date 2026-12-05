@@ -180,6 +180,8 @@ pub struct Actions {
     pub discard: Option<String>,
     /// 切分支（git checkout <name>）
     pub checkout: Option<String>,
+    /// 在浮层里打开选中文件
+    pub open: Option<std::path::PathBuf>,
 }
 
 pub fn draw_panel(
@@ -405,6 +407,28 @@ pub fn draw_panel(
                 lines
             }
         };
+        // diff 区标题行：文件名 + 打开 / 复制 diff
+        let head = egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, list_bottom - 20.0), egui::vec2(rect.width() - 20.0, 16.0));
+        text(painter, head.left(), head.top(), 10.5, muted, &crate::git::shorten(&path, 34));
+        let open_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 62.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
+        let copy_btn = egui::Rect::from_min_size(egui::pos2(head.right() - 30.0, head.top() - 1.0), egui::vec2(30.0, 16.0));
+        text(painter, open_btn.left() + 3.0, open_btn.top() + 1.0, 10.0, accent, "打开");
+        text(painter, copy_btn.left() + 3.0, copy_btn.top() + 1.0, 10.0, faint, "复制");
+        if ui.interact(open_btn, egui::Id::new("rpiforge-git-open"), egui::Sense::click()).clicked() {
+            actions.open = Some(cwd.join(&path));
+        }
+        if ui.interact(copy_btn, egui::Id::new("rpiforge-git-copy"), egui::Sense::click()).clicked() {
+            let text_body: String = lines
+                .iter()
+                .map(|line| {
+                    let prefix = if line.kind == ' ' { String::new() } else { line.kind.to_string() };
+                    format!("{prefix}{}", line.text)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            ui.ctx().copy_text(text_body);
+        }
+
         let diff_top = list_bottom - 6.0;
         painter.line_segment(
             [egui::pos2(rect.left() + 10.0, diff_top), egui::pos2(rect.right() - 10.0, diff_top)],

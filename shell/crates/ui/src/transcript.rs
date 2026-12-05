@@ -229,6 +229,13 @@ pub fn draw(
     }
     view.scroll = view.scroll.clamp(0.0, max_scroll);
 
+    // 复制反馈要的时钟与状态（画代码块时就要用，所以放在循环之前）
+    let now = ui.input(|i| i.time);
+    let copied_until_time = ui
+        .ctx()
+        .data(|d| d.get_temp::<(usize, f64)>(egui::Id::new("rpiforge-copied")))
+        .map(|(_, at)| at)
+        .unwrap_or(0.0);
     let clipped = painter.with_clip_rect(canvas);
     let top = canvas.top() + TOP_PAD - view.scroll;
     let bottom = canvas.bottom();
@@ -260,7 +267,9 @@ pub fn draw(
                     }
                 }
                 Piece::Code { y, lang, lines, .. } => {
-                    paint_code(&clipped, t, TEXT_X, by0 + y, TEXT_WRAP, lang, lines);
+                    // 复制反馈：刚点过的那一块在 2 秒内显示「已复制」
+                    let heading = if copied_until_time > now { "已复制" } else { "复制" };
+                    paint_code(&clipped, t, TEXT_X, by0 + y, TEXT_WRAP, lang, heading, lines);
                 }
                 Piece::Tool { y, name, expanded, is_error, hit, items, .. } => {
                     let marker = if *expanded {
@@ -304,11 +313,6 @@ pub fn draw(
     }
 
     // 复制按钮：命中即写系统剪贴板（egui 自带），2 秒内显示「已复制」
-    let now = ui.input(|i| i.time);
-    let copied_until = ui
-        .ctx()
-        .data(|d| d.get_temp::<(usize, f64)>(egui::Id::new("rpiforge-copied")))
-        .unwrap_or((usize::MAX, 0.0));
     for (index, (rect, body)) in view.code_buttons(top).into_iter().enumerate() {
         if !canvas.contains(rect.center()) {
             continue;
@@ -318,9 +322,10 @@ pub fn draw(
             ui.ctx().copy_text(body);
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-copied"), (index, now + 2.0)));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(2000));
         }
     }
-    let _ = copied_until;
+
 
     // 工具调用行：点一行就展开/收起参数
     for (rect, block_index, call_index) in view.tool_rows(top) {
@@ -656,6 +661,7 @@ fn paint_code(
     y: f32,
     w: f32,
     lang: &str,
+    copy_label: &str,
     lines: &[Item],
 ) {
     let p = t.palette;
@@ -666,7 +672,12 @@ fn paint_code(
     let header = Rect::from_min_size(pos2(x, y), vec2(w, CODE_HEADER_H));
     painter.rect_filled(header, theme::corner(8.0), theme::color(p.code_header_bg));
     text(painter, x + 8.0, y + 6.0, 10.5, theme::color(p.ink_muted), if lang.is_empty() { "code" } else { lang });
-    text(painter, x + w - 26.0, y + 6.0, 10.5, theme::color(p.ink_faint), "复制");
+    let copy_color = if copy_label == "已复制" {
+        theme::color(p.success)
+    } else {
+        theme::color(p.ink_faint)
+    };
+    text(painter, x + w - 34.0, y + 6.0, 10.5, copy_color, copy_label);
     let body_top = y + CODE_HEADER_H + 8.0;
     for item in lines {
         painter.galley(pos2(x + 8.0 + item.x, body_top + item.y), item.galley.clone(), item.color);

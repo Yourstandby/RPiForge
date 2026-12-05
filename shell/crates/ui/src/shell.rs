@@ -744,6 +744,7 @@ pub fn draw(
                         || actions.commit.is_some()
                         || actions.discard.is_some()
                         || actions.checkout.is_some()
+                        || actions.open.is_some()
                     {
                         let mut requests: Vec<crate::bg::Job> = ui
                             .ctx()
@@ -761,6 +762,10 @@ pub fn draw(
                                 cwd: cwd.clone(),
                                 args: vec!["restore".into(), "--staged".into(), "--".into(), path],
                             });
+                        }
+                        if let Some(path) = actions.open {
+                            crate::viewer::open(ui, path.clone());
+                            requests.push(crate::bg::Job::Preview(path));
                         }
                         if let Some(name) = actions.checkout {
                             requests.push(crate::bg::Job::GitAction {
