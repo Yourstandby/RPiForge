@@ -21,6 +21,11 @@ const ITEM_X: f32 = 849.5;
 const ITEM_SIZE: f32 = 36.0;
 const ITEM_TOPS: [f32; 12] = [83.0, 121.0, 159.0, 197.0, 235.0, 273.0, 311.0, 349.0, 387.0, 432.0, 470.0, 508.0];
 
+pub(crate) fn rect_at_shift(index: usize, shift: f32) -> Rect {
+    let rect = rect_at(index);
+    Rect::from_min_size(pos2(rect.left() + shift, rect.top()), rect.size())
+}
+
 pub(crate) fn rect_at(index: usize) -> Rect {
     if index == 0 {
         let (x, y, s) = TOP;
@@ -35,11 +40,15 @@ pub(crate) fn rect_at(index: usize) -> Rect {
 
 /// 命中测试：返回被点到/悬停的项下标。
 pub fn hit(ui: &egui::Ui) -> Option<usize> {
+    hit_shifted(ui, 0.0)
+}
+
+pub fn hit_shifted(ui: &egui::Ui, shift: f32) -> Option<usize> {
     let pos = ui.input(|i| i.pointer.interact_pos())?;
     if !ui.input(|i| i.pointer.any_click()) {
         return None;
     }
-    (0..=ITEM_TOPS.len()).find(|index| rect_at(*index).contains(pos))
+    (0..=ITEM_TOPS.len()).find(|index| rect_at_shift(*index, shift).contains(pos))
 }
 
 #[cfg(test)]
@@ -63,12 +72,16 @@ mod tests {
 }
 
 pub fn draw(painter: &egui::Painter, t: &Theme, active: usize) {
+    draw_shifted(painter, t, active, 0.0);
+}
+
+pub fn draw_shifted(painter: &egui::Painter, t: &Theme, active: usize, shift: f32) {
     let p = t.palette;
-    let selected = rect_at(active);
+    let selected = rect_at_shift(active, shift);
     painter.rect_filled(selected, theme::corner(6.0), theme::color(p.bg_selected));
     // 指示条贴在 nav 左缘，垂直居中于选中项
     painter.rect_filled(
-        Rect::from_min_size(pos2(845.5, selected.center().y - 12.0), vec2(2.0, 24.0)),
+        Rect::from_min_size(pos2(845.5 + shift, selected.center().y - 12.0), vec2(2.0, 24.0)),
         theme::corner(1.0),
         theme::color(p.accent),
     );

@@ -45,6 +45,8 @@ pub enum Job {
     Branches(PathBuf),
     /// 内容搜索（git grep -n）
     Grep { cwd: PathBuf, query: String },
+    /// 暂存单个 hunk：把补丁写到 git apply --cached 的 stdin
+    StageHunk { cwd: PathBuf, patch: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +229,7 @@ impl Background {
                 Job::FsAction { .. } => true,
                 Job::Log(_) => !fresh(guard.log_at, GIT_TTL),
                 Job::Branches(_) => !fresh(guard.branches_at, GIT_TTL),
+                Job::StageHunk { .. } => true,
                 Job::Grep { query, .. } => {
                     guard.grep_query.as_deref() != Some(query.as_str()) || !fresh(guard.grep_at, FILES_TTL)
                 }
@@ -260,6 +263,7 @@ fn kind(job: &Job) -> u8 {
         Job::Log(_) => 8,
         Job::Branches(_) => 9,
         Job::Grep { .. } => 10,
+        Job::StageHunk { .. } => 11,
     }
 }
 
@@ -407,6 +411,38 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                 guard.grep_query = Some(query);
                 guard.grep_at = Some(Instant::now());
                 guard.jobs += 1;
+            }
+        }
+        Job::StageHunk { cwd, patch } => {
+            use std::io::Write as _;
+            let child = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&cwd)
+                .args(["apply", "--cached", "-"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn();
+            let message = match child {
+                Ok(mut child) => {
+                    if let Some(stdin) = child.stdin.as_mut() {
+                        let _ = stdin.write_all(patch.as_bytes());
+                    }
+                    match child.wait_with_output() {
+                        Ok(output) if output.status.success() => ("已暂存这一段".to_string(), true),
+                        Ok(output) => (
+                            format!("暂存失败：{}", String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or("git apply 报错")),
+                            false,
+                        ),
+                        Err(error) => (format!("暂存失败：{error}"), false),
+                    }
+                }
+                Err(error) => (format!("起不了 git：{error}"), false),
+            };
+            if let Ok(mut guard) = shared.lock() {
+                guard.git_at = None;
+                guard.jobs += 1;
+                guard.last_action = Some((message.0, Instant::now()));
             }
         }
         Job::Log(cwd) => {

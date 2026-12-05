@@ -183,10 +183,12 @@ pub fn draw(
 
     let ink = theme::color(t.palette.ink);
     let faint = theme::color(t.palette.ink_faint);
+    // 换行宽度跟着画布走：右栏被拖宽时正文要跟着变窄，不能顶出去
+    let wrap = (canvas.width() - 2.0 * 28.0).clamp(320.0, TEXT_WRAP);
     let key = (
         snap.revision,
         snap.message_count(),
-        TEXT_WRAP as i32,
+        wrap as i32,
         expand_sum(&view.expanded_calls),
     );
     if !opts.cache || view.key != Some(key) {
@@ -202,6 +204,7 @@ pub fn draw(
                 &message.calls,
                 index,
                 &view.expanded_calls,
+                wrap,
             );
             y = block.y + block.h;
             view.blocks.push(block);
@@ -269,7 +272,7 @@ pub fn draw(
                 Piece::Code { y, lang, lines, .. } => {
                     // 复制反馈：刚点过的那一块在 2 秒内显示「已复制」
                     let heading = if copied_until_time > now { "已复制" } else { "复制" };
-                    paint_code(&clipped, t, TEXT_X, by0 + y, TEXT_WRAP, lang, heading, lines);
+                    paint_code(&clipped, t, TEXT_X, by0 + y, wrap, lang, heading, lines);
                 }
                 Piece::Tool { y, name, expanded, is_error, hit, items, .. } => {
                     let marker = if *expanded {
@@ -367,13 +370,12 @@ pub fn draw(
                 FontId::new(LABEL_SIZE, FontFamily::Proportional),
                 faint,
             );
-            let galley = painter.layout(
-                snap.streaming.to_string(),
-                FontId::new(BODY_SIZE, FontFamily::Proportional),
-                ink,
-                TEXT_WRAP,
-            );
-            clipped.galley(pos2(TEXT_X, y + LABEL_SIZE + 6.0), galley, ink);
+            // 流式也用 markdown 排版：收尾前后不会「突然变样」（代价是每帧重排一段短文本）
+            let (items, _height) = layout_markdown(painter, t, &snap.streaming, 0.0, wrap);
+            let body_top = y + LABEL_SIZE + 6.0;
+            for item in items {
+                clipped.galley(pos2(TEXT_X + item.x, body_top + item.y), item.galley, item.color);
+            }
         }
     }
 }
@@ -392,13 +394,14 @@ fn layout_block(
     calls: &[crate::state::ToolCall],
     block_index: usize,
     expanded: &[(usize, usize)],
+    wrap: f32,
 ) -> Block {
     let mut pieces = Vec::new();
     let mut cursor = LABEL_SIZE + 6.0;
     for segment in split_fences(body) {
         match segment {
             Segment::Text(text) => {
-                let (items, h) = layout_markdown(painter, t, &text, cursor);
+                let (items, h) = layout_markdown(painter, t, &text, cursor, wrap);
                 pieces.push(Piece::Rich { y: cursor, h, items });
                 cursor += h + 8.0;
             }
@@ -497,7 +500,7 @@ fn truncate(text: &str, max: usize) -> String {
 }
 
 /// markdown 块 → 绘制单元。返回 (items, 总高)。
-fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32) -> (Vec<Item>, f32) {
+fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32, wrap: f32) -> (Vec<Item>, f32) {
     let p = t.palette;
     let ink = theme::color(p.ink);
     let muted = theme::color(p.ink_muted);
@@ -534,7 +537,7 @@ fn layout_markdown(painter: &egui::Painter, t: &Theme, text: &str, top: f32) -> 
         let (line_items, h) = layout_runs(
             painter,
             &runs,
-            TEXT_WRAP,
+            wrap,
             if is_tool { size - 0.5 } else { size },
             indent,
             y + top,

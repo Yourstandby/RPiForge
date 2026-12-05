@@ -182,6 +182,36 @@ pub struct Actions {
     pub checkout: Option<String>,
     /// 在浮层里打开选中文件
     pub open: Option<std::path::PathBuf>,
+    /// 暂存单个 hunk（组装好的补丁，交给 git apply --cached）
+    pub stage_hunk: Option<String>,
+}
+
+/// 从第 start 行（必须是 hunk 头 '@@'）开始，组装一个只含该 hunk 的补丁。
+/// 交给 git apply --cached 时必须有 diff --git / --- / +++ 三行头。
+pub fn hunk_patch(path: &str, lines: &[DiffLine], start: usize) -> Option<String> {
+    let header = lines.get(start)?;
+    if header.kind != '@' {
+        return None;
+    }
+    let mut out = String::new();
+    out.push_str(&format!("diff --git a/{path} b/{path}\n"));
+    out.push_str(&format!("--- a/{path}\n"));
+    out.push_str(&format!("+++ b/{path}\n"));
+    out.push_str(&format!("{}\n", header.text));
+    for line in lines.iter().skip(start + 1) {
+        if line.kind == '@' {
+            break;
+        }
+        let prefix = match line.kind {
+            '+' => "+",
+            '-' => "-",
+            _ => " ",
+        };
+        out.push_str(prefix);
+        out.push_str(&line.text);
+        out.push('\n');
+    }
+    Some(out)
 }
 
 pub fn draw_panel(
@@ -465,6 +495,17 @@ pub fn draw_panel(
                 egui::FontId::new(11.5, egui::FontFamily::Monospace),
                 color,
             );
+            // hunk 头：右边给「暂存」（只把这一个 hunk 加进暂存区）
+            if line.kind == '@' {
+                let btn = egui::Rect::from_min_size(egui::pos2(rect.right() - 62.0, y - 1.0), egui::vec2(50.0, 15.0));
+                text(painter, btn.left() + 3.0, btn.top() + 1.0, 10.0, accent, "暂存这段");
+                if ui
+                    .interact(btn, egui::Id::new(("rpiforge-git-hunk", index)), egui::Sense::click())
+                    .clicked()
+                {
+                    actions.stage_hunk = hunk_patch(&path, &lines, index);
+                }
+            }
         }
     }
 
@@ -581,6 +622,20 @@ mod tests {
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["a.rs", "b.rs"]);
         assert_eq!((files[1].added, files[1].removed), (5, 1));
         assert_eq!(files[0].added, 0);
+    }
+
+    #[test]
+    fn 单个_hunk_补丁带三行头且只含该段() {
+        let raw = "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n@@ -10 +10 @@\n-c\n+d\n";
+        let lines = parse_diff(raw);
+        let patch = hunk_patch("x.rs", &lines, 0).expect("要能组装");
+        assert!(patch.starts_with("diff --git a/x.rs b/x.rs"));
+        assert!(patch.contains("--- a/x.rs") && patch.contains("+++ b/x.rs"));
+        assert!(patch.contains("@@ -1 +1 @@"));
+        assert!(patch.contains("-a") && patch.contains("+b"));
+        assert!(!patch.contains("-c"), "第二个 hunk 不该被带进来");
+        // 传入非 hunk 头要拒绝
+        assert!(hunk_patch("x.rs", &lines, 1).is_none());
     }
 
     #[test]

@@ -30,6 +30,25 @@ pub fn draw_all(painter: &egui::Painter, t: &Theme) {
     draw_all_except(painter, t, &[]);
 }
 
+/// 右侧图标栏（x≈845..890）跟着面板左边缘平移；其余图标位置不变
+pub fn draw_all_with_rail(painter: &egui::Painter, t: &Theme, rail_shift: f32) {
+    if rail_shift.abs() < 0.01 {
+        draw_all(painter, t);
+        return;
+    }
+    let cache = geo();
+    for (idx, icon) in ICONS.iter().enumerate() {
+        let color = if icon.tok.is_empty() {
+            Color32::from_rgb(icon.rgb[0], icon.rgb[1], icon.rgb[2])
+        } else {
+            let fallback = rpiforge_theme::Rgba::opaque(icon.rgb[0], icon.rgb[1], icon.rgb[2]);
+            theme::color(t.palette.get(icon.tok).unwrap_or(fallback))
+        };
+        let dx = if icon.x >= 845.0 && icon.x <= 890.0 { rail_shift } else { 0.0 };
+        draw_icon_shifted(painter, &cache[idx], icon, color, dx);
+    }
+}
+
 /// 跳过中心落在 skip 矩形里的图标。
 ///
 /// 用于**条件图标**：图标表是从一次完整抓取导出的，里面有些按钮只在该出现的时候出现
@@ -55,11 +74,21 @@ pub fn draw_all_except(painter: &egui::Painter, t: &Theme, skip: &[egui::Rect]) 
 }
 
 fn draw_icon(painter: &egui::Painter, polys: &[Vec<(f32, f32)>], icon: &Icon, color: Color32) {
+    draw_icon_shifted(painter, polys, icon, color, 0.0);
+}
+
+fn draw_icon_shifted(
+    painter: &egui::Painter,
+    polys: &[Vec<(f32, f32)>],
+    icon: &Icon,
+    color: Color32,
+    dx: f32,
+) {
     let sx = icon.w / 24.0;
     let sy = icon.h / 24.0;
     let scale = sx.min(sy);
     let stroke = Stroke::new((icon.stroke * scale).max(0.6), color);
-    let map = |x: f32, y: f32| pos2(icon.x + x * sx, icon.y + y * sy);
+    let map = |x: f32, y: f32| pos2(icon.x + dx + x * sx, icon.y + y * sy);
     for poly in polys {
         let pts: Vec<Pos2> = poly.iter().map(|(x, y)| map(*x, *y)).collect();
         match pts.len() {

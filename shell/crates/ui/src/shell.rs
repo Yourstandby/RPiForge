@@ -412,6 +412,34 @@ pub fn draw(
                         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-collapsed"), state));
                     }
                 }
+                // 键盘导航：↑/↓ 移动光标（不切换内核，切内核要重启进程），Enter 才打开
+                let cursor_key = egui::Id::new("rpiforge-session-cursor");
+                let mut nav_cursor: Option<usize> = ui.ctx().data(|d| d.get_temp(cursor_key));
+                if !laid_out.is_empty() {
+                    let focus_free = ui.ctx().memory(|m| m.focused().is_none());
+                    if focus_free && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        nav_cursor = Some(match nav_cursor {
+                            Some(index) => (index + 1).min(laid_out.len() - 1),
+                            None => 0,
+                        });
+                    }
+                    if focus_free && ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        nav_cursor = Some(match nav_cursor {
+                            Some(index) => index.saturating_sub(1),
+                            None => 0,
+                        });
+                    }
+                    if focus_free && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Some(index) = nav_cursor {
+                            if let Some((_, row)) = laid_out.get(index) {
+                                if active != Some(row.id.as_str()) {
+                                    switch = Some(row.id.clone());
+                                }
+                            }
+                        }
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(cursor_key, nav_cursor));
+                }
                 let content_h = (cursor - 166.0).max(0.0);
                 let max_scroll = (content_h - list_rect.height()).max(0.0);
                 list_scroll = list_scroll.min(max_scroll);
@@ -426,6 +454,10 @@ pub fn draw(
                     }
                     let row = row;
                     let resp = ui.interact(rect, egui::Id::new(("session", row.id.as_str())), egui::Sense::click());
+                    // 键盘光标：细边框，跟选中态（整块底色）区分开
+                    if nav_cursor == Some(laid_out.iter().position(|(_, r)| r.id == row.id).unwrap_or(usize::MAX)) {
+                        clipped.rect_stroke(rect, theme::corner(6.0), egui::Stroke::new(1.0, theme::color(p.accent)), egui::StrokeKind::Inside);
+                    }
                     if active == Some(row.id.as_str()) {
                         clipped.rect_filled(rect, theme::corner(6.0), theme::color(p.bg_selected));
                     } else if resp.hovered() {
@@ -508,8 +540,28 @@ pub fn draw(
             }
 
             // ---- 中：标签栏 + 画布，x 260..845 ----
+            // 右栏宽度可拖（默认 475 = 金图契约；范围 380..760）。右栏左边缘一动，
+            // 图标栏（x≈845..890）整体跟着平移，所以下面所有几何都用 right_w。
+            let mut right_w: f32 = ui
+                .ctx()
+                .data(|d| d.get_temp(egui::Id::new("rpiforge-right-width")))
+                .unwrap_or(RIGHT_W);
+            let panel_left = VIEWPORT[0] - right_w;
+            let rail_shift = panel_left - (VIEWPORT[0] - RIGHT_W);
+            let handle = Rect::from_min_size(pos2(panel_left - 3.0, body_top), vec2(6.0, VIEWPORT[1] - body_top));
+            let handle_resp = ui.interact(handle, egui::Id::new("rpiforge-right-resize"), egui::Sense::drag());
+            if handle_resp.hovered() || handle_resp.dragged() {
+                painter.rect_filled(handle, theme::corner(2.0), theme::color(p.accent_soft));
+            }
+            if handle_resp.dragged() {
+                if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                    let next = (VIEWPORT[0] - pointer.x).clamp(380.0, 760.0);
+                    right_w = next;
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-right-width"), next));
+                }
+            }
             let center_x = SIDEBAR_W;
-            let center_w = VIEWPORT[0] - SIDEBAR_W - RIGHT_W;
+            let center_w = VIEWPORT[0] - SIDEBAR_W - right_w;
             let tabs = Rect::from_min_size(pos2(center_x, body_top), vec2(center_w, TABS_H));
             fill(&painter, tabs, surface(t, Surface::Tabs));
             painter.line_segment(
@@ -611,7 +663,7 @@ pub fn draw(
 
 
             // ---- 右：面板 475×844 @x845 ----
-            let right = Rect::from_min_size(pos2(VIEWPORT[0] - RIGHT_W, body_top), vec2(RIGHT_W, VIEWPORT[1] - body_top));
+            let right = Rect::from_min_size(pos2(VIEWPORT[0] - right_w, body_top), vec2(right_w, VIEWPORT[1] - body_top));
             fill(&painter, right, surface(t, Surface::Panel));
             painter.line_segment(
                 [pos2(right.left() + 0.5, body_top), pos2(right.left() + 0.5, VIEWPORT[1])],
@@ -651,7 +703,7 @@ pub fn draw(
                 // files 标签交给 files.rs：目录树 + 点文件看内容（对齐 Web 的 FileExplorer + FileViewer）
                 let panel = Rect::from_min_size(
                     pos2(right.left() + RAIL_W, body_top),
-                    vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
+                    vec2(right_w - RAIL_W, VIEWPORT[1] - body_top),
                 );
                 if let Some(cwd) = ui
                     .ctx()
@@ -731,7 +783,7 @@ pub fn draw(
                         t,
                         Rect::from_min_size(
                             pos2(right.left() + RAIL_W, body_top),
-                            vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
+                            vec2(right_w - RAIL_W, VIEWPORT[1] - body_top),
                         ),
                         cwd,
                         summary,
@@ -745,6 +797,7 @@ pub fn draw(
                         || actions.discard.is_some()
                         || actions.checkout.is_some()
                         || actions.open.is_some()
+                        || actions.stage_hunk.is_some()
                     {
                         let mut requests: Vec<crate::bg::Job> = ui
                             .ctx()
@@ -762,6 +815,9 @@ pub fn draw(
                                 cwd: cwd.clone(),
                                 args: vec!["restore".into(), "--staged".into(), "--".into(), path],
                             });
+                        }
+                        if let Some(patch) = actions.stage_hunk {
+                            requests.push(crate::bg::Job::StageHunk { cwd: cwd.clone(), patch });
                         }
                         if let Some(path) = actions.open {
                             crate::viewer::open(ui, path.clone());
@@ -805,7 +861,7 @@ pub fn draw(
                         t,
                         Rect::from_min_size(
                             pos2(right.left() + RAIL_W, body_top),
-                            vec2(RIGHT_W - RAIL_W, VIEWPORT[1] - body_top),
+                            vec2(right_w - RAIL_W, VIEWPORT[1] - body_top),
                         ),
                         effective,
                         snap,
@@ -814,8 +870,8 @@ pub fn draw(
             }
 
             // 右栏选中态层（任务 rail：背景 + 指示条）
-            crate::rail::draw(&painter, t, rail_active);
-            rail = crate::rail::hit(ui);
+            crate::rail::draw_shifted(&painter, t, rail_active, rail_shift);
+            rail = crate::rail::hit_shifted(ui, rail_shift);
 
             // 工具条选中态（计划模式）：底色必须画在图标之前，否则会把图标盖掉。
             // Web 的 active 样式是 bg-[#E8EFFB] + ring，这里用 accent-soft 令牌近似底色。
@@ -845,7 +901,7 @@ pub fn draw(
 
             // 后台写操作的回执（新建/重命名/删除/暂存/提交都走这条：静悄悄成功也是没反馈）
             if let Some(text_value) = &bg_view.last_action {
-                let toast = Rect::from_min_size(pos2(VIEWPORT[0] - RIGHT_W - 268.0, 72.0), vec2(256.0, 30.0));
+                let toast = Rect::from_min_size(pos2(VIEWPORT[0] - right_w - 268.0, 72.0), vec2(256.0, 30.0));
                 soft_shadow(&painter, toast, 10.0, 4.0, 10.0, 2);
                 painter.rect_filled(toast, theme::corner(10.0), theme::color(p.bg_elevated));
                 painter.rect_stroke(
@@ -870,7 +926,11 @@ pub fn draw(
             if !scroll_hint {
                 skip.push(Rect::from_min_size(pos2(786.0, 418.0), vec2(10.0, 10.0)));
             }
-            crate::svg::draw_all_except(&painter, t, &skip);
+            if rail_shift.abs() < 0.01 {
+                crate::svg::draw_all_except(&painter, t, &skip);
+            } else {
+                crate::svg::draw_all_with_rail(&painter, t, rail_shift);
+            }
     }
     ShellOutcome {
         send,
