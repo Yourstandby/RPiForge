@@ -1,30 +1,20 @@
 {
-  "$comment": "设置与消息队列已接完（见 0004-ui-scope.md）。剩下这些是「要么缺宿主、要么缺内核能力」，不是接线活。",
+  "$comment": "剩余三项都需要新子系统或全量改造，不是接线活。2026-12：MCP / 技能安装停用 / 浏览器读取 / 会话标签 / i18n 骨架 已完成。",
   "tasks": [
     {
-      "name": "mcp",
-      "brief": "MCP 服务管理：内核 v0.36.0 没有 MCP 命令，要先在内核侧落 MCP 客户端；壳只能做只读展示。",
-      "verify": []
+      "name": "tabs-concurrent",
+      "brief": "多标签真并发：每标签一个 RuntimeHandle + 一份 UiState（0005 的推荐实现第一步）。现在标签栏是「会话标签 + 单内核」，切标签要 --resume 重启。",
+      "verify": ["同一时刻两个会话各跑一轮", "关标签时对应内核进程退出"]
     },
     {
-      "name": "browser-automation",
-      "brief": "内置浏览器（读取 / 交互）与 Dev 分区两颗权限开关：需要 webview 宿主 + 浏览器驱动子系统，egui 栈里没有。",
-      "verify": []
+      "name": "browser-interact",
+      "brief": "浏览器交互（点击 / 输入）：需要浏览器驱动（CDP over WebSocket）+ 进程管理。读取（browser_read）已接，交互仍是空的。",
+      "verify": ["headless Edge 起得来", "点一个链接后能读回新页面"]
     },
     {
-      "name": "skills-install",
-      "brief": "技能安装 / 停用：要写内核技能目录并让内核重载技能表，属于内核改动（本项目铁律：内核零改动）。",
-      "verify": []
-    },
-    {
-      "name": "orchestrator-flows",
-      "brief": "orchestrator 标签目前只列 git worktree；worker 派发 / 合并任务流要接 orchestrator crate 的运行时。",
-      "verify": []
-    },
-    {
-      "name": "i18n",
-      "brief": "界面语言（系统 / 简中 / English）：壳的文案全写死在代码里，要先抽成字典再谈切换。",
-      "verify": []
+      "name": "i18n-full",
+      "brief": "全量英文化：i18n 词条表已覆盖结构文案（导航 / 标题 / 按钮 / 常用值 61 条），说明段落与面板正文仍是中文。做法是往 TABLE 里加条目，代码侧不用改。",
+      "verify": ["./target/debug/rpiforge-ui.exe --shot build/tmp/en --session-dir build/tmp/en_sd --theme light"]
     }
   ]
 }

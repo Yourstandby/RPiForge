@@ -216,6 +216,8 @@ pub fn draw(
     render: crate::transcript::RenderOptions,
     sessions: &[crate::sessions::SessionRow],
     active: Option<&str>,
+    // 多标签：本进程打开过的会话 (id, 标题)。一次只活一个内核，切标签 = 重起内核 + --resume
+    opened_tabs: &[(String, String)],
     filter: &mut String,
     rail_active: usize,
 ) -> ShellOutcome {
@@ -232,6 +234,8 @@ pub fn draw(
     let mut open_panel: Option<usize> = None;
     let mut open_palette = false;
     let mut toggle_help = false;
+    let mut tab_click: Option<String> = None;
+    let mut tab_close: Option<String> = None;
     {
             let painter = ui.painter().clone();
             fill(&painter, ui.max_rect(), theme::color(p.bg));
@@ -669,7 +673,16 @@ pub fn draw(
             // 标签页 chip：DOM 量到 div @(266,40) 114×32 r4，含标题 span @(274,47) 78×19
             // 与关闭按钮 @(358,47) 18×18；激活态由底部 2px 强调色下划线表达（墨迹探针量到
             // web 暗像素 bbox x266..379.5 y50.5..70.5 —— 113px 宽的下划线是那块多出来的墨）
-            text_b(&painter, 274.0, 47.0, 12.5, ink, "New session");
+            // 第一个 chip 是「当前」：有活跃会话就显示它的标题，没有就是 New session
+            let active_label = active
+                .and_then(|id| {
+                    opened_tabs.iter()
+                        .find(|(tab_id, _)| tab_id == id)
+                        .map(|(_, title)| title.as_str())
+                })
+                .unwrap_or("New session");
+            let active_label = crate::git::shorten(active_label, 12);
+            text_b(&painter, 274.0, 47.0, 12.5, ink, &active_label);
             let x_icon = Rect::from_min_size(pos2(362.0, 51.0), vec2(11.0, 11.0));
             painter.line_segment([x_icon.left_top(), x_icon.right_bottom()], egui::Stroke::new(1.0, faint));
             painter.line_segment([x_icon.right_top(), x_icon.left_bottom()], egui::Stroke::new(1.0, faint));
@@ -677,6 +690,37 @@ pub fn draw(
             let close_hit = Rect::from_min_size(pos2(358.0, 47.0), vec2(18.0, 18.0));
             if ui.interact(close_hit, egui::Id::new("tab-close"), egui::Sense::click()).clicked() {
                 new_session = true;
+            }
+            // 多标签：其余已打开的会话排在右边（116px 一格，超出可用宽度就截断）
+            let mut chip_x = 386.0;
+            let hover_pos = ui.input(|i| i.pointer.hover_pos());
+            for (id, title) in opened_tabs.iter().filter(|(id, _)| Some(id.as_str()) != active) {
+                if chip_x + 112.0 > center_x + center_w - 44.0 {
+                    break;
+                }
+                let chip = Rect::from_min_size(pos2(chip_x, 40.0), vec2(112.0, 32.0));
+                let hovered = hover_pos.map(|pos| chip.contains(pos)).unwrap_or(false);
+                if hovered {
+                    painter.rect_filled(chip, theme::corner(4.0), theme::color(p.bg_hover));
+                }
+                let label = crate::git::shorten(title, 11);
+                text(&painter, chip.left() + 8.0, 47.0, 12.0, theme::color(p.ink_muted), &label);
+                let x_icon = Rect::from_min_size(pos2(chip.right() - 18.0, 51.0), vec2(9.0, 9.0));
+                painter.line_segment([x_icon.left_top(), x_icon.right_bottom()], egui::Stroke::new(1.0, faint));
+                painter.line_segment([x_icon.right_top(), x_icon.left_bottom()], egui::Stroke::new(1.0, faint));
+                let close_hit = Rect::from_min_size(pos2(chip.right() - 22.0, 47.0), vec2(18.0, 18.0));
+                if ui
+                    .interact(close_hit, egui::Id::new(("tab-close-extra", id.as_str())), egui::Sense::click())
+                    .clicked()
+                {
+                    tab_close = Some(id.clone());
+                } else if ui
+                    .interact(chip, egui::Id::new(("tab-chip", id.as_str())), egui::Sense::click())
+                    .clicked()
+                {
+                    tab_click = Some(id.clone());
+                }
+                chip_x += 116.0;
             }
             // 右栏开关（DOM: button 811,41 28×28）。折叠后图标跟着走到画布右端，
             // 原来那个位置（818,47.5）的图标从 icons.rs 的绘制里跳过。
@@ -1155,6 +1199,8 @@ pub fn draw(
         open_palette,
         toggle_help,
         queue,
+        tab: tab_click,
+        tab_close,
     }
 }
 
@@ -1183,6 +1229,10 @@ pub struct ShellOutcome {
     pub open_palette: bool,
     /// Alt+Enter 排队：交给内核 queue_message，本轮结束自动发出
     pub queue: Option<String>,
+    /// 点了某个标签（切到那个会话）
+    pub tab: Option<String>,
+    /// 点了某个标签上的 ×（关掉它）
+    pub tab_close: Option<String>,
     /// 侧栏底部「帮助」按钮（与 F1 同一张卡）
     pub toggle_help: bool,
 }

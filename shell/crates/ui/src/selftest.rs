@@ -156,6 +156,7 @@ pub fn run() -> Result<(), String> {
                     crate::transcript::RenderOptions::default(),
                     &sessions,
                     None,
+                    &[],
                     &mut local_filter,
                     1,
                 ));

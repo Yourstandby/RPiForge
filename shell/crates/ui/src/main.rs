@@ -81,6 +81,8 @@ struct Args {
     probe: Option<String>,
     /// 联调入口：读一个页面（browser_read）
     read: Option<String>,
+    /// 联调入口：预置几个标签（截图核对标签栏用，形如 a,b,c）
+    tabs: Option<String>,
     /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
     fleet_smoke: bool,
     /// 只打印内核二进制的解析结果（排障/打包自检用，不开窗口）
@@ -108,6 +110,7 @@ fn parse_args() -> Args {
         aux_title: None,
         probe: None,
         read: None,
+        tabs: None,
         fleet_smoke: false,
         where_kernel: false,
     };
@@ -182,6 +185,10 @@ fn parse_args() -> Args {
             }
             "--read" => {
                 args.read = value;
+                i += 2;
+            }
+            "--tabs" => {
+                args.tabs = value;
                 i += 2;
             }
             "--fleet-smoke" => {
@@ -289,9 +296,28 @@ struct App {
     last_beep: u64,
     /// 已经让辅助模型试过起标题的会话（一个会话只试一次，失败不重试到打脸）
     aux_tried: std::collections::HashSet<String>,
+    /// 多标签：本进程打开过的会话 (id, 标题)。一次只活一个内核，切标签走 --resume 重启
+    tabs: Vec<(String, String)>,
 }
 
 impl App {
+    /// 记录一个打开过的会话（多标签栏用它）。已经在了就只更新标题。
+    fn open_tab(&mut self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        let title = self
+            .sessions
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.title.clone())
+            .unwrap_or_else(|| id.chars().take(12).collect());
+        match self.tabs.iter_mut().find(|(tab_id, _)| tab_id == id) {
+            Some((_, existing)) => *existing = title,
+            None => self.tabs.push((id.to_string(), title)),
+        }
+    }
+
     /// 辅助模型自动起标题：一个会话只试一次，已经有壳侧标题（用户重命名过）就不动。
     fn auto_title(&mut self) {
         let config = self.snap.control.aux.clone();
@@ -672,6 +698,14 @@ impl eframe::App for App {
         let frame_rect = ui.max_rect();
         shell::set_viewport(frame_rect.width(), frame_rect.height());
         let draw_start = Instant::now();
+        // 标签标题跟会话列表同步（重命名后标签跟着变）；clone 一份避开借用冲突
+        let sessions_snapshot = self.sessions.clone();
+        for (id, title) in self.tabs.iter_mut() {
+            if let Some(row) = sessions_snapshot.iter().find(|row| &row.id == id) {
+                *title = row.title.clone();
+            }
+        }
+        let tabs_snapshot = self.tabs.clone();
         let outcome = shell::draw(
             ui,
             &theme::Theme::new(self.mode),
@@ -683,6 +717,7 @@ impl eframe::App for App {
             self.render,
             &visible_sessions,
             self.active.as_deref(),
+            &tabs_snapshot,
             &mut self.filter,
             self.rail_active,
         );
@@ -844,7 +879,19 @@ impl eframe::App for App {
             }
         }
         if let Some(id) = outcome.switch {
+            self.open_tab(&id);
             self.switch_to(id);
+        }
+        // 点了标签：切过去（已打开过的会话，不重复入列表）
+        if let Some(id) = outcome.tab {
+            self.switch_to(id);
+        }
+        // 标签上的 ×：从标签栏移除；关的是当前会话就回到新会话
+        if let Some(id) = outcome.tab_close {
+            self.tabs.retain(|(tab_id, _)| tab_id != &id);
+            if self.active.as_deref() == Some(id.as_str()) {
+                self.new_session();
+            }
         }
         if outcome.new_session {
             self.new_session();
@@ -1178,6 +1225,17 @@ fn main() -> eframe::Result {
 
     let shared_for_app = if live { Some(shared) } else { None };
     let section_for_app = args.settings.clone();
+    // 截图核对用：临时塞几个标签（正常运行时标签栏由打开过的会话填充）
+    let tabs_for_app: Vec<(String, String)> = args
+        .tabs
+        .as_deref()
+        .map(|list| {
+            list.split(',')
+                .filter(|id| !id.trim().is_empty())
+                .map(|id| (id.trim().to_string(), format!("会话 {}", id.trim())))
+                .collect()
+        })
+        .unwrap_or_default();
     eframe::run_native(
         "RPiForge",
         options,
@@ -1241,6 +1299,7 @@ fn main() -> eframe::Result {
                 )),
                 last_beep: 0,
                 aux_tried: std::collections::HashSet::new(),
+                tabs: tabs_for_app.clone(),
                 bench_frames: args.bench,
             }))
         }),
