@@ -167,7 +167,7 @@ pub fn run() -> Result<(), String> {
             missed.push(name);
         }
         println!(
-            "{}  {name}: new_session={} switch={:?} send={:?} rail={:?} abort={} close={} collab={} menu={:?}",
+            "{}  {name}: new_session={} switch={:?} send={:?} rail={:?} abort={} close={} collab={} menu={:?} panel={:?} palette={} help={}",
             if touched { "命中" } else { "无反应" },
             o.new_session,
             o.switch,
@@ -176,7 +176,10 @@ pub fn run() -> Result<(), String> {
             o.abort,
             closed,
             collab,
-            menu
+            menu,
+            o.open_panel,
+            o.open_palette,
+            o.toggle_help
         );
     }
 
