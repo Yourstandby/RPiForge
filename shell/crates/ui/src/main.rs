@@ -622,6 +622,12 @@ impl eframe::App for App {
                 handle.prompt(text);
             }
         }
+        // Alt+Enter：排队（内核 queue_message），不打断当前这一轮
+        if let Some(text) = outcome.queue {
+            if let Some(handle) = &self.handle {
+                handle.queue_prompt(text);
+            }
+        }
         // Ctrl+滚轮 = 整体缩放（0.8x..1.5x）：字小的时候不用去改系统缩放
         {
             let (ctrl, wheel) = ctx.input(|i| {

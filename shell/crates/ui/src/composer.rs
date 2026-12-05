@@ -37,6 +37,8 @@ pub struct ComposerOutcome {
     pub abort: bool,
     /// 要发给内核的文本（Enter 且非空且引擎就绪）
     pub send: Option<String>,
+    /// Alt+Enter：排队（内核 queue_message，本轮结束后自动发出）
+    pub queue: Option<String>,
     pub focused: bool,
 }
 
@@ -129,8 +131,10 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     text(painter, 370.0, 535.0 + dy, 11.0, faint, "Enter 发送 · Shift + Enter 换行 · @ 引用文件 · 拖拽添加");
 
     // ---- 发送：Enter 发送、Shift+Enter 换行 ----
-    let (enter, shift) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift));
+    let (enter, shift, alt) =
+        ui.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.modifiers.alt));
     let mut send = None;
+    let mut queue = None;
     // @ 补全开着时 Enter 先选第一条：否则会把「看看 @sr」这种半截引用发出去
     if enter && !shift && focused && at_completion_visible(ui, draft) {
         if let Some(query) = at_query(draft) {
@@ -142,12 +146,18 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
                     .find(|file| query.is_empty() || file.to_lowercase().contains(&query))
                 {
                     replace_at(draft, &first);
-                    return ComposerOutcome { send: None, focused, abort: false };
+                    return ComposerOutcome { send: None, queue: None, focused, abort: false };
                 }
             }
         }
     }
-    if should_send(enter, shift, draft, ready, focused) {
+    // Alt+Enter = 排队（内核 queue_message）：运行中也能发，等本轮结束自动发出
+    if should_queue(enter, shift, alt, draft, ready, focused) {
+        let body = draft.trim_end().to_string();
+        draft.clear();
+        queue = Some(body);
+    }
+    if should_send(enter && !alt, shift, draft, ready, focused) {
         let body = draft.trim_end().to_string();
         draft.clear();
         send = Some(body);
@@ -259,7 +269,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
         draft.push(' ');
     }
 
-    ComposerOutcome { send, focused, abort }
+    ComposerOutcome { send, queue, focused, abort }
 }
 
 /// 补全浮层是不是正开着（开着的时候 Enter 归补全，不归发送）
@@ -299,9 +309,15 @@ pub fn should_send(enter: bool, shift: bool, draft: &str, ready: bool, focused: 
     enter && !shift && ready && focused && !draft.trim().is_empty()
 }
 
+/// Alt+Enter 排队（内核 queue_message）：不打断当前这一轮，等它结束再发。
+/// 与发送同一套前提（就绪 / 有焦点 / 非空），区别只在修饰键。
+pub fn should_queue(enter: bool, shift: bool, alt: bool, draft: &str, ready: bool, focused: bool) -> bool {
+    enter && alt && !shift && ready && focused && !draft.trim().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{at_query, replace_at, should_send};
+    use super::{at_query, replace_at, should_queue, should_send};
 
     #[test]
     fn at_引用只在空白后触发() {
@@ -326,6 +342,10 @@ mod tests {
     #[test]
     fn enter_发送需要同时满足五个条件() {
         assert!(should_send(true, false, "hi", true, true));
+        // Alt+Enter 归排队，不再走发送
+        assert!(!should_send(true && !true, false, "hi", true, true));
+        assert!(should_queue(true, false, true, "hi", true, true));
+        assert!(!should_queue(true, true, true, "hi", true, true));
         // Shift+Enter 是换行
         assert!(!should_send(true, true, "hi", true, true));
         // 空白不发

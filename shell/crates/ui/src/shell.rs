@@ -224,6 +224,7 @@ pub fn draw(
     let mut new_session = false;
     let mut rail = None;
     let mut composer_abort = false;
+    let mut queue: Option<String> = None;
     let mut switch: Option<String> = None;
     let mut delete: Option<std::path::PathBuf> = None;
     let mut rename: Option<(String, String)> = None;
@@ -780,6 +781,7 @@ pub fn draw(
             // Composer 要拿 &mut Ui 放真正的输入框（IME 靠它），所以在这里消化掉发送动作
             let outcome = crate::composer::draw(ui, &painter, t, snap, draft);
             send = outcome.send;
+            queue = outcome.queue;
             composer_abort = outcome.abort;
 
 
@@ -1152,6 +1154,7 @@ pub fn draw(
         open_panel,
         open_palette,
         toggle_help,
+        queue,
     }
 }
 
@@ -1178,6 +1181,8 @@ pub struct ShellOutcome {
     pub open_panel: Option<usize>,
     /// 设置菜单里点了「打开命令面板」
     pub open_palette: bool,
+    /// Alt+Enter 排队：交给内核 queue_message，本轮结束自动发出
+    pub queue: Option<String>,
     /// 侧栏底部「帮助」按钮（与 F1 同一张卡）
     pub toggle_help: bool,
 }

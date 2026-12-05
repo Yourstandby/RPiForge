@@ -33,6 +33,8 @@ pub struct RuntimeConfig {
 #[derive(Debug, Clone)]
 pub enum KernelCommand {
     Prompt(String),
+    /// Alt+Enter 排队：内核 queue_message（deliverAs = nextTurn，本轮结束后自动发出）
+    QueuePrompt(String),
     Abort,
     /// 切模型（内核 set_model；provider 可选，内核归一化后回传）
     SetModel { provider: Option<String>, model_id: String },
@@ -42,6 +44,8 @@ pub enum KernelCommand {
     SetPlanMode(bool),
     /// 压缩上下文（内核 compact）
     Compact,
+    /// 调一个包命令（内核 invoke_package_command，结果是正常 prompt 流程）
+    InvokePackage(String),
     /// 文件 IO 权限档位（内核 configure_file_io）
     SetIoTier(crate::fileio::Tier),
     /// 询问档下用户点了允许/拒绝
@@ -56,6 +60,14 @@ pub struct RuntimeHandle {
 impl RuntimeHandle {
     pub fn prompt(&self, text: impl Into<String>) {
         let _ = self.tx.send(KernelCommand::Prompt(text.into()));
+    }
+
+    pub fn queue_prompt(&self, text: impl Into<String>) {
+        let _ = self.tx.send(KernelCommand::QueuePrompt(text.into()));
+    }
+
+    pub fn invoke_package(&self, command: impl Into<String>) {
+        let _ = self.tx.send(KernelCommand::InvokePackage(command.into()));
     }
 
     pub fn abort(&self) {
@@ -216,6 +228,47 @@ async fn drive(config: RuntimeConfig, state: Shared, mut cmd_rx: UnboundedReceiv
                     // 用户消息由界面乐观上屏（main.rs），这里只记错误，避免重复一条
                     if let Ok(mut guard) = state.lock() {
                         guard.prompt_error = result.err().map(|e| e.to_string());
+                    }
+                }
+                // 排队：本体不打断当前这一轮，内核把它挂到 nextTurn，本轮结束自动发出
+                Some(KernelCommand::QueuePrompt(text)) => {
+                    if !session.supports_command("queue_message") {
+                        set_control_error(&state, crate::controls::capability_error("queue_message"));
+                    } else {
+                        let frame = json!({
+                            "type": "queue_message",
+                            "message": text,
+                            "deliverAs": "nextTurn",
+                        });
+                        crate::journal::append_command(&config.session_dir, &frame);
+                        match session.call(frame).await {
+                            Ok(_) => {
+                                if let Ok(mut guard) = state.lock() {
+                                    guard.control.notify("已排队：本轮结束后自动发出");
+                                }
+                            }
+                            Err(error) => set_control_error(&state, error.to_string()),
+                        }
+                    }
+                }
+                // 包命令：内核把它渲染成一段 prompt 再跑一轮（run 期间会拒绝，壳照实报错）
+                Some(KernelCommand::InvokePackage(command)) => {
+                    if !session.supports_command("invoke_package_command") {
+                        set_control_error(
+                            &state,
+                            crate::controls::capability_error("invoke_package_command"),
+                        );
+                    } else {
+                        let frame = json!({ "type": "invoke_package_command", "command": command });
+                        crate::journal::append_command(&config.session_dir, &frame);
+                        match session.call(frame).await {
+                            Ok(_) => {
+                                if let Ok(mut guard) = state.lock() {
+                                    guard.control.notify(format!("已调用包命令 {command}，结果按事件流进转录"));
+                                }
+                            }
+                            Err(error) => set_control_error(&state, error.to_string()),
+                        }
                     }
                 }
                 // Web 侧发送键在「运行中」变成停止键，对应内核的 abort
@@ -497,6 +550,24 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
         times.push(std::time::Instant::now());
         if times.len() > 240 {
             times.remove(0);
+        }
+    }
+
+    // 扩展主动发的 UI 请求：method=notify 就是一条提示，进通知中心与状态行。
+    // 与 Web 的 remote/session.rs 同语义（那边也是把 notify 折成通知），不吞掉。
+    if kind == "extension_ui_request" {
+        let method = value.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let message = value.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        let level = value.get("notifyType").and_then(|v| v.as_str()).unwrap_or("info");
+        if !message.is_empty() {
+            let prefix = match level {
+                "error" => "扩展出错：",
+                "warning" | "warn" => "扩展提醒：",
+                _ => "扩展：",
+            };
+            guard.control.notify(format!("{prefix}{message}"));
+        } else if !method.is_empty() {
+            guard.control.notify(format!("扩展请求：{method}（本机只处理 notify）"));
         }
     }
 

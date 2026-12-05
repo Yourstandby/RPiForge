@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -299,6 +299,39 @@ fn unquote(value: &str) -> String {
     value.trim().to_string()
 }
 
+// ---- 扩展目录 ----
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionRoot {
+    /// global | project
+    pub scope: &'static str,
+    pub path: PathBuf,
+    /// 目录里真实存在的条目名（扩展目录 / 单文件扩展都算）
+    pub entries: Vec<String>,
+}
+
+/// 内核加载扩展的两个位置（cwd 警告里提到的就是 `<cwd>/.rpi/extensions`）。
+pub fn extension_dirs(cwd: &Path) -> Vec<ExtensionRoot> {
+    let mut roots: Vec<(&'static str, PathBuf)> = Vec::new();
+    if let Some(home) = home_dir() {
+        roots.push(("global", home.join(".rpi").join("agent").join("extensions")));
+    }
+    roots.push(("project", cwd.join(".rpi").join("extensions")));
+    let mut out = Vec::new();
+    for (scope, path) in roots {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        out.push(ExtensionRoot { scope, path, entries: names });
+    }
+    out
+}
+
 // ---- 工具链 ----
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,19 +356,24 @@ pub fn toolchain_cached(refresh: bool) -> Option<Vec<ToolInfo>> {
             }
         }
     }
-    if slot.is_some() && TOOLCHAIN_BUSY.swap(true, Ordering::SeqCst) {
-        // 上一轮还在跑：先给旧值（点重测时旧值也比空屏强）
-        return slot.as_ref().map(|(_, tools)| tools.clone());
-    }
-    let _ = std::thread::Builder::new()
-        .name("rpiforge-toolchain".into())
-        .spawn(|| {
-            let tools = toolchain();
-            if let Ok(mut slot) = TOOLCHAIN.lock() {
-                *slot = Some((Instant::now(), tools));
-            }
+    // BUSY 是「已经有一个探测线程在跑」的唯一凭据：只有抢到它才起线程。
+    // 之前这里写成「slot 有值就返回」是错的——首帧 slot 还是空的，于是每帧都起一个新线程，
+    // 一帧 6 个 --version 子进程，几十帧就是一串进程风暴（自检那次把整轮卡死）。
+    let fresh_spawn = !TOOLCHAIN_BUSY.swap(true, Ordering::SeqCst);
+    if fresh_spawn {
+        let spawned = std::thread::Builder::new()
+            .name("rpiforge-toolchain".into())
+            .spawn(|| {
+                let tools = toolchain();
+                if let Ok(mut slot) = TOOLCHAIN.lock() {
+                    *slot = Some((Instant::now(), tools));
+                }
+                TOOLCHAIN_BUSY.store(false, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
             TOOLCHAIN_BUSY.store(false, Ordering::SeqCst);
-        });
+        }
+    }
     slot.as_ref().map(|(_, tools)| tools.clone())
 }
 

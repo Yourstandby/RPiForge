@@ -217,7 +217,8 @@ pub fn draw(
         "provider" => section_provider(&mut cursor, snap),
         "skills" => section_skills(&mut cursor, cwd),
         "dev" => section_dev(&mut cursor),
-        "plugins" => section_plugins(&mut cursor, snap),
+        "plugins" => section_plugins(&mut cursor, snap, handle),
+        "extensions" => section_extensions(&mut cursor, cwd),
         "help" => section_help(&mut cursor),
         other => section_gap(&mut cursor, other),
     }
@@ -434,8 +435,10 @@ fn section_general(
     v.y += 4.0;
 
     v.title("输入");
-    v.kv("Enter", "发送（Shift+Enter 换行）");
-    v.gap("Web 可选「Enter 打断 / 排队」，排队要内核支持消息队列；v0.36.0 没有队列命令，本机固定打断式。");
+    v.kv("Enter", "发送");
+    v.kv("Shift+Enter", "换行");
+    v.kv("Alt+Enter", "排队（本轮结束后自动发出）");
+    v.gap("排队走内核 queue_message（deliverAs=nextTurn）：队列是内核自己的，不打断当前这一轮，也不占壳的本地变量。");
     v.title("语言");
     v.kv("当前", "中文（原生壳硬编码）");
     v.gap("Web 有 系统 / 简体中文 / English 三档（i18n 字典）；原生壳文案写死在代码里，换语言得先把文案抽成字典。");
@@ -494,14 +497,33 @@ fn section_models(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle
     v.gap("登录 / 账号体系在 Web 的 agent-host 里；本机凭据由内核自己读配置，壳不改也不存。");
 }
 
-fn section_plugins(v: &mut Cursor, snap: &Snapshot) {
+fn section_plugins(v: &mut Cursor, snap: &Snapshot, handle: Option<&RuntimeHandle>) {
     v.title("内核包命令（list_package_commands）");
     if snap.control.package_commands.is_empty() {
-        v.para("内核没装任何包命令。", 11.5, v.faint());
+        v.para("内核没装任何包命令。装包后这里会出现可点的一行。", 11.5, v.faint());
     } else {
-        for name in snap.control.package_commands.iter() {
-            text(v.painter, v.content.left(), v.y, 11.5, v.ink(), name);
-            v.y += 18.0;
+        let commands: Vec<String> = snap.control.package_commands.iter().cloned().collect();
+        for (index, name) in commands.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(v.content.left(), v.y), vec2(v.content.width(), 24.0));
+            let hover = v
+                .ui
+                .input(|i| i.pointer.hover_pos())
+                .map(|pos| row.contains(pos))
+                .unwrap_or(false);
+            if hover {
+                v.painter.rect_filled(row, theme::corner(6.0), theme::color(v.t.palette.bg_hover));
+            }
+            text_b(v.painter, row.left() + 8.0, row.top() + 4.0, 11.5, v.ink(), name);
+            text(v.painter, row.right() - 64.0, row.top() + 5.0, 10.5, v.faint(), "调用");
+            if v.ui
+                .interact(row, egui::Id::new(("rpiforge-settings-pkgcmd", index)), egui::Sense::click())
+                .clicked()
+            {
+                if let Some(handle) = handle {
+                    handle.invoke_package(name.clone());
+                }
+            }
+            v.y += 26.0;
         }
     }
     v.y += 6.0;
@@ -511,7 +533,7 @@ fn section_plugins(v: &mut Cursor, snap: &Snapshot) {
         v.y += 18.0;
     }
     v.y += 6.0;
-    v.gap("Web 的 Plugins 弹窗能启用 / 停用扩展（写 agent-host 的插件清单）；v0.36.0 内核只有「列包命令」，没有启停命令，所以这里只读。");
+    v.gap("点一行 = 内核 invoke_package_command：它把包命令渲染成 prompt 再跑一轮，过程和结果都走正常事件流（转录里能看见）。启用 / 停用包归内核的包管理，壳不装不卸。");
 }
 
 fn section_gap(v: &mut Cursor, section: &str) {
@@ -671,6 +693,35 @@ fn section_dev(v: &mut Cursor) {
     v.kv("读取页面", "未接");
     v.kv("交互操作", "未接");
     v.gap("Web 的 Dev 分区有「内置浏览器：读取 / 交互」两颗开关；原生壳没有 webview 与浏览器自动化宿主，摆了也没有执行者。桌面工具只有 open_url / 剪贴板 / 通知四个。");
+}
+
+/// Extensions：内核加载扩展的两个目录（真实内容）+ 扩展 UI 请求的处理方式。
+fn section_extensions(v: &mut Cursor, cwd: &std::path::Path) {
+    v.title("扩展目录");
+    let roots = crate::envprobe::extension_dirs(cwd);
+    if roots.is_empty() {
+        v.para("~/.rpi/agent/extensions 与 <项目>/.rpi/extensions 都不存在。", 11.5, v.faint());
+    } else {
+        for root in &roots {
+            let scope = if root.scope == "project" { "项目" } else { "全局" };
+            text_b(v.painter, v.content.left(), v.y, 11.5, v.ink(), &root.path.display().to_string());
+            text(v.painter, v.content.right() - 26.0, v.y + 1.0, 10.0, v.faint(), scope);
+            v.y += 17.0;
+            if root.entries.is_empty() {
+                v.para("（空目录）", 10.5, v.faint());
+            } else {
+                let line = root.entries.join(" · ");
+                v.para(&line, 10.5, v.faint());
+            }
+            v.y += 3.0;
+        }
+    }
+    v.y += 4.0;
+    v.title("扩展 UI 请求");
+    v.kv("notify", "进通知中心 + 状态行（已接）");
+    v.kv("其它 method", "状态行写名字（不假装执行）");
+    v.y += 2.0;
+    v.gap("扩展发 extension_ui_request 时，method=notify 的 message 原样折成一条通知（与 Web 的 remote/session.rs 同语义）；其它 method 只在状态行记一行，不画假弹窗。扩展的加载 / 卸载归内核，壳不碰。");
 }
 
 struct Group {
