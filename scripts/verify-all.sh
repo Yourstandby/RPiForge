@@ -65,6 +65,9 @@ if [ -n "$kernel" ]; then
   if [ "$fast" -eq 0 ]; then
     say "原生外壳 live 冒烟（假模型 → 内核 → 界面）"
     sh scripts/smoke-native-live.sh | tail -4
+
+    say "多 agent 冒烟（假模型 → 独立 worktree + 独立内核进程 → 终态 + 自动清理）"
+    sh scripts/smoke-fleet.sh | tail -3
   fi
 else
   echo "（跳过真内核探针：没有构建 core/pi-rust/target/release/rpi）"

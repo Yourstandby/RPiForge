@@ -236,6 +236,7 @@ shot 模式不读 git，所以金图基线仍是「暂无项目」那一帧。�
 | 插件面板 | 内核包命令清单（list_package_commands）+ 壳的桌面工具 | 包命令为空时明说"内核没装任何包命令" |
 | 引擎失败 | 画布中央摊开原因卡片 | 不再只是一行状态行小字；附日志路径 |
 | 转录键盘 | ↑/↓ 移光标、Enter 打开会话 | 光标是细边框，选中态是整块底色，两者分开 |
+| 多 agent 冒烟 | `sh scripts/smoke-fleet.sh`：假模型 → 派 worker → 终态 + worktree 自动清理 | 进 `verify-all.sh` 门禁 |
 | 舰队面板 | 派任务 → 独立 worktree + 独立内核进程 | 并发上限 3（多余排队，有空位自动补）；终态自动 `git worktree remove --force` + `prune`；状态含「排队中」 |
 | Agents 面板 | worker 详情（worktree + 最近输出 + 失败原因） | 只是本轮派生的 worker，不是会话内派生树 |
 | 服务网格面板 | 本项目 worker / worktree / 运行中汇总 + 项目登记表（可登记当前项目） | 跨项目派发未做：登记表只用于汇总与展示 |

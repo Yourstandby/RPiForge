@@ -65,6 +65,8 @@ struct Args {
     journal: bool,
     /// 交互自检：用合成指针事件点一遍界面，打印每处结局（不开窗口）
     selftest: bool,
+    /// 多 agent 冒烟：派一个 worker 等它跑完（不开窗口）
+    fleet_smoke: bool,
 }
 
 fn parse_args() -> Args {
@@ -84,6 +86,7 @@ fn parse_args() -> Args {
         replay: None,
         journal: false,
         selftest: false,
+        fleet_smoke: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -140,6 +143,10 @@ fn parse_args() -> Args {
             }
             "--selftest" => {
                 args.selftest = true;
+                i += 1;
+            }
+            "--fleet-smoke" => {
+                args.fleet_smoke = true;
                 i += 1;
             }
             "--baseline-render" => {
@@ -724,6 +731,41 @@ fn main() -> eframe::Result {
             println!("  [{}] {head}{calls}", message.role.label());
         }
         return Ok(());
+    }
+    // 多 agent 冒烟：真起 worktree + 真起内核子进程，等它进终态（CC 里不需要窗口）
+    if args.fleet_smoke {
+        let kernel = args.kernel.clone().unwrap_or_else(default_kernel);
+        if !kernel.is_file() {
+            eprintln!("找不到内核二进制 {}（先构建 core/pi-rust）", kernel.display());
+            std::process::exit(2);
+        }
+        let fleet = fleet::Fleet::new(kernel.clone(), session_dir.join("fleet-sessions"), cwd.clone());
+        let prompt = args
+            .prompt
+            .clone()
+            .unwrap_or_else(|| "用一句话证明你在工作".to_string());
+        println!("fleet 冒烟：内核 {} / 项目 {}", kernel.display(), cwd.display());
+        let id = fleet.spawn(prompt);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let workers = fleet.snapshot();
+            if let Some(worker) = workers.iter().find(|worker| worker.id == id) {
+                if worker.status.is_terminal() {
+                    println!("worker {} → {}（{}）", worker.id, worker.status.label(), worker.detail);
+                    let text: String = worker.text.chars().take(200).collect();
+                    println!("输出：{text}");
+                    if worker.status == fleet::Status::Done {
+                        return Ok(());
+                    }
+                    std::process::exit(1);
+                }
+            }
+            if Instant::now() > deadline {
+                eprintln!("fleet 冒烟超时：worker 没有进终态");
+                std::process::exit(1);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
     if args.selftest {
         if let Err(error) = selftest::run() {

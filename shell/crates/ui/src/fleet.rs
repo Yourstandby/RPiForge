@@ -244,7 +244,12 @@ impl Fleet {
     fn next_id(&self) -> String {
         let mut counter = self.inner.counter.lock().unwrap_or_else(|e| e.into_inner());
         *counter += 1;
-        format!("w{}", *counter)
+        // 带时间戳：上一次跑崩留下的分支/目录不会和这次的撞名（踩过一次）
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("w{}-{}", *counter, stamp)
     }
 
     fn launch(&self, prompt: String, project: PathBuf) -> String {
@@ -277,6 +282,17 @@ impl Fleet {
     }
 
     fn run_worker(&self, worker_id: String, prompt: String, project: PathBuf, worktree: PathBuf) {
+        // 先清残留：同名目录 / 同名分支（上次跑崩留下的）
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["worktree", "remove", "--force", worktree.to_string_lossy().as_ref()])
+            .output();
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["branch", "-D", &worker_id])
+            .output();
         let add = std::process::Command::new("git")
             .arg("-C")
             .arg(&project)
@@ -311,54 +327,58 @@ impl Fleet {
         };
         let kernel = self.inner.kernel.clone();
         let fleet = self.clone();
-        runtime.block_on(async move {
+        let task_id = worker_id.clone();
+        // 注意：先让 async 块返回 (状态, 说明) 并**把 session 丢掉**，再收尾清理 worktree。
+        // 否则内核子进程还占着工作目录（Windows 上 remove 会 Permission denied）。
+        let outcome: (Status, String) = runtime.block_on(async move {
             let options = LaunchOptions::new(&session_dir, &worktree);
             let session = match RpcSession::spawn(&kernel, &options).await {
                 Ok(session) => session,
-                Err(error) => {
-                    fleet.finish(&worker_id, Status::Failed, format!("{error}"));
-                    return;
-                }
+                Err(error) => return (Status::Failed, format!("{error}")),
             };
-            fleet.set_status(&worker_id, Status::Running, String::new());
+            fleet.set_status(&task_id, Status::Running, String::new());
             if let Err(error) = session.call(json!({ "type": "prompt", "message": prompt })).await {
-                fleet.finish(&worker_id, Status::Failed, format!("发 prompt 失败：{error}"));
-                return;
+                return (Status::Failed, format!("发 prompt 失败：{error}"));
             }
             let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
             if let Ok(mut map) = fleet.inner.stops.lock() {
-                map.insert(worker_id.clone(), stop_tx);
+                map.insert(task_id.clone(), stop_tx);
             }
             let mut rx = session.subscribe();
-            loop {
-              tokio::select! {
-                _ = stop_rx.recv() => {
-                    let _ = session.call(json!({ "type": "abort" })).await;
-                    let _ = session.call(json!({ "type": "stop" })).await;
-                    fleet.finish(&worker_id, Status::Stopped, "已按用户要求停止".to_string());
-                    return;
+            let outcome = loop {
+                tokio::select! {
+                    _ = stop_rx.recv() => {
+                        let _ = session.call(json!({ "type": "abort" })).await;
+                        let _ = session.call(json!({ "type": "stop" })).await;
+                        break (Status::Stopped, "已按用户要求停止".to_string());
+                    }
+                    incoming = rx.recv() => match incoming {
+                        Ok(value) => {
+                            if let Some(delta) = read_text_delta(&value) {
+                                fleet.append_text(&task_id, &delta);
+                            }
+                            let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+                            if kind == "agent_settled" || kind == "agent_end" {
+                                break (Status::Done, String::new());
+                            }
+                        }
+                        Err(_) => {
+                            let tail = session.stderr_tail();
+                            let line = tail.lines().last().unwrap_or("内核退出").to_string();
+                            break (Status::Failed, line);
+                        }
+                    },
                 }
-                incoming = rx.recv() => match incoming {
-                    Ok(value) => {
-                        if let Some(delta) = read_text_delta(&value) {
-                            fleet.append_text(&worker_id, &delta);
-                        }
-                        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or_default();
-                        if kind == "agent_settled" || kind == "agent_end" {
-                            fleet.finish(&worker_id, Status::Done, String::new());
-                            return;
-                        }
-                    }
-                    Err(_) => {
-                        let tail = session.stderr_tail();
-                        let line = tail.lines().last().unwrap_or("内核退出").to_string();
-                        fleet.finish(&worker_id, Status::Failed, line);
-                        return;
-                    }
-                },
-              }
-            }
+            };
+            // 收尾：让内核子进程先退出（Drop 里的 abort 需要 runtime 还活着才杀得掉进程，
+            // 否则 Windows 上它占着 worktree 目录，git worktree remove 会 Permission denied）
+            let _ = session.call(json!({ "type": "stop" })).await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            outcome
         });
+        // 这里 session 已经 drop（子进程随之收尾），再清理 worktree 才删得掉
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        self.finish(&worker_id, outcome.0, outcome.1);
     }
 
     fn set_status(&self, id: &str, status: Status, detail: String) {
