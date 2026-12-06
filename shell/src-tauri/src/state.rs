@@ -33,6 +33,8 @@ pub struct AppState {
     warm: Mutex<Option<WarmKernel>>,
     /// 正在预热中：新建会话时宁可等它，也不要再起第二个内核（两个内核抢 IO 实测 1.6s）
     pub warm_pending: std::sync::atomic::AtomicBool,
+    /// 进程面板订阅过的 cwd：事件监听按这个集合盯 .pi-tasks（最多记 8 个）
+    pub process_watch: Mutex<Vec<String>>,
 }
 
 /// 一条已经起好、等被接管的会话内核
@@ -54,6 +56,7 @@ impl AppState {
             models_cache: Mutex::new(None),
             warm: Mutex::new(None),
             warm_pending: std::sync::atomic::AtomicBool::new(false),
+            process_watch: Mutex::new(Vec::new()),
         }
     }
 

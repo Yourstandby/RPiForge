@@ -79,3 +79,22 @@ ready 之后一条 `get_state` 往返只要 **1ms** —— 也就是说延迟几
 **已知短板**：池子只有 1 条。连开第二个会话仍要等 0.6–0.8s 补货。
 要再压就得把池子扩到 2–3 条（代价：常驻 2–3 个内核进程，各 ~50MB）。
 
+
+## 受管进程面板（/api/processes）
+
+数据源是工作目录下的 `.pi-tasks`（run_bg 扩展的 runner 写的 meta + log），壳只是**只读视图**：
+
+| 面板字段 | 来源 |
+| --- | --- |
+| `status` | `queued→starting`、`running→running`、`done→exited`、`failed/timeout/conflict→crashed`、`cancelled→stopped` |
+| `exitReason` | natural / crashed / stopped |
+| `logs` / `logLineCount` | `<id>.log` 的最后 40 行 |
+| `pid` / `endpoint` / `cleanup` | **一律 null**：壳看不到 runner 的进程，不编造 |
+
+事件流 `/api/processes/events`：Rust 侧每秒看被订阅过的 cwd（面板请求过的，最多 8 个）的
+`.pi-tasks` mtime，变了就 `emit processes:changed`（形状 `{type:"processes", processes:[…]}`），
+前端 EventSource 垫片按 pathname 分流成一条 message。实测：改一次 meta.json → 收到 1 帧。
+
+写动作（stop / force-stop / restart / remove）**明确 501**：run_bg 的生命周期归扩展 runner，
+壳停不了它 —— 面板会显示这句原因，而不是假装停掉了。
+

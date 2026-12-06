@@ -73,6 +73,26 @@ class BridgedEventSource extends EventTarget {
       }
       return;
     }
+    // 受管进程面板：Rust 侧每秒看 .pi-tasks，变了就 emit processes:changed
+    if (this.pathname() === "/api/processes/events") {
+      try {
+        this.unlisten = await listen("processes:changed", (payload) => {
+          this.openOnce();
+          const message = new MessageEvent("message", {
+            data: JSON.stringify(payload.payload ?? { type: "processes", processes: [] }),
+            origin: "tauri://localhost",
+          });
+          sseStats.delivered += 1;
+          this.dispatchEvent(message);
+          this.onmessage?.call(this as unknown as EventSource, message);
+        });
+        queueMicrotask(() => this.openOnce());
+      } catch (error) {
+        console.warn("processes:changed 订阅失败：", error);
+        this.fail();
+      }
+      return;
+    }
     if (this.sessionId === null) {
       // 不是 agent 事件流（文件监听 ?type=watch、subagents/fleet/fabric 等）。
       // 这些流在 RPiForge 里暂时没有数据源：给一个「连上但永远安静」的假流。

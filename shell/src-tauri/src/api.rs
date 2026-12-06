@@ -369,9 +369,6 @@ pub async fn handle(
             "piBaseline": rpiforge_core_rpc::PI_BASELINE,
         }));
     }
-    if route == "/api/processes" {
-        return ok(json!({ "processes": [] }));
-    }
     if route == "/api/models" {
         return models_route(state);
     }
@@ -380,6 +377,9 @@ pub async fn handle(
     }
     if route == "/api/file-index" {
         return file_index_route(state, query);
+    }
+    if route == "/api/processes" {
+        return processes_route(state, method, query, &payload);
     }
     if route == "/api/bg-tasks" {
         return bg_tasks_route(state, query);
@@ -1126,10 +1126,7 @@ fn empty_route(route: &str) -> Option<ApiResponse> {
         }
         // 下面这批是「面板能开，但没有后端服务」：给空 + note。
         // 进程/终端的事件流不走这里（EventSource 垫片只映射 agent 流，见 docs/contract/gap-tauri.md）
-        "/api/processes" => json!({
-            "processes": [],
-            "note": format!("{no_service}；受管进程本来由 run_bg 的 runner 管，壳只能看 .pi-tasks（/api/bg-tasks）"),
-        }),
+        // /api/processes 走真实实现（读 .pi-tasks），见 processes_route
         "/api/herdr" => json!({ "agents": [], "note": no_service }),
         "/api/fleet" => json!({ "workers": [], "note": no_service }),
         "/api/fabric" => json!({ "projects": [], "note": no_service }),
@@ -1709,6 +1706,127 @@ fn file_index_route(state: &AppState, query: &str) -> ApiResponse {
         .map(|(path, is_dir)| json!({ "path": path, "isDir": is_dir }))
         .collect();
     ok(json!({ "matches": matches, "total": files.len(), "q": q }))
+}
+
+
+/// 把 .pi-tasks 的任务映射成 ManagedProcessView（前端 contract/domains/processes.ts 的形状）。
+///
+/// 边界：run_bg 的进程生命周期归扩展的 runner，壳只是**只读视图** —— 所以
+/// pid / endpoint / 清理策略一律 null，actions 会回明确的「壳不能停它」。
+/// 状态映射：queued→starting、running→running、done→exited、
+/// failed/timeout/conflict→crashed、cancelled→stopped。
+pub(crate) fn processes_payload(cwd: &std::path::Path) -> Value {
+    let dir = cwd.join(".pi-tasks");
+    let mut rows: Vec<(i64, Value)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_suffix(".meta.json") else { continue };
+            if !valid_task_id(id) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+            let Ok(meta) = serde_json::from_str::<Value>(&text) else { continue };
+            let started_at = entry
+                .metadata()
+                .ok()
+                .and_then(|stat| stat.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|elapsed| elapsed.as_millis() as i64)
+                .unwrap_or(0);
+            let state = meta.get("state").and_then(Value::as_str).unwrap_or("queued");
+            let (status, exit_reason) = match state {
+                "running" => ("running", Value::Null),
+                "queued" => ("starting", Value::Null),
+                "done" => ("exited", json!("natural")),
+                "cancelled" => ("stopped", json!("stopped")),
+                _ => ("crashed", json!("crashed")),
+            };
+            let exit_code = meta.get("exit").and_then(Value::as_i64);
+            let log_path = dir.join(format!("{id}.log"));
+            let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let log_line_count = log_text.lines().count();
+            let logs: Vec<String> = log_text
+                .lines()
+                .rev()
+                .take(40)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let attempts = meta.get("attempts").and_then(Value::as_u64).unwrap_or(1);
+            rows.push((
+                started_at,
+                json!({
+                    "id": id,
+                    "name": meta.get("label").and_then(Value::as_str).unwrap_or(id),
+                    "command": meta.get("cmd").and_then(Value::as_str).unwrap_or(""),
+                    "cwd": cwd.display().to_string(),
+                    "shell": "cmd",
+                    "owner": "agent",
+                    "status": status,
+                    "readiness": if status == "running" { "ready" } else { "pending" },
+                    "exitReason": exit_reason,
+                    "ready": status == "running",
+                    "endpoint": Value::Null,
+                    "url": Value::Null,
+                    // 壳看不到 runner 的 pid：不编造
+                    "pid": Value::Null,
+                    "startedAt": started_at,
+                    "endedAt": Value::Null,
+                    "durationMs": meta.get("ms").and_then(Value::as_u64).unwrap_or(0),
+                    "exitCode": exit_code,
+                    "signal": Value::Null,
+                    "restartCount": attempts.saturating_sub(1),
+                    "logs": logs,
+                    "logLineCount": log_line_count,
+                    "cleanup": Value::Null,
+                }),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    json!({
+        "processes": rows.into_iter().map(|(_, value)| value).collect::<Vec<_>>(),
+        "note": "只读视图：run_bg 的进程由扩展 runner 托管，壳不持 pid、不能停/重启",
+    })
+}
+
+/// GET /api/processes · POST /api/processes（动作）
+fn processes_route(state: &AppState, method: &str, query: &str, payload: &Value) -> ApiResponse {
+    // 面板的 cwd 可能是任意项目（不只是默认工作目录）：只读 .pi-tasks，
+    // 所以按「这个目录存在」放行，不做 resolve_git_cwd 的回落。
+    if let Some(raw) = query_value(query, "cwd") {
+        if let Ok(mut watch) = state.process_watch.lock() {
+            if !watch.iter().any(|item| item == &raw) {
+                watch.insert(0, raw.clone());
+                watch.truncate(8);
+            }
+        }
+    }
+    let requested = query_value(query, "cwd").map(std::path::PathBuf::from);
+    let cwd = match requested {
+        Some(dir) if dir.is_dir() => dir,
+        _ => match resolve_git_cwd(state, None) {
+            Some(dir) => dir,
+            None => return ok(json!({ "processes": [] })),
+        },
+    };
+    if method == "GET" {
+        return ok(processes_payload(&cwd));
+    }
+    // 写动作：不假装能做到
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+    let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+    ApiResponse {
+        status: 501,
+        body: json!({
+            "ok": false,
+            "error": format!("壳不能对 {id} 执行 {action}：run_bg 的进程生命周期归扩展 runner，壳只有只读视图"),
+            "code": "unimplemented",
+        }),
+    }
 }
 
 /// GET /api/bg-tasks?cwd=[&id=&tail=60] —— bg_task 的只读视图。

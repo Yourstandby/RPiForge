@@ -72,6 +72,49 @@ pub fn run() {
                 });
             }
 
+            // 受管进程面板的事件流：.pi-tasks 一变就广播 processes:changed（1s 轮询，和配置监听同一套）。
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use tauri::{Emitter, Manager};
+                    let stamp = |dir: &std::path::Path| -> u128 {
+                        std::fs::metadata(dir)
+                            .and_then(|meta| meta.modified())
+                            .ok()
+                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|elapsed| elapsed.as_millis())
+                            .unwrap_or(0)
+                    };
+                    // previous 记「每个被订阅 cwd 的上次 mtime」：面板可能同时看多个项目
+                    let mut previous: std::collections::HashMap<String, u128> = std::collections::HashMap::new();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        let Some(state) = handle.try_state::<state::AppState>() else { continue };
+                        let mut watched: Vec<String> = state
+                            .process_watch
+                            .lock()
+                            .map(|list| list.clone())
+                            .unwrap_or_default();
+                        if let Some(cwd) = state.default_cwd() {
+                            watched.push(cwd);
+                        }
+                        for cwd in watched {
+                            let root = std::path::PathBuf::from(&cwd);
+                            let dir = root.join(".pi-tasks");
+                            let current = stamp(&dir);
+                            let entry = previous.entry(cwd).or_insert(u128::MAX);
+                            if *entry == current {
+                                continue;
+                            }
+                            *entry = current;
+                            let mut payload = api::processes_payload(&root);
+                            payload["type"] = serde_json::json!("processes");
+                            let _ = handle.emit("processes:changed", payload);
+                        }
+                    }
+                });
+            }
+
             // 预热一条内核进程（约 0.6s）：用户点「新建会话」时直接接管，不用等内核启动。
             commands::prewarm_kernel(app.handle().clone());
 
