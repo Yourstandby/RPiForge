@@ -295,9 +295,36 @@ async function main() {
       writeFileSync(join(args.out, "dom-" + scene.name + ".json"), JSON.stringify(rows, null, 1));
     }
 
-    const { data } = await S("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false });
-    const png = Buffer.from(data, "base64");
-    if (png.length < 8 || png.readUInt32BE(0) !== 0x89504e47) throw new Error("CDP 返回的不是 PNG：" + scene.name);
+    // ---- 静帧：先冻结动画/光标，再连抓两张，逐字节一致才落盘 ----
+    // 金图门禁曾经一阵一阵地红：同一份代码、同一台机器，两次 check 结果不同，
+    // 差异都是 1~3 个格子的 AA 级抖动——抓到的是还没稳下来的那一帧。
+    await evaluate(
+      "(async () => {" +
+        "const s = document.createElement('style');" +
+        "s.textContent = '*,*::before,*::after{animation:none !important;transition:none !important;caret-color:transparent !important}';" +
+        "document.head.appendChild(s);" +
+        "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));" +
+        "return true;" +
+      "})()",
+    );
+    const grab = async () =>
+      (await S("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false })).data;
+    let png = null;
+    let stable = false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const first = await grab();
+      await sleep(160);
+      const second = await grab();
+      png = Buffer.from(second, "base64");
+      if (first === second) {
+        stable = true;
+        break;
+      }
+      console.log("  … " + scene.name + " 还在动（第 " + (attempt + 1) + " 次），等一会儿再抓");
+      await sleep(240);
+    }
+    if (!stable) problems.push("场景 " + scene.name + ": 连抓两次都不一致（抓不到静帧）");
+    if (!png || png.length < 8 || png.readUInt32BE(0) !== 0x89504e47) throw new Error("CDP 返回的不是 PNG：" + scene.name);
     // 权威产物是 base64 文本：本机终端安全软件会在几十秒内把仓库里的图片
     // 改写成 %TSD-Header-###% 开头的密文（实测 2.6MB 合成图同样中招），PNG 存不住。
     // 同一帧再落一份 PNG 方便肉眼比，但门禁只读 .b64。
