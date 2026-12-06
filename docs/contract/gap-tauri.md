@@ -24,7 +24,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 | --- | --- |
 | 前端用到的 `/api/` 路由前缀 | 76 |
 | `api.rs` 里出现的路由前缀 | 41 |
-| **前端在调、后端完全没有入口** | **31 个前缀**（2026-12 补掉 `git/diff` 与 `git/commit`） |
+| **前端在调、后端完全没有入口** | **25 个前缀**（2026-12 两批补掉：`git/diff`+`git/commit`、`file-index`、`bg-tasks`、`search/sessions`、`tool-outputs`、`trust`、`projects/create`、`mcp` 写与 `mcp/toggle`） |
 | 空答复（形状合法、无数据源） | 5 组 |
 | 明确 501 | 扩展的写操作、`/api/files` 的 raw/上传 |
 | 内核命令 | 52 条，壳通道全通 |
@@ -33,13 +33,13 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 ## 前端在调、后端完全没有入口（501）
 
 `/api/agent/`（子路由）· `/api/auth/api-key` · `/api/auth/login` · `/api/auth/logout` ·
-`/api/bg-tasks` · `/api/config/events` · `/api/core` · `/api/event` · `/api/fabric` ·
-`/api/file-index` · `/api/files/apply.`（带点路径）· `/api/fleet` ·
+`/api/config/events` · `/api/core` · `/api/event` · `/api/fabric` ·
+`/api/files/apply.`（带点路径）· `/api/fleet` ·
 `/api/herdr` · `/api/mcp/auth` · `/api/mcp/resources` · `/api/mcp/test` ·
-`/api/mcp/toggle` · `/api/memory/` · `/api/models-config/test` · `/api/oauth/usage` ·
-`/api/orchestrator` · `/api/processes/events` · `/api/projects/create` · `/api/search` ·
-`/api/search/sessions` · `/api/skills/install` · `/api/skills/search` · `/api/subagents` ·
-`/api/terminal/events` · `/api/tool-outputs` · `/api/trust` · `/api/v1/auth`
+`/api/memory/` · `/api/models-config/test` · `/api/oauth/usage` ·
+`/api/orchestrator` · `/api/processes/events` · `/api/search` ·
+`/api/skills/install` · `/api/skills/search` · `/api/subagents` ·
+`/api/terminal/events` · `/api/v1/auth`
 
 按能力归类（这是真正的缺口清单）：
 
@@ -52,7 +52,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 | 技能 | `/api/skills` 只读，`install/search` 缺 | 目录写操作 + 市场检索 |
 | 多会话协作 | `/api/fleet` · `/api/fabric` · `/api/subagents` · `/api/orchestrator` | worker 生命周期（worktree + 独立内核进程）+ 结果合并 |
 | 认证 | `/api/auth/{api-key,login,logout}` · 各 `/api/oauth/*` · `/api/v1/auth` | 凭据写入内核 agent 目录；oauth 流程要浏览器回跳 |
-| 杂项 | `/api/herdr` · `/api/memory/` · `/api/tool-outputs` · `/api/trust` · `/api/core` · `/api/event` · `/api/config/events` | 逐条确认是 PiForge 的服务端功能还是本地功能 |
+| 杂项 | **2026-12 已接**：`/api/tool-outputs`（工具日志分页，限制在工作目录/会话目录内）、`/api/trust`（决策落 app_data/trust.json，壳不返回 409 needsTrust，卡片平时不出现）、`/api/projects/create`（父目录下建项目，项目名过白名单） · 仍缺：`/api/herdr` · `/api/memory/` · `/api/core` · `/api/event` · `/api/config/events`（EventSource 垫片只映射 agent 流） |
 
 ## 空答复（面板显示空状态，不是 501）
 

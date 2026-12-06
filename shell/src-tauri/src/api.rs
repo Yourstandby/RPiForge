@@ -175,7 +175,22 @@ pub async fn handle(
         return skills_route(state);
     }
     if route == "/api/mcp" {
+        if method != "GET" {
+            return mcp_write_route(state, method, &payload);
+        }
         return mcp_route(state);
+    }
+    if route == "/api/mcp/toggle" && method == "POST" {
+        return mcp_toggle_route(state, &payload);
+    }
+    if route == "/api/projects/create" && method == "POST" {
+        return project_create_route(&payload);
+    }
+    if route == "/api/tool-outputs" && method == "POST" {
+        return tool_outputs_route(state, &payload);
+    }
+    if route == "/api/trust" && method == "POST" {
+        return trust_route(app, &payload);
     }
     if route == "/api/settings" {
         return settings_route(app, method, &payload);
@@ -727,6 +742,37 @@ mod tests {
         assert!(hits[0].0.ends_with("Composer.tsx"));
         assert!(super::file_matches(&files, "composer", 1).len() == 1, "cap 生效");
         assert!(super::file_matches(&files, "没有这个", 10).is_empty());
+    }
+
+    #[test]
+    fn 项目名与分页的边界() {
+        assert!(super::valid_project_name("my-project"));
+        assert!(!super::valid_project_name(".."), "不能是 ..");
+        assert!(!super::valid_project_name("a/b"), "不能带分隔符");
+        assert!(!super::valid_project_name("C:x"), "不能带盘符");
+        assert!(!super::valid_project_name("   "));
+        let text = "1\n2\n3\n4\n5";
+        let (page, total, more) = super::page_lines(text, 0, 2);
+        assert_eq!((page.as_str(), total, more), ("1\n2", 5, true));
+        let (page, total, more) = super::page_lines(text, 4, 10);
+        assert_eq!((page.as_str(), total, more), ("5", 5, false));
+        let (page, _, more) = super::page_lines(text, 99, 10);
+        assert!(page.is_empty() && !more, "越过末尾给空页");
+    }
+
+    #[test]
+    fn mcp_配置的增删改() {
+        let mut doc = serde_json::json!({ "mcpServers": { "a": { "command": "x" } } });
+        super::mcp_upsert(&mut doc, "b", serde_json::json!({ "url": "http://127.0.0.1:9/mcp" }));
+        assert_eq!(doc["mcpServers"]["b"]["url"], "http://127.0.0.1:9/mcp");
+        assert_eq!(doc["mcpServers"]["a"]["command"], "x", "覆盖不碰别的 server");
+        assert!(super::mcp_remove(&mut doc, "a"));
+        assert!(!super::mcp_remove(&mut doc, "a"), "删两次第二次是 false");
+        assert!(doc["mcpServers"].get("a").is_none());
+        // 空文档也能写进去（内核可能给一份没有 mcpServers 的 json）
+        let mut empty = serde_json::json!({});
+        super::mcp_upsert(&mut empty, "c", serde_json::json!({}));
+        assert!(empty["mcpServers"]["c"].is_object());
     }
 
     #[test]
@@ -1608,6 +1654,239 @@ fn parse_skill_frontmatter(text: &str, dir: &std::path::Path) -> (String, String
         }
     }
     (name.filter(|value| !value.is_empty()).unwrap_or(fallback_name), description)
+}
+
+
+/// 项目名：只允许一层目录名（建项目 = 在 parentDir 下建一个目录）
+pub(crate) fn valid_project_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 80
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+}
+
+/// 分页取行：返回 (本页文本, 总行数, 还有下一页)
+pub(crate) fn page_lines(text: &str, offset: usize, limit: usize) -> (String, usize, bool) {
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len();
+    let start = offset.min(total);
+    let end = (start + limit.max(1)).min(total);
+    (lines[start..end].join("\n"), total, end < total)
+}
+
+/// mcp.json 里写入 / 覆盖一个 server（保留其它键）
+pub(crate) fn mcp_upsert(doc: &mut Value, name: &str, config: Value) {
+    if !doc.is_object() {
+        *doc = json!({ "mcpServers": {} });
+    }
+    if !doc.get("mcpServers").map(Value::is_object).unwrap_or(false) {
+        doc["mcpServers"] = json!({});
+    }
+    doc["mcpServers"][name] = config;
+}
+
+/// 从 mcp.json 里删掉一个 server，返回是否真的删了
+pub(crate) fn mcp_remove(doc: &mut Value, name: &str) -> bool {
+    doc.get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .and_then(|map| map.remove(name))
+        .is_some()
+}
+
+/// 写 JSON 配置：先写 .tmp 再 rename，避免半截文件被内核读到
+pub(crate) fn write_json_atomic(path: &std::path::Path, value: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("建目录失败：{error}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let body = serde_json::to_vec_pretty(value).map_err(|error| format!("序列化失败：{error}"))?;
+    std::fs::write(&tmp, body).map_err(|error| format!("写临时文件失败：{error}"))?;
+    std::fs::rename(&tmp, path).map_err(|error| format!("替换配置失败：{error}"))
+}
+
+/// mcp.json 的位置：project scope 落项目 .rpi/，其余落内核 agent 目录
+fn mcp_config_path(scope: &str, cwd: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if scope == "project" {
+        return cwd.map(|dir| dir.join(".rpi").join("mcp.json"));
+    }
+    crate::agentdir::agent_dir().map(|dir| dir.join("mcp.json"))
+}
+
+/// POST /api/projects/create {parentDir, name}：在工作目录下建一个新项目目录
+fn project_create_route(payload: &Value) -> ApiResponse {
+    let parent = payload.get("parentDir").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if !valid_project_name(&name) {
+        return fail(400, format!("非法的项目名：{name}"));
+    }
+    if parent.is_empty() {
+        return fail(400, "parentDir 不能为空".to_string());
+    }
+    let root = std::path::PathBuf::from(&parent);
+    if !root.is_dir() {
+        return fail(400, format!("父目录不存在：{parent}"));
+    }
+    let target = root.join(&name);
+    if target.exists() {
+        return fail(409, format!("目录已存在：{}", target.display()));
+    }
+    match std::fs::create_dir_all(&target) {
+        Ok(()) => ok(json!({ "path": target.display().to_string(), "created": true })),
+        Err(error) => fail(500, format!("建目录失败：{error}")),
+    }
+}
+
+/// POST /api/tool-outputs {file, offset, limit}：工具日志的分页读取。
+///
+/// 安全：只允许读默认工作目录 / 会话日志目录之下的文件（这是壳自己写出来的产物），
+/// 别的地方一律 403 —— 这条路由等于「按行读任意文件」，必须收口。
+fn tool_outputs_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let Some(file) = payload.get("file").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) else {
+        return fail(400, "file 是必需的".to_string());
+    };
+    let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(80).clamp(1, 2000) as usize;
+    let path = std::path::PathBuf::from(file);
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let mut allowed = false;
+    if let Some(cwd) = state.default_cwd() {
+        if let Ok(root) = std::path::PathBuf::from(&cwd).canonicalize() {
+            allowed = resolved.starts_with(&root);
+        }
+    }
+    if !allowed {
+        if let Ok(root) = state.store().root().canonicalize() {
+            allowed = resolved.starts_with(&root);
+        }
+    }
+    if !allowed {
+        return fail(403, format!("拒绝读取工作目录/会话目录之外的文件：{file}"));
+    }
+    match std::fs::read_to_string(&resolved) {
+        Ok(text) => {
+            let (page, total, has_more) = page_lines(&text, offset, limit);
+            ok(json!({
+                "text": page,
+                "offset": offset,
+                "limit": limit,
+                "totalLines": total,
+                "hasMore": has_more,
+            }))
+        }
+        Err(error) => fail(404, format!("读不到这个文件：{error}")),
+    }
+}
+
+/// POST /api/trust {cwd, optionId}：落一次信任决策。
+///
+/// 壳目前不在任何路由上返回 409 needsTrust（会话启动由用户显式点「新建会话」触发），
+/// 所以这张卡片平时不出现；接口仍然真实落盘，等哪天加了「首次打开目录要授权」才有意义。
+fn trust_route(app: &AppHandle, payload: &Value) -> ApiResponse {
+    let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let option = payload.get("optionId").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if cwd.is_empty() || option.is_empty() {
+        return fail(400, "cwd 与 optionId 都不能为空".to_string());
+    }
+    let Some(dir) = data_dir(app) else {
+        return fail(500, "取应用数据目录失败".to_string());
+    };
+    let path = dir.join("trust.json");
+    let mut doc = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({ "decisions": {} }));
+    if !doc.get("decisions").map(Value::is_object).unwrap_or(false) {
+        doc["decisions"] = json!({});
+    }
+    doc["decisions"][&cwd] = json!(option);
+    match write_json_atomic(&path, &doc) {
+        Ok(()) => ok(json!({ "cwd": cwd, "optionId": option, "stored": true })),
+        Err(error) => fail(500, error),
+    }
+}
+
+/// POST /api/mcp（新增/覆盖 server）· DELETE /api/mcp（删一个）
+fn mcp_write_route(state: &AppState, method: &str, payload: &Value) -> ApiResponse {
+    let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("global");
+    let cwd = resolve_git_cwd(state, payload.get("cwd").and_then(Value::as_str));
+    let Some(path) = mcp_config_path(scope, cwd.as_deref()) else {
+        return fail(500, "定位不到 mcp.json".to_string());
+    };
+    let mut doc = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({ "mcpServers": {} }));
+    match method {
+        "POST" | "PUT" | "PATCH" => {
+            let Some(server) = payload.get("server") else {
+                return fail(400, "server 是必需的".to_string());
+            };
+            let name = server
+                .get("id")
+                .or_else(|| server.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if name.is_empty() {
+                return fail(400, "server.id 是必需的".to_string());
+            }
+            let mut config = server.clone();
+            if let Some(map) = config.as_object_mut() {
+                map.remove("id");
+            }
+            mcp_upsert(&mut doc, &name, config);
+            match write_json_atomic(&path, &doc) {
+                Ok(()) => ok(json!({ "saved": name, "path": path.display().to_string() })),
+                Err(error) => fail(500, error),
+            }
+        }
+        "DELETE" => {
+            let name = payload.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return fail(400, "id 是必需的".to_string());
+            }
+            if !mcp_remove(&mut doc, &name) {
+                return fail(404, format!("没有这个 server：{name}"));
+            }
+            match write_json_atomic(&path, &doc) {
+                Ok(()) => ok(json!({ "deleted": name })),
+                Err(error) => fail(500, error),
+            }
+        }
+        other => fail(405, format!("未接的方法：{other} /api/mcp")),
+    }
+}
+
+/// POST /api/mcp/toggle {id, scope, disabled, cwd}：改 server 的 disabled 标记
+fn mcp_toggle_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("global");
+    let cwd = resolve_git_cwd(state, payload.get("cwd").and_then(Value::as_str));
+    let Some(path) = mcp_config_path(scope, cwd.as_deref()) else {
+        return fail(500, "定位不到 mcp.json".to_string());
+    };
+    let id = payload.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if id.is_empty() {
+        return fail(400, "id 是必需的".to_string());
+    }
+    let disabled = payload.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+    let mut doc = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({ "mcpServers": {} }));
+    let Some(entry) = doc.get_mut("mcpServers").and_then(|map| map.get_mut(&id)) else {
+        return fail(404, format!("没有这个 server：{id}"));
+    };
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    entry["disabled"] = json!(disabled);
+    match write_json_atomic(&path, &doc) {
+        Ok(()) => ok(json!({ "id": id, "disabled": disabled })),
+        Err(error) => fail(500, error),
+    }
 }
 
 /// GET /api/mcp：读内核的 mcp.json，拍平成 { servers }。

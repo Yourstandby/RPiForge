@@ -42,6 +42,13 @@ PiForge 界面的 `fetch("/api/...")` 由 `shell/ui/src/rpiforge/bridge.ts` 转�
 | `GET /api/git/status?cwd=` | `git status --porcelain=v1 -z` + `rev-parse`（形状按前端 `StatusBody`：files/repoRoot/branch/notGitRepo） |
 | `GET /api/git/diff?cwd=&path=` | 工作区 diff → 暂存区 diff → 未跟踪文件现造统一 diff；`path` 只接受仓库内相对路径 |
 | `POST /api/git/commit` | `git add -A` + `git commit -m`，返回 `{hash, output}`；失败把 git 的 stderr 原样带回 |
+| `GET /api/file-index?cwd=&q=` | `git ls-files`（含未跟踪、尊重 .gitignore）缓存 5s；空 q 给根目录一栏，否则文件名优先命中，上限 50 |
+| `GET /api/bg-tasks?cwd=[&id=&tail=]` | 直读 `.pi-tasks/<id>.meta.json` + `.log`（id 过白名单，日志只取尾部） |
+| `POST /api/search/sessions` | 扫壳自己的 `events.jsonl`，返回 `{matches:[{sessionId,cwd,role,text,column}], sessionsScanned}` |
+| `POST /api/tool-outputs` | 工具日志分页 `{text,offset,limit,totalLines,hasMore}`；只允许工作目录/会话目录内的文件 |
+| `POST /api/trust` | 信任决策写 `app_data/trust.json`（壳目前不返回 409 needsTrust，卡片平时不出现） |
+| `POST /api/projects/create` | 在 parentDir 下建项目目录；项目名过白名单（拒绝分隔符/盘符/`..`） |
+| `POST|PUT|DELETE /api/mcp` · `POST /api/mcp/toggle` | 增删改 `mcp.json` 的 mcpServers（project scope 落项目 `.rpi/`，其余落内核 agent 目录）；原子写 |
 | `GET /api/__wired` | 已接路由清单，排障入口 |
 
 ## 空答复
