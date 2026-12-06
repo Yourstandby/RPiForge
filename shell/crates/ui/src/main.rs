@@ -285,6 +285,10 @@ struct App {
     shot: Option<PathBuf>,
     frames: u32,
     shot_requested: bool,
+    /// 截图前的静帧计数：内容连续几帧没变才抓（金图不再抓到半途那一帧）
+    quiet_frames: u32,
+    /// 上一帧的内容指纹（revision / 事件数 / beeps / 队列 / 提示条）
+    quiet_key: Option<(u64, usize, u64, usize, bool)>,
     done: Arc<AtomicBool>,
     snap: state::Snapshot,
     shared: Option<state::Shared>,
@@ -1246,7 +1250,22 @@ impl eframe::App for App {
         let waited = self.wait_events == 0
             || self.snap.events >= self.wait_events
             || self.started.elapsed() > Duration::from_secs(25);
-        if !self.shot_requested && self.frames >= 6 && waited {
+        // 静帧：内容指纹连续 5 帧不变才抓。抓图前的那一帧如果还在变（流式增量、提示条过期、
+        // 控制面回读），金图就会随机漂——Web 侧抓图同一个坑，两边都按静帧来。
+        let key = (
+            self.snap.revision,
+            self.snap.events,
+            self.snap.control.beeps,
+            self.snap.control.queue.len(),
+            self.snap.control.notice.is_some(),
+        );
+        if self.quiet_key == Some(key) {
+            self.quiet_frames += 1;
+        } else {
+            self.quiet_frames = 0;
+            self.quiet_key = Some(key);
+        }
+        if !self.shot_requested && self.frames >= 6 && waited && self.quiet_frames >= 5 {
             self.shot_requested = true;
             let done = self.done.clone();
             ctx.request_screenshot(move |image| {
@@ -1605,6 +1624,8 @@ fn main() -> eframe::Result {
                 shot,
                 frames: 0,
                 shot_requested: false,
+                quiet_frames: 0,
+                quiet_key: None,
                 done: Arc::new(AtomicBool::new(false)),
                 snap: snapshot,
                 shared: shared_for_app,
