@@ -39,11 +39,14 @@ PiForge 界面的 `fetch("/api/...")` 由 `shell/ui/src/rpiforge/bridge.ts` 转�
 | `GET /api/providers` · `/api/auth/providers` · `/api/auth/all-providers` | provider 表与 oauth 能力 |
 | `GET /api/environment` · `/api/upstream/versions` · `/api/scene` | 环境探测 / 上游版本 / 场景 |
 | `GET /api/extensions` | 内核扩展目录的真实内容（写操作 501） |
+| `GET /api/git/status?cwd=` | `git status --porcelain=v1 -z` + `rev-parse`（形状按前端 `StatusBody`：files/repoRoot/branch/notGitRepo） |
+| `GET /api/git/diff?cwd=&path=` | 工作区 diff → 暂存区 diff → 未跟踪文件现造统一 diff；`path` 只接受仓库内相对路径 |
+| `POST /api/git/commit` | `git add -A` + `git commit -m`，返回 `{hash, output}`；失败把 git 的 stderr 原样带回 |
 | `GET /api/__wired` | 已接路由清单，排障入口 |
 
 ## 空答复
 
-`/api/watchdog` · `/api/git/status` · `/api/model-pricing` · `/api/fx` · `/api/usage/upstream` ·
+`/api/watchdog` · `/api/model-pricing` · `/api/fx` · `/api/usage/upstream` ·
 `/api/{fleet,fabric,subagents}/events` · `/api/processes`
 
 ## 模型配置从哪来（重要）

@@ -181,7 +181,13 @@ pub async fn handle(
         return settings_route(app, method, &payload);
     }
     if route == "/api/git/status" {
-        return git_status_route(state);
+        return git_status_route(state, query);
+    }
+    if route == "/api/git/diff" {
+        return git_diff_route(state, query);
+    }
+    if route == "/api/git/commit" && method == "POST" {
+        return git_commit_route(state, &payload);
     }
     if let Some(response) = empty_route(route) {
         return response;
@@ -667,6 +673,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 状态解析认得出未跟踪与重命名() {
+        // "?? a.txt" + "R  new.rs" + 原路径 "old.rs"
+        let raw = "?? a.txt\0R  new.rs\0old.rs\0";
+        let files = super::parse_porcelain(raw);
+        assert_eq!(files.len(), 2, "重命名的原路径不能算成一条：{:?}", files);
+        assert_eq!(files[0].path, "a.txt");
+        assert_eq!(files[0].status, "??");
+        assert_eq!(files[1].path, "new.rs");
+        assert_eq!(files[1].status, "R");
+    }
+
+    #[test]
+    fn 未跟踪文件造得出一份统一_diff() {
+        let diff = super::untracked_diff("src/a.txt", "one\ntwo\n");
+        assert!(diff.starts_with("diff --git a/src/a.txt b/src/a.txt"), "{diff}");
+        assert!(diff.contains("--- /dev/null"), "{diff}");
+        assert!(diff.contains("@@ -0,0 +1,2 @@"), "{diff}");
+        assert!(diff.contains("+one\n+two"), "{diff}");
+    }
+
+    #[test]
+    fn 查询串取值会解码() {
+        let query = "cwd=D%3A/Pi/RPiForge&path=src%2Fapi.rs";
+        assert_eq!(super::query_value(query, "cwd").as_deref(), Some("D:/Pi/RPiForge"));
+        assert_eq!(super::query_value(query, "path").as_deref(), Some("src/api.rs"));
+        assert_eq!(super::query_value(query, "missing"), None);
+    }
+
+    #[test]
     fn percent_decode_roundtrip() {
         assert_eq!(percent_decode("D%3A/Pi/RPi%20Forge"), "D:/Pi/RPi Forge");
         assert_eq!(percent_decode("plain"), "plain");
@@ -777,38 +812,219 @@ fn settings_route(app: &AppHandle, method: &str, payload: &Value) -> ApiResponse
 ///
 /// 直接问 git（`status --porcelain=v1 -z` + `diff --numstat`），不自己实现仓库扫描：
 /// git 已经在做增量索引了，绕过它只会更慢更错。
-fn git_status_route(state: &AppState) -> ApiResponse {
-    let cwd = state.default_cwd().unwrap_or_else(|| ".".to_string());
-    let run = |args: &[&str]| -> Option<String> {
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(&cwd)
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&output.stdout).to_string())
-    };
+/// 一条 git 状态：路径 + 两位状态码（porcelain v1 的 X/Y）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GitFile {
+    pub path: String,
+    /// 去空白的两位码（"M" / "??" / "R" …）；前端按首字母上色
+    pub status: String,
+    pub index: String,
+    pub worktree: String,
+}
 
-    let Some(status) = run(&["status", "--porcelain=v1", "-z"]) else {
-        return ok(json!({ "isRepo": false, "branch": null, "changes": [], "cwd": cwd }));
+/// git status --porcelain=v1 -z 的解析。
+///
+/// 两个坑都踩过：
+/// 1. -z 模式下条目用 NUL 分隔，末尾还有一个空段 —— 不能按行切。
+/// 2. 重命名 / 复制条目后面紧跟一段「原路径」，它不是新条目；不跳过的话，
+///    文件名会被当成状态码解析出来，列表里凭空多一行垃圾。
+pub(crate) fn parse_porcelain(raw: &str) -> Vec<GitFile> {
+    let parts: Vec<&str> = raw.split('\0').collect();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < parts.len() {
+        let entry = parts[index];
+        index += 1;
+        if entry.len() < 4 {
+            continue;
+        }
+        let x = entry.get(0..1).unwrap_or(" ").to_string();
+        let y = entry.get(1..2).unwrap_or(" ").to_string();
+        let path = entry.get(3..).unwrap_or("").to_string();
+        if x == "R" || x == "C" || y == "R" || y == "C" {
+            index += 1;
+        }
+        let status = format!("{x}{y}").trim().to_string();
+        out.push(GitFile { path, status, index: x, worktree: y });
+    }
+    out
+}
+
+/// 未跟踪文件没有 git diff 可看：按统一 diff 的形状造一份（-/dev/null → + 全文件）。
+/// 前端 diff-lines.ts 只认 @@ 头与 +/- 行，所以这里照它的口径造。
+pub(crate) fn untracked_diff(path: &str, content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let count = lines.len();
+    let mut out = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n"
+    );
+    for line in lines {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// 查询串里取一个参数（已 percent 解码）
+fn query_value(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        if name == key {
+            Some(percent_decode(value))
+        } else {
+            None
+        }
+    })
+}
+
+/// 只允许在默认工作目录里跑 git：前端会带 cwd，但壳不信它。
+/// 不一致时**回落到默认 cwd**而不是报错——路径大小写/分隔符差异不该让整个 Diff 面板变红。
+fn resolve_git_cwd(state: &AppState, requested: Option<&str>) -> Option<std::path::PathBuf> {
+    let default = state.default_cwd()?;
+    let root = std::path::PathBuf::from(&default);
+    let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Some(root);
     };
-    let branch = run(&["rev-parse", "--abbrev-ref", "HEAD"])
+    let wanted = std::path::PathBuf::from(requested);
+    let same = match (wanted.canonicalize(), root.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    Some(if same { wanted } else { root })
+}
+
+fn run_git(cwd: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|error| format!("跑不了 git：{error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// GET /api/git/status?cwd=：Diff 面板的数据源。
+///
+/// 形状按前端 StatusBody（files / repoRoot / branch / notGitRepo）——之前这里返回的是
+/// changes，字段名对不上，面板因此永远是空的（前端读 body.files ?? []）。
+fn git_status_route(state: &AppState, query: &str) -> ApiResponse {
+    let Some(cwd) = resolve_git_cwd(state, query_value(query, "cwd").as_deref()) else {
+        return fail(500, "拿不到工作目录".to_string());
+    };
+    let cwd_text = cwd.display().to_string();
+    let Ok(status) = run_git(&cwd, &["status", "--porcelain=v1", "-z"]) else {
+        return ok(json!({
+            "files": [],
+            "repoRoot": null,
+            "branch": null,
+            "notGitRepo": true,
+            "cwd": cwd_text,
+        }));
+    };
+    let files: Vec<Value> = parse_porcelain(&status)
+        .into_iter()
+        .map(|file| {
+            json!({
+                "path": file.path,
+                "status": file.status,
+                "index": file.index,
+                "worktree": file.worktree,
+            })
+        })
+        .collect();
+    let branch = run_git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .ok()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
+    let repo_root = run_git(&cwd, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .map(|text| text.trim().replace('\\', "/"))
+        .filter(|text| !text.is_empty());
+    ok(json!({
+        "files": files,
+        "repoRoot": repo_root,
+        "branch": branch,
+        "notGitRepo": false,
+        "cwd": cwd_text,
+    }))
+}
 
-    let mut changes = Vec::new();
-    for entry in status.split('\0').filter(|entry| entry.len() > 3) {
-        let code = &entry[..2];
-        let path = entry[3..].to_string();
-        changes.push(json!({
-            "path": path,
-            "status": code.trim(),
-            "staged": code.starts_with(['A', 'M', 'R', 'D']),
-        }));
+/// GET /api/git/diff?cwd=&path=：单个文件的统一 diff。
+///
+/// 顺序：工作区 diff → 暂存区 diff → 未跟踪文件现造一份。
+/// 前两条都空且文件读得到时（= 未跟踪），才造 diff；已跟踪但没改动就是真的空串。
+fn git_diff_route(state: &AppState, query: &str) -> ApiResponse {
+    let Some(cwd) = resolve_git_cwd(state, query_value(query, "cwd").as_deref()) else {
+        return fail(500, "拿不到工作目录".to_string());
+    };
+    let Some(path) = query_value(query, "path").filter(|value| !value.trim().is_empty()) else {
+        return fail(400, "path 是必需的".to_string());
+    };
+    // 只接受仓库内相对路径：绝对路径与 .. 一律拒绝（这个接口会把文件内容读出来）
+    if path.starts_with('/') || path.contains("..") || path.contains(':') {
+        return fail(400, format!("path 必须是仓库内的相对路径：{path}"));
     }
-    ok(json!({ "isRepo": true, "branch": branch, "changes": changes, "cwd": cwd }))
+    if let Ok(diff) = run_git(&cwd, &["diff", "--no-color", "--", &path]) {
+        if !diff.trim().is_empty() {
+            return ok(json!({ "diff": diff, "path": path }));
+        }
+    }
+    if let Ok(diff) = run_git(&cwd, &["diff", "--cached", "--no-color", "--", &path]) {
+        if !diff.trim().is_empty() {
+            return ok(json!({ "diff": diff, "path": path }));
+        }
+    }
+    // 前两条都空时有两种可能：已跟踪但干净，或压根没被跟踪。
+    // 必须问 git 才知道是哪种——不能拿「读得到文件」当未跟踪的判断，那样会给每个
+    // 没改过的文件画一份「全新文件」的假 diff（踩过：package.json 被显示成新增）。
+    let untracked = run_git(&cwd, &["ls-files", "--others", "--exclude-standard", "--", &path])
+        .map(|text| !text.trim().is_empty())
+        .unwrap_or(false);
+    if !untracked {
+        return ok(json!({ "diff": "", "path": path, "untracked": false }));
+    }
+    match std::fs::read_to_string(cwd.join(&path)) {
+        Ok(content) => ok(json!({ "diff": untracked_diff(&path, &content), "path": path, "untracked": true })),
+        Err(_) => ok(json!({ "diff": "", "path": path, "untracked": true })),
+    }
+}
+
+/// POST /api/git/commit {cwd, message}：git add -A + git commit -m。
+///
+/// 这是**写操作**：失败时把 git 自己的 stderr 原样带回（前端会显示最后两行），
+/// 不吞掉「没有配置 user.email」这类关键信息。
+fn git_commit_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let Some(cwd) = resolve_git_cwd(state, payload.get("cwd").and_then(Value::as_str)) else {
+        return fail(500, "拿不到工作目录".to_string());
+    };
+    let message = payload.get("message").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if message.is_empty() {
+        return fail(400, "message 不能为空".to_string());
+    }
+    if let Err(error) = run_git(&cwd, &["add", "-A"]) {
+        return ApiResponse {
+            status: 500,
+            body: json!({ "error": format!("git add 失败：{error}"), "output": error }),
+        };
+    }
+    let mut output = String::new();
+    match run_git(&cwd, &["commit", "-m", &message]) {
+        Ok(text) => output.push_str(&text),
+        Err(error) => {
+            return ApiResponse {
+                status: 500,
+                body: json!({ "error": "git commit 失败", "output": error }),
+            };
+        }
+    }
+    let hash = run_git(&cwd, &["rev-parse", "--short", "HEAD"])
+        .map(|text| text.trim().to_string())
+        .ok()
+        .filter(|text| !text.is_empty());
+    ok(json!({ "hash": hash, "output": output }))
 }
 
 

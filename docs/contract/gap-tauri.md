@@ -24,7 +24,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 | --- | --- |
 | 前端用到的 `/api/` 路由前缀 | 76 |
 | `api.rs` 里出现的路由前缀 | 41 |
-| **前端在调、后端完全没有入口** | **33 个前缀** |
+| **前端在调、后端完全没有入口** | **31 个前缀**（2026-12 补掉 `git/diff` 与 `git/commit`） |
 | 空答复（形状合法、无数据源） | 5 组 |
 | 明确 501 | 扩展的写操作、`/api/files` 的 raw/上传 |
 | 内核命令 | 52 条，壳通道全通 |
@@ -34,8 +34,8 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 
 `/api/agent/`（子路由）· `/api/auth/api-key` · `/api/auth/login` · `/api/auth/logout` ·
 `/api/bg-tasks` · `/api/config/events` · `/api/core` · `/api/event` · `/api/fabric` ·
-`/api/file-index` · `/api/files/apply.`（带点路径）· `/api/fleet` · `/api/git/commit` ·
-`/api/git/diff` · `/api/herdr` · `/api/mcp/auth` · `/api/mcp/resources` · `/api/mcp/test` ·
+`/api/file-index` · `/api/files/apply.`（带点路径）· `/api/fleet` ·
+`/api/herdr` · `/api/mcp/auth` · `/api/mcp/resources` · `/api/mcp/test` ·
 `/api/mcp/toggle` · `/api/memory/` · `/api/models-config/test` · `/api/oauth/usage` ·
 `/api/orchestrator` · `/api/processes/events` · `/api/projects/create` · `/api/search` ·
 `/api/search/sessions` · `/api/skills/install` · `/api/skills/search` · `/api/subagents` ·
@@ -45,7 +45,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 
 | 类 | 缺的路由 | 需要什么 |
 | --- | --- | --- |
-| Git | `/api/git/status`（空答复）· `/api/git/diff` · `/api/git/commit` | 壳侧跑 `git`（工作目录已知），diff 用 `git diff`，commit 要写操作确认 |
+| Git | **2026-12 已接**：`status`（porcelain v1 `-z` 解析，含重命名跳过原路径）+ `diff`（工作区 → 暂存区 → 未跟踪现造，`path` 限定仓库内相对路径）+ `commit`（`add -A` + `commit -m`，失败带 git 原文） | 只有这三条：切分支、单 hunk 暂存、force push 都不做 |
 | 搜索 | `/api/search` · `/api/search/sessions` · `/api/file-index` | 文件枚举 + 内容搜索（`git grep` 或自遍历，尊重 .gitignore），后台线程 |
 | 后台任务 / 进程 | `/api/bg-tasks` · `/api/processes/events` · `/api/terminal/events` | 受管子进程表 + 事件流（PTY/终端是独立子系统） |
 | MCP | `/api/mcp` 只读通了，`/api/mcp/{auth,resources,test,toggle}` 全缺 | MCP 宿主（stdio + HTTP + 老式 SSE）与工具桥 |
