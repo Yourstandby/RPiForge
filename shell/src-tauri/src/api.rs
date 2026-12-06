@@ -294,6 +294,12 @@ pub async fn handle(
         return skills_route(state);
     }
 
+    if route == "/api/models-config/test" && method == "POST" {
+        return models_config_test_route(&payload).await;
+    }
+    if route == "/api/skills/search" && method == "POST" {
+        return skills_search_route(&payload).await;
+    }
     // ---- MCP 宿主：test / resources / read ----
     if route == "/api/mcp/test" && method == "POST" {
         return mcp_test_route(state, &payload).await;
@@ -350,6 +356,9 @@ pub async fn handle(
         return git_commit_route(state, &payload);
     }
     if let Some(response) = empty_route(route) {
+        return response;
+    }
+    if let Some(response) = unimplemented_route(route, method) {
         return response;
     }
     if route == "/api/desktop-settings" {
@@ -920,6 +929,46 @@ mod tests {
     }
 
     #[test]
+    fn 空答复与未接分得开() {
+        // 没有后端的读接口：200 + 空 + note
+        let processes = super::empty_route("/api/processes").expect("要有空答复");
+        assert_eq!(processes.status, 200);
+        assert_eq!(processes.body["processes"].as_array().unwrap().len(), 0);
+        assert!(processes.body["note"].as_str().unwrap().contains("没有这个子系统"));
+        let memory = super::empty_route("/api/memory/recall").expect("memory 前缀也要认");
+        assert_eq!(memory.body["hits"].as_array().unwrap().len(), 0);
+        // 真未接：501 + 原因
+        let install = super::unimplemented_route("/api/skills/install", "POST").expect("要 501");
+        assert_eq!(install.status, 501);
+        assert!(install.body["error"].as_str().unwrap().contains("未接"));
+        assert!(super::unimplemented_route("/api/health", "GET").is_none());
+    }
+
+    #[test]
+    fn 探测模型优先非推理() {
+        let entry = serde_json::json!({
+            "models": [
+                { "id": "thinker", "reasoning": true },
+                { "id": "fast", "reasoning": false }
+            ]
+        });
+        assert_eq!(super::probe_model(&entry).as_deref(), Some("fast"));
+        let only_reasoning = serde_json::json!({ "models": [{ "id": "only", "reasoning": true }] });
+        assert_eq!(super::probe_model(&only_reasoning).as_deref(), Some("only"), "没有非推理的就退而取第一个");
+        assert!(super::probe_model(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn 安装量按前端口径格式化() {
+        assert_eq!(super::format_installs(Some(1)), "1 install");
+        assert_eq!(super::format_installs(Some(999)), "999 installs");
+        assert_eq!(super::format_installs(Some(1_200)), "1.2K installs");
+        assert_eq!(super::format_installs(Some(3_000_000)), "3M installs");
+        assert_eq!(super::format_installs(None), "");
+        assert_eq!(super::format_installs(Some(0)), "");
+    }
+
+    #[test]
     fn 项目名与分页的边界() {
         assert!(super::valid_project_name("my-project"));
         assert!(!super::valid_project_name(".."), "不能是 ..");
@@ -1061,6 +1110,11 @@ mod tests {
 /// 首屏会调、但没有真实数据源的路由。全部给「空但形状合理」的答复：
 /// 界面据此渲染空状态，而不是弹错误。等真正做那块功能时逐条替换。
 fn empty_route(route: &str) -> Option<ApiResponse> {
+    // 「空答复」和「未接」是两种东西：
+    // * 空答复 = 这个面板确实没东西可显示（壳没有那个子系统），给形状合法的空值 + note 说明，
+    //   界面渲染空状态而不是红条。
+    // * 未接 = 501，界面上必须看得见，不许用空值糊过去。
+    let no_service = "壳没有这个子系统（PiForge 这项由它的宿主服务提供）；数据源不存在，不是读取失败";
     let body = match route {
         "/api/watchdog" => json!({ "enabled": false, "sessions": [], "alerts": [] }),
         // git status 走真实实现，见 git_status_route。
@@ -1070,9 +1124,42 @@ fn empty_route(route: &str) -> Option<ApiResponse> {
         "/api/fleet/events" | "/api/fabric/events" | "/api/subagents/events" => {
             json!({ "events": [] })
         }
-        _ => return None,
+        // 下面这批是「面板能开，但没有后端服务」：给空 + note。
+        // 进程/终端的事件流不走这里（EventSource 垫片只映射 agent 流，见 docs/contract/gap-tauri.md）
+        "/api/processes" => json!({
+            "processes": [],
+            "note": format!("{no_service}；受管进程本来由 run_bg 的 runner 管，壳只能看 .pi-tasks（/api/bg-tasks）"),
+        }),
+        "/api/herdr" => json!({ "agents": [], "note": no_service }),
+        "/api/fleet" => json!({ "workers": [], "note": no_service }),
+        "/api/fabric" => json!({ "projects": [], "note": no_service }),
+        "/api/subagents" => json!({ "agents": [], "note": no_service }),
+        "/api/orchestrator" => json!({ "workers": [], "worktrees": [], "note": no_service }),
+        _ => {
+            if route.starts_with("/api/memory") {
+                return Some(ok(json!({ "hits": [], "memories": [], "note": no_service })));
+            }
+            return None;
+        }
     };
     Some(ok(body))
+}
+
+/// 明确未接的路由：501 + 原因，别让界面以为「就是空的」
+fn unimplemented_route(route: &str, method: &str) -> Option<ApiResponse> {
+    let reason = match route {
+        "/api/skills/install" => {
+            "skills.sh 的包下载格式没有公开规范（要拉某个 slug 的文件树并落到 skills/ 下）；             目前只能手装：把技能目录放进 ~/.agents/skills 或项目的 .agents/skills"
+        }
+        "/api/auth/login" | "/api/auth/logout" | "/api/v1/auth" => {
+            "OAuth 登录要开浏览器、接回跳、把 token 写进内核的 auth store；壳目前只支持用 /api/auth/api-key 写静态 key"
+        }
+        _ => return None,
+    };
+    Some(ApiResponse {
+        status: 501,
+        body: json!({ "error": format!("未接：{method} {route}（{reason}）"), "code": "unimplemented", "route": route }),
+    })
 }
 
 /// GET|POST /api/settings：Pi 的 settings.json（与 desktop-settings 分开存，跟 PiForge 一致）。
@@ -1899,6 +1986,235 @@ pub(crate) fn page_lines(text: &str, offset: usize, limit: usize) -> (String, us
     (lines[start..end].join("\n"), total, end < total)
 }
 
+
+/// provider 的探测客户端：本机/内网地址必须绕代理（否则「服务没开」会被系统代理误报成网络故障）
+pub(crate) fn is_local_url(base_url: &str) -> bool {
+    base_url.contains("127.0.0.1")
+        || base_url.contains("localhost")
+        || base_url.contains("192.168.")
+        || base_url.contains("10.")
+        || base_url.contains("172.16.")
+}
+
+fn provider_client(base_url: &str, timeout: std::time::Duration) -> Result<reqwest::blocking::Client, String> {
+    let local = base_url.contains("127.0.0.1")
+        || base_url.contains("localhost")
+        || base_url.contains("192.168.")
+        || base_url.contains("10.")
+        || base_url.contains("172.16.");
+    let builder = reqwest::blocking::Client::builder().timeout(timeout);
+    let builder = if local { builder.no_proxy() } else { builder };
+    builder.build().map_err(|error| format!("建 HTTP 客户端失败：{error}"))
+}
+
+/// 从 models.json 取一个 provider 条目（baseUrl / apiKey / models）
+pub(crate) fn provider_entry(doc: &Value, name: &str) -> Option<Value> {
+    doc.get("providers")
+        .and_then(|map| map.get(name))
+        .filter(|entry| entry.is_object())
+        .cloned()
+}
+
+/// 探测用哪个模型：优先「第一个非 reasoning 的」（探测要快、要便宜），否则取第一个
+pub(crate) fn probe_model(entry: &Value) -> Option<String> {
+    let models = entry.get("models").and_then(|value| value.as_array())?;
+    let is_reasoning = |model: &&Value| model.get("reasoning").and_then(Value::as_bool).unwrap_or(false);
+    let pick = models.iter().find(|model| !is_reasoning(model)).or_else(|| models.first());
+    pick.and_then(|model| {
+        model
+            .get("id")
+            .or_else(|| model.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+/// POST /api/models-config/test {providerName[, modelId]}
+///
+/// 真发一次请求：有模型就探 /chat/completions（max_tokens=1，能证明确实能用），
+/// 没有模型就探 GET baseUrl/models。凭据：models.json 的 apiKey → 环境变量兜底。
+async fn models_config_test_route(payload: &Value) -> ApiResponse {
+    let Some(provider_name) = payload
+        .get("providerName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+    else {
+        return fail(400, "providerName 是必需的".to_string());
+    };
+    let Some(dir) = crate::agentdir::agent_dir() else {
+        return fail(500, "定位不到内核 agent 目录".to_string());
+    };
+    let doc = crate::agentdir::read_json(&dir.join("models.json"));
+    let Some(entry) = provider_entry(&doc, &provider_name) else {
+        return ok(json!({ "ok": false, "error": format!("models.json 里没有这个 provider：{provider_name}") }));
+    };
+    let base_url = entry
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    if base_url.is_empty() {
+        return ok(json!({ "ok": false, "error": format!("provider {provider_name} 没有 baseUrl") }));
+    }
+    let stored_key = entry.get("apiKey").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let api_key = if !stored_key.is_empty() {
+        stored_key
+    } else {
+        let upper = provider_name.to_uppercase().replace('-', "_");
+        let candidates = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", upper.as_str()];
+        candidates
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|value| !value.trim().is_empty())
+            .unwrap_or_default()
+    };
+    if api_key.is_empty() {
+        return ok(json!({
+            "ok": false,
+            "error": format!("provider {provider_name} 没有可用凭据（models.json 没有 apiKey，环境变量也没有）"),
+        }));
+    }
+    let model = payload
+        .get("modelId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| probe_model(&entry));
+    let outcome = blocking(move || {
+        let client = provider_client(&base_url, std::time::Duration::from_secs(20))?;
+        let started = std::time::Instant::now();
+        let response = match model {
+            Some(model) => client
+                .post(format!("{base_url}/chat/completions"))
+                .bearer_auth(&api_key)
+                .json(&json!({
+                    "model": model,
+                    "messages": [{ "role": "user", "content": "ping" }],
+                    "max_tokens": 1,
+                    "stream": false,
+                }))
+                .send()
+                .map_err(|error| format!("请求 {base_url}/chat/completions 失败：{error}"))?,
+            None => client
+                .get(format!("{base_url}/models"))
+                .bearer_auth(&api_key)
+                .send()
+                .map_err(|error| format!("请求 {base_url}/models 失败：{error}"))?,
+        };
+        let status = response.status().as_u16();
+        let text = response.text().unwrap_or_default();
+        Ok((status, started.elapsed().as_millis() as u64, text))
+    })
+    .await;
+    match outcome {
+        Ok((status, latency, text)) => {
+            let ok_status = (200..400).contains(&status);
+            ok(json!({
+                "ok": ok_status,
+                "status": status,
+                "latencyMs": latency,
+                "responseText": text.chars().take(300).collect::<String>(),
+                "error": if ok_status { Value::Null } else { json!(format!("HTTP {status}")) },
+            }))
+        }
+        Err(error) => ok(json!({ "ok": false, "error": error })),
+    }
+}
+
+/// POST /api/skills/search {query, limit} —— 代理 skills.sh 的检索接口。
+///
+/// 参考实现是 PiForge 的 app/api/skills/search/route.ts：先打 https://skills.sh/api/search，
+/// 失败再退回 npx skills find。壳只做前一半（npx 那条要装 skills CLI，属外部依赖），
+/// 失败时把 HTTP 状态与原因原样带回，不返回空列表装作「没搜到」。
+async fn skills_search_route(payload: &Value) -> ApiResponse {
+    let query = payload.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if query.is_empty() {
+        return fail(400, "query 是必需的".to_string());
+    }
+    let limit = payload
+        .get("limit")
+        .and_then(|value| value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())))
+        .unwrap_or(50)
+        .clamp(1, 50);
+    let base = std::env::var("SKILLS_API_URL")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "https://skills.sh".to_string());
+    let outcome = blocking(move || {
+        // 本地/内网地址必须绕系统代理：本机 mock 或自建 registry 走代理会变成「拒绝连接」
+        let client = provider_client(&base, std::time::Duration::from_secs(20))?;
+        let url = format!("{base}/api/search");
+        let response = client
+            .get(&url)
+            .query(&[("q", query.as_str()), ("limit", &limit.to_string())])
+            .send()
+            .map_err(|error| format!("请求 {url} 失败：{error}"))?;
+        let status = response.status().as_u16();
+        let text = response.text().unwrap_or_default();
+        if !(200..300).contains(&status) {
+            return Err(format!("skills.sh 返回 HTTP {status}：{}", text.chars().take(200).collect::<String>()));
+        }
+        Ok((base, text))
+    })
+    .await;
+    match outcome {
+        Ok((base, text)) => {
+            let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({}));
+            let results: Vec<Value> = parsed
+                .get("skills")
+                .and_then(Value::as_array)
+                .map(|skills| {
+                    skills
+                        .iter()
+                        .filter_map(|skill| {
+                            let name = skill.get("name").and_then(Value::as_str)?.trim().to_string();
+                            let source = skill
+                                .get("source")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_string);
+                            let slug = skill.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            if name.is_empty() || (source.is_none() && slug.is_empty()) {
+                                return None;
+                            }
+                            let package = match &source {
+                                Some(source) => format!("{source}@{name}"),
+                                None => format!("{slug}@{name}"),
+                            };
+                            let installs = format_installs(skill.get("installs").and_then(Value::as_u64));
+                            let url = if slug.is_empty() { String::new() } else { format!("{base}/{slug}") };
+                            Some(json!({ "package": package, "installs": installs, "url": url }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            ok(json!({ "results": results, "source": "skills.sh" }))
+        }
+        Err(error) => fail(502, error),
+    }
+}
+
+/// 安装量的展示口径与前端一致（1.2K / 3M / 12 installs）
+pub(crate) fn format_installs(count: Option<u64>) -> String {
+    let Some(count) = count.filter(|value| *value > 0) else { return String::new() };
+    let trim = |value: f64| {
+        let text = format!("{value:.1}");
+        text.trim_end_matches(".0").to_string()
+    };
+    if count >= 1_000_000 {
+        format!("{}M installs", trim(count as f64 / 1_000_000.0))
+    } else if count >= 1_000 {
+        format!("{}K installs", trim(count as f64 / 1_000.0))
+    } else if count == 1 {
+        "1 install".to_string()
+    } else {
+        format!("{count} installs")
+    }
+}
 
 /// 从 mcp.json 取一条 server 的连接参数（scope: project 落项目 .rpi/，其余落内核 agent 目录）
 fn stored_mcp_connection(

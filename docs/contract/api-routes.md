@@ -54,7 +54,30 @@ PiForge 界面的 `fetch("/api/...")` 由 `shell/ui/src/rpiforge/bridge.ts` 转�
 | `POST /api/auth/api-key/:provider` | 转发内核 `set_api_key`（壳不自己写 auth store，避免第二份配置）；没有活着的内核进程时 503 明说 |
 | `GET /api/__wired` | 已接路由清单，排障入口 |
 
-## 空答复
+## 真接入（2026-12 第三批）
+
+| 路由 | 实现 |
+| --- | --- |
+| `POST /api/models-config/test` | 真发一次请求：有模型走 `POST <baseUrl>/chat/completions`（max_tokens=1），否则 `GET <baseUrl>/models`；凭据 models.json → 环境变量兜底；回 `{ok,status,latencyMs,responseText}` |
+| `POST /api/skills/search` | 代理 `skills.sh/api/search`（`SKILLS_API_URL` 可覆盖），映射成 `{results:[{package,installs,url}]}`；失败把 HTTP 状态带回，不返回空列表装作没搜到 |
+
+## 空答复（面板显示空状态 + note，不是 501）
+
+`/api/processes` · `/api/herdr` · `/api/fleet` · `/api/fabric` · `/api/subagents` · `/api/orchestrator` · `/api/memory/*`
+
+这些是 PiForge **宿主服务**提供的能力，壳里没有对应子系统 —— 空值是真的（没有 worker / 没有记忆库），
+每个答复都带 `note` 说明「数据源不存在，不是读取失败」。
+
+## 明确未接（501 + 原因）
+
+| 路由 | 为什么 |
+| --- | --- |
+| `/api/skills/install` | skills.sh 的包下载格式没有公开规范；目前只能手装目录 |
+| `/api/auth/{login,logout}` · `/api/v1/auth` | OAuth 要开浏览器、接回跳、写内核 auth store；壳只支持 `/api/auth/api-key` 写静态 key |
+| `/api/mcp/auth` | 同上（MCP OAuth） |
+| `/api/{processes,terminal,config}/events` | EventSource 垫片只映射 agent 事件流；这三条要各自的 SSE 源 |
+
+## 旧的空答复
 
 `/api/watchdog` · `/api/model-pricing` · `/api/fx` · `/api/usage/upstream` ·
 `/api/{fleet,fabric,subagents}/events` · `/api/processes`

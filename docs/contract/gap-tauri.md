@@ -93,6 +93,22 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 `/api/agent/:id/events` 的 trust 探针写在 3 段路由的 `if let` 里（判 `route.ends_with("/events")`），
 4 段的 URL 永远匹配不到 → 一直落到末尾 501。已拆成独立的 4 段分支（`api.rs`）。
 
+## 剩下没接的：不是接线活，是缺子系统（2026-12 收口）
+
+盘完这一轮，剩余项没有一条是「壳里加几行转发」就能好的。按缺什么分类：
+
+| 缺的东西 | 涉及路由 | 状态 |
+| --- | --- | --- |
+| **受管进程表 + 事件流** | `processes`（`/events`）、`terminal/events` | `/api/processes` 给空 + note；事件流 501。真做要一个进程 supervisor（spawn 记账、pid 归属、readiness、退出原因） |
+| **worker runner** | `fleet`、`fabric`、`subagents`、`orchestrator` | 空 + note。真做要 worktree 隔离 + 每 worker 一个内核进程 + 合并策略（原 orchestrator crate 已随 egui 壳删除） |
+| **OAuth 流程** | `auth/login`、`auth/logout`、`v1/auth`、`mcp/auth` | 501。要浏览器回跳 + token 落盘（内核 auth store 或 MCP 侧） |
+| **skills.sh 包格式** | `skills/install` | 501。没有公开下载规范；目前只能手装目录 |
+| **SSE 垫片扩展** | `processes/events`、`terminal/events`、`config/events` | 501。事件桥现在只映射 `agent:event`，要按路径分流 |
+
+**已经接真的**（这轮之前之后合计）：health / sessions / agent（含命令透传）/ files / settings / models（含 config 与 auxiliary）/ skills 读 / mcp（读、写、toggle、test、resources、read）/ git（status、diff、commit）/ file-index / bg-tasks / search-sessions / tool-outputs / trust / projects-create / auth-api-key / models-config-test / skills-search，加上内核命令的 7 条显式路由（queue / stop / stats / models / thinking-levels）。
+
+判据：凡是「有真实数据源」的都接了；剩下的是**数据源本身不存在**，用 501 或空 + note 说清楚，不留假成功。
+
 ## 排障
 
 - `GET /api/__wired`：当前已接路由清单
