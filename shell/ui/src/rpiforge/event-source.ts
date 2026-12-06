@@ -52,6 +52,27 @@ class BridgedEventSource extends EventTarget {
   }
 
   private async connect(): Promise<void> {
+    // 配置热加载流：Rust 侧每秒看一眼 models.json / mcp.json / settings.json，
+    // 变了就 emit config:changed，这里还原成一条 {type:"config_changed"} 消息。
+    if (this.pathname() === "/api/config/events") {
+      try {
+        this.unlisten = await listen("config:changed", (payload) => {
+          this.openOnce();
+          const message = new MessageEvent("message", {
+            data: JSON.stringify(payload.payload ?? { type: "config_changed" }),
+            origin: "tauri://localhost",
+          });
+          sseStats.delivered += 1;
+          this.dispatchEvent(message);
+          this.onmessage?.call(this as unknown as EventSource, message);
+        });
+        queueMicrotask(() => this.openOnce());
+      } catch (error) {
+        console.warn("config:changed 订阅失败：", error);
+        this.fail();
+      }
+      return;
+    }
     if (this.sessionId === null) {
       // 不是 agent 事件流（文件监听 ?type=watch、subagents/fleet/fabric 等）。
       // 这些流在 RPiForge 里暂时没有数据源：给一个「连上但永远安静」的假流。
@@ -104,6 +125,25 @@ class BridgedEventSource extends EventTarget {
       console.warn("EventSource 桥接失败：", error);
       this.fail();
     }
+  }
+
+  /** 从 url 里取 pathname（相对 URL 也能处理） */
+  private pathname(): string {
+    try {
+      return new URL(this.url, "http://tauri.localhost").pathname;
+    } catch {
+      return "";
+    }
+  }
+
+  /** open 事件只发一次（内核流与配置流共用） */
+  private openOnce(): void {
+    if (this.closed || this.readyState !== BridgedEventSource.CONNECTING) return;
+    this.readyState = BridgedEventSource.OPEN;
+    sseStats.opened += 1;
+    const open = new Event("open");
+    this.dispatchEvent(open);
+    this.onopen?.call(this as unknown as EventSource, open);
   }
 
   private fail(): void {

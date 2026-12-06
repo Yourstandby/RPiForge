@@ -90,15 +90,52 @@ pub(crate) fn core_binary_path() -> PathBuf {
     core_binary()
 }
 
+/// 内核可执行文件的定位（按优先级，命中就缓存）。
+///
+/// 踩过的坑：这里以前只认环境变量，找不到就返回裸名字 "rpi.exe" —— 那要靠 PATH，
+/// 于是「双击启动 / cargo run」新建会话永远失败（报 program not found），
+/// 而内核其实好好躺在 core/pi-rust/target/release 或包里的壳旁边。
+///
+/// 顺序：
+/// 1. PI_RPI_BINARY / RPI_BINARY_PATH（显式指定，脚本与冒烟用）
+/// 2. 与壳同目录的 rpi.exe（打包布局）与 rpi/rpi.exe
+/// 3. 从当前目录往上找 core/pi-rust/target/release/rpi.exe（开发布局，
+///    cargo run 的 cwd 是 shell/src-tauri，得往上走三层）
+/// 4. 裸名字（PATH 里）
 fn core_binary() -> PathBuf {
-    for key in ["PI_RPI_BINARY", "RPI_BINARY_PATH"] {
-        if let Ok(value) = std::env::var(key) {
-            if !value.trim().is_empty() {
-                return PathBuf::from(value);
+    static CACHED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let name = if cfg!(windows) { "rpi.exe" } else { "rpi" };
+            for key in ["PI_RPI_BINARY", "RPI_BINARY_PATH"] {
+                if let Ok(value) = std::env::var(key) {
+                    let trimmed = value.trim();
+                    if !trimmed.is_empty() {
+                        return PathBuf::from(trimmed);
+                    }
+                }
             }
-        }
-    }
-    PathBuf::from(if cfg!(windows) { "rpi.exe" } else { "rpi" })
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for candidate in [dir.join(name), dir.join("rpi").join(name)] {
+                        if candidate.is_file() {
+                            return candidate;
+                        }
+                    }
+                }
+            }
+            let mut dir = std::env::current_dir().ok();
+            for _ in 0..6 {
+                let Some(current) = dir else { break };
+                let candidate = current.join("core").join("pi-rust").join("target").join("release").join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+                dir = current.parent().map(std::path::Path::to_path_buf);
+            }
+            PathBuf::from(name)
+        })
+        .clone()
 }
 
 fn default_session_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -148,25 +185,66 @@ pub(crate) async fn create_session(
     model: Option<String>,
 ) -> Result<SessionInfo, String> {
     let session_dir = default_session_dir(app)?;
-    let id = session_id.unwrap_or_else(new_session_id);
+    let id = session_id.clone().unwrap_or_else(new_session_id);
     let cwd = cwd
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .or_else(|| state.default_cwd())
         .ok_or_else(|| "没有可用工作目录".to_string())?;
 
-    let mut options = LaunchOptions::new(&session_dir, &cwd).with_session_id(&id);
-    if let Some(provider) = provider.filter(|value| !value.trim().is_empty()) {
-        options = options.with_extra_args(["--provider".to_string(), provider]);
+    let provider = provider.filter(|value| !value.trim().is_empty());
+    let model = model.filter(|value| !value.trim().is_empty());
+    // 只有「新建一条默认会话」才可能接管预热内核：带 provider/model 覆盖的会话
+    // 和恢复老会话（指定 id）参数不同，不能复用。
+    // 接管条件只看「是不是新会话」：provider/model 差异用一条 set_model 补上（1ms 级），
+    // 因为界面的「新建会话」永远带着当前选中的模型。
+    let mut takeover = if session_id.is_none() {
+        state
+            .warm_slot()
+            .take()
+            // 路径比较要归一化：前端传 "D:/x"，default_cwd 给 "D:\\x"，直接 == 会永远不相等
+            .filter(|warm| {
+                normalize_path(&warm.cwd) == normalize_path(&cwd)
+                    && warm.at.elapsed() < std::time::Duration::from_secs(120)
+            })
+    } else {
+        None
+    };
+    // 预热还在路上就等它（最多 900ms）：再起一个内核会和它抢 IO，实测反而要 1.6s
+    if takeover.is_none() && state.warm_pending.load(std::sync::atomic::Ordering::Relaxed) {
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            if state.warm_pending.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
+            takeover = state.warm_slot().take();
+            break;
+        }
     }
-    if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
-        options = options.with_extra_args(["--model".to_string(), model]);
+    let (id, rpc) = match takeover {
+        Some(warm) => (warm.id, warm.rpc),
+        None => {
+            let mut options = LaunchOptions::new(&session_dir, &cwd).with_session_id(&id);
+            if let Some(provider) = provider.clone() {
+                options = options.with_extra_args(["--provider".to_string(), provider]);
+            }
+            if let Some(model) = model.clone() {
+                options = options.with_extra_args(["--model".to_string(), model]);
+            }
+            let rpc = RpcSession::spawn(&core_binary(), &options)
+                .await
+                .map_err(|error| format!("起内核失败：{error}"))?;
+            (id, Arc::new(rpc))
+        }
+    };
+    // 接管来的内核还没设过模型：把这次请求的 provider/model 补上去
+    if let (Some(provider), Some(model)) = (provider.clone(), model.clone()) {
+        let _ = rpc
+            .call(json!({ "type": "set_model", "provider": provider, "modelId": model }))
+            .await;
     }
-
-    let rpc = RpcSession::spawn(&core_binary(), &options)
-        .await
-        .map_err(|error| format!("起内核失败：{error}"))?;
-    let rpc = Arc::new(rpc);
+    // 用掉之后补一条预热（后台起，不影响这次返回）
+    prewarm_kernel(app.clone());
     let handshake = rpc.handshake().clone();
 
     let info = SessionInfo {
@@ -271,6 +349,53 @@ pub(crate) async fn create_session(
     });
 
     Ok(info)
+}
+
+/// 路径归一化（只用于比较：大小写 + 分隔符统一）
+fn normalize_path(value: &str) -> String {
+    value.trim().replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// 预热一条内核：起进程 + 握手约 520–830ms，提前做掉，用户点「新建会话」时直接接管。
+///
+/// 边界：只预热「默认参数」的会话（不覆盖 provider/model、不恢复老会话）。
+/// 90 秒没用掉就丢掉——空闲内核占内存，再起一次的代价也就是 0.6s。
+pub(crate) fn prewarm_kernel(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tauri::Manager;
+        let Some(state) = app.try_state::<crate::state::AppState>() else { return };
+        if state.warm_slot().is_some() {
+            return;
+        }
+        let Some(cwd) = state.default_cwd() else { return };
+        state.warm_pending.store(true, std::sync::atomic::Ordering::Relaxed);
+        let Ok(session_dir) = default_session_dir(&app) else { return };
+        let id = new_session_id();
+        let options = LaunchOptions::new(&session_dir, &cwd).with_session_id(&id);
+        let spawned = RpcSession::spawn(&core_binary(), &options).await;
+        state.warm_pending.store(false, std::sync::atomic::Ordering::Relaxed);
+        let Ok(rpc) = spawned else { return };
+        {
+            let mut slot = state.warm_slot();
+            if slot.is_some() {
+                return; // 已经被别的路径填上了
+            }
+            *slot = Some(crate::state::WarmKernel {
+                id,
+                cwd,
+                rpc: Arc::new(rpc),
+                at: std::time::Instant::now(),
+            });
+        }
+        // 到期回收
+        tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+        if let Some(state) = app.try_state::<crate::state::AppState>() {
+            let mut slot = state.warm_slot();
+            if slot.as_ref().map(|warm| warm.at.elapsed() > std::time::Duration::from_secs(85)).unwrap_or(false) {
+                *slot = None;
+            }
+        }
+    });
 }
 
 /// 发一条 prompt：把用户意图记进日志（内核不回显用户消息），再交给内核。

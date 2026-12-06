@@ -29,6 +29,18 @@ pub struct AppState {
     transcript_cache: Mutex<HashMap<String, (u64, Arc<Transcript>)>>,
     /// 内核内置模型目录（spawn 一次约 40ms，缓存 10 分钟）。
     models_cache: Mutex<Option<(std::time::Instant, Vec<(String, String)>)>>,
+    /// 预热内核（最多一条）
+    warm: Mutex<Option<WarmKernel>>,
+    /// 正在预热中：新建会话时宁可等它，也不要再起第二个内核（两个内核抢 IO 实测 1.6s）
+    pub warm_pending: std::sync::atomic::AtomicBool,
+}
+
+/// 一条已经起好、等被接管的会话内核
+pub struct WarmKernel {
+    pub id: String,
+    pub cwd: String,
+    pub rpc: Arc<RpcSession>,
+    pub at: std::time::Instant,
 }
 
 impl AppState {
@@ -40,11 +52,19 @@ impl AppState {
             meta_cache: Mutex::new(None),
             transcript_cache: Mutex::new(HashMap::new()),
             models_cache: Mutex::new(None),
+            warm: Mutex::new(None),
+            warm_pending: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub fn store(&self) -> &Arc<SessionStore> {
         &self.store
+    }
+
+    /// 预热好的内核（起进程 + 握手约 520–830ms，见 docs/dev/perf-tauri.md）。
+    /// 只放一条：新建会话时直接接管，用户不用等内核启动。
+    pub fn warm_slot(&self) -> std::sync::MutexGuard<'_, Option<WarmKernel>> {
+        self.warm.lock().expect("预热槽锁中毒")
     }
 
     pub fn insert(&self, id: String, session: LiveSession) {

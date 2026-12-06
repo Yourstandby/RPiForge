@@ -34,6 +34,47 @@ pub fn run() {
                 format!("perf backend_ready {:.1}ms", boot.elapsed().as_secs_f64() * 1000.0),
             );
 
+            // 配置热加载：models.json / mcp.json / settings.json 一变就广播 config:changed，
+            // 前端 /api/config/events 的 EventSource 垫片把它还原成一条消息（PiForge 同语义）。
+            // 为什么要轮询而不是文件系统通知：要额外依赖 notify crate，1s 一次 stat 足够便宜，
+            // 而配置改动的体感容忍度就是「一两秒内生效」。
+            {
+                let handle = app.handle().clone();
+                let agent_dir = crate::agentdir::agent_dir();
+                let data_dir = app.path().app_data_dir().ok();
+                std::thread::spawn(move || {
+                    use tauri::Emitter;
+                    let fingerprint = |dir: &Option<std::path::PathBuf>| -> Vec<(String, u128)> {
+                        let mut out = Vec::new();
+                        if let Some(dir) = dir {
+                            for name in ["models.json", "mcp.json", "settings.json", "desktop-settings.json", "auth.json"] {
+                                let path = dir.join(name);
+                                let stamp = std::fs::metadata(&path)
+                                    .and_then(|meta| meta.modified())
+                                    .ok()
+                                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map(|elapsed| elapsed.as_millis())
+                                    .unwrap_or(0);
+                                out.push((path.display().to_string(), stamp));
+                            }
+                        }
+                        out
+                    };
+                    let mut previous = (fingerprint(&agent_dir), fingerprint(&data_dir));
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        let current = (fingerprint(&agent_dir), fingerprint(&data_dir));
+                        if current != previous {
+                            previous = current;
+                            let _ = handle.emit("config:changed", serde_json::json!({ "type": "config_changed" }));
+                        }
+                    }
+                });
+            }
+
+            // 预热一条内核进程（约 0.6s）：用户点「新建会话」时直接接管，不用等内核启动。
+            commands::prewarm_kernel(app.handle().clone());
+
             // 后台预热：@ 补全与 Diff 面板要跑的 git 命令先跑一遍，用户点开时不用等进程启动。
             {
                 let warm = app.state::<state::AppState>().default_cwd();
