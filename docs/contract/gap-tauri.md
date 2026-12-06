@@ -24,7 +24,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 | --- | --- |
 | 前端用到的 `/api/` 路由前缀 | 76 |
 | `api.rs` 里出现的路由前缀 | 41 |
-| **前端在调、后端完全没有入口** | **25 个前缀**（2026-12 两批补掉：`git/diff`+`git/commit`、`file-index`、`bg-tasks`、`search/sessions`、`tool-outputs`、`trust`、`projects/create`、`mcp` 写与 `mcp/toggle`） |
+| **前端在调、后端完全没有入口** | **22 个前缀**（2026-12 三批补掉，含 MCP 宿主与 auth-api-key；`git/diff`+`git/commit`、`file-index`、`bg-tasks`、`search/sessions`、`tool-outputs`、`trust`、`projects/create`、`mcp` 写与 `mcp/toggle`） |
 | 空答复（形状合法、无数据源） | 5 组 |
 | 明确 501 | 扩展的写操作、`/api/files` 的 raw/上传 |
 | 内核命令 | 52 条，壳通道全通 |
@@ -35,7 +35,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 `/api/agent/`（子路由）· `/api/auth/api-key` · `/api/auth/login` · `/api/auth/logout` ·
 `/api/config/events` · `/api/core` · `/api/event` · `/api/fabric` ·
 `/api/files/apply.`（带点路径）· `/api/fleet` ·
-`/api/herdr` · `/api/mcp/auth` · `/api/mcp/resources` · `/api/mcp/test` ·
+`/api/herdr` · `/api/mcp/auth`（501，写清要浏览器回跳）·
 `/api/memory/` · `/api/models-config/test` · `/api/oauth/usage` ·
 `/api/orchestrator` · `/api/processes/events` · `/api/search` ·
 `/api/skills/install` · `/api/skills/search` · `/api/subagents` ·
@@ -48,7 +48,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 | Git | **2026-12 已接**：`status`（porcelain v1 `-z` 解析，含重命名跳过原路径）+ `diff`（工作区 → 暂存区 → 未跟踪现造，`path` 限定仓库内相对路径）+ `commit`（`add -A` + `commit -m`，失败带 git 原文） | 只有这三条：切分支、单 hunk 暂存、force push 都不做 |
 | 搜索 | `/api/search` · `/api/search/sessions` · `/api/file-index` | 文件枚举 + 内容搜索（`git grep` 或自遍历，尊重 .gitignore），后台线程 |
 | 后台任务 / 进程 | `/api/bg-tasks` · `/api/processes/events` · `/api/terminal/events` | 受管子进程表 + 事件流（PTY/终端是独立子系统） |
-| MCP | `/api/mcp` 只读通了，`/api/mcp/{auth,resources,test,toggle}` 全缺 | MCP 宿主（stdio + HTTP + 老式 SSE）与工具桥 |
+| MCP | **2026-12 已接**：壳侧 MCP 客户端 `shell/src-tauri/src/mcp.rs`（stdio 子进程 + streamable HTTP，JSON/SSE 响应都认，`Mcp-Session-Id` 会带上）→ `/api/mcp/test`、`/api/mcp/{resources,resources/read}`、`/api/mcp` 写与 `toggle`、`/api/auth/api-key`（转发内核 `set_api_key`） | **未接**：老式 `GET /sse` 传输（要常驻读取线程 + 消息队列，`Connection::from_json` 里明确报错）、`/api/mcp/auth`（OAuth 要浏览器回跳 + token 存储）、工具调用转发（内核有自己的 external tools 通道，壳再实现一套会分叉） |
 | 技能 | `/api/skills` 只读，`install/search` 缺 | 目录写操作 + 市场检索 |
 | 多会话协作 | `/api/fleet` · `/api/fabric` · `/api/subagents` · `/api/orchestrator` | worker 生命周期（worktree + 独立内核进程）+ 结果合并 |
 | 认证 | `/api/auth/{api-key,login,logout}` · 各 `/api/oauth/*` · `/api/v1/auth` | 凭据写入内核 agent 目录；oauth 流程要浏览器回跳 |

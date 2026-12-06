@@ -49,6 +49,9 @@ PiForge 界面的 `fetch("/api/...")` 由 `shell/ui/src/rpiforge/bridge.ts` 转�
 | `POST /api/trust` | 信任决策写 `app_data/trust.json`（壳目前不返回 409 needsTrust，卡片平时不出现） |
 | `POST /api/projects/create` | 在 parentDir 下建项目目录；项目名过白名单（拒绝分隔符/盘符/`..`） |
 | `POST|PUT|DELETE /api/mcp` · `POST /api/mcp/toggle` | 增删改 `mcp.json` 的 mcpServers（project scope 落项目 `.rpi/`，其余落内核 agent 目录）；原子写 |
+| `POST /api/mcp/test` | **真连**一次 MCP server：stdio（spawn 子进程）或 streamable HTTP（POST，JSON 或 SSE 响应都认），返回 `{success,message,toolsCount,tools}` |
+| `GET /api/mcp/resources` · `POST /api/mcp/resources/read` | 同一套 MCP 客户端：`resources/list` + `resources/templates/list`、`resources/read` |
+| `POST /api/auth/api-key/:provider` | 转发内核 `set_api_key`（壳不自己写 auth store，避免第二份配置）；没有活着的内核进程时 503 明说 |
 | `GET /api/__wired` | 已接路由清单，排障入口 |
 
 ## 空答复

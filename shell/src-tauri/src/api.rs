@@ -293,6 +293,32 @@ pub async fn handle(
     if route == "/api/skills" {
         return skills_route(state);
     }
+
+    // ---- MCP 宿主：test / resources / read ----
+    if route == "/api/mcp/test" && method == "POST" {
+        return mcp_test_route(state, &payload).await;
+    }
+    if route == "/api/mcp/resources" {
+        return mcp_resources_route(state, query).await;
+    }
+    if route == "/api/mcp/resources/read" && method == "POST" {
+        return mcp_resource_read_route(state, &payload).await;
+    }
+    if route == "/api/mcp/auth" {
+        // OAuth 流程要开浏览器、接回跳、存 token；壳侧没有这套（内核也没有 OAuth server 元数据）
+        return ApiResponse {
+            status: 501,
+            body: json!({
+                "error": "MCP OAuth 未接：需要浏览器回跳与 token 存储，当前只能用无鉴权或静态 header 的 server",
+                "code": "unimplemented",
+            }),
+        };
+    }
+    // ---- 凭据写入：转发内核的 set_api_key（壳不自己造一份 auth store）----
+    if let ["api", "auth", "api-key", provider] = segments.as_slice() {
+        return api_key_route(state, method, provider, &payload).await;
+    }
+
     if route == "/api/mcp" {
         if method != "GET" {
             return mcp_write_route(state, method, &payload);
@@ -1871,6 +1897,165 @@ pub(crate) fn page_lines(text: &str, offset: usize, limit: usize) -> (String, us
     let start = offset.min(total);
     let end = (start + limit.max(1)).min(total);
     (lines[start..end].join("\n"), total, end < total)
+}
+
+
+/// 从 mcp.json 取一条 server 的连接参数（scope: project 落项目 .rpi/，其余落内核 agent 目录）
+fn stored_mcp_connection(
+    state: &AppState,
+    scope: &str,
+    cwd: Option<&std::path::Path>,
+    id: &str,
+) -> Result<crate::mcp::Connection, String> {
+    let path = mcp_config_path(scope, cwd).ok_or_else(|| "定位不到 mcp.json".to_string())?;
+    let doc = crate::agentdir::read_json(&path);
+    let entry = doc
+        .get("mcpServers")
+        .and_then(|map| map.get(id))
+        .ok_or_else(|| format!("mcp.json 里没有这个 server：{id}（{}）", path.display()))?;
+    if entry.get("disabled").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(format!("server 已停用：{id}"));
+    }
+    crate::mcp::Connection::from_json(entry)
+}
+
+/// 把阻塞的 MCP 连接搬到线程池：spawn 子进程 / 等 HTTP 响应都不能占着 async 线程
+async fn blocking<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(work).await {
+        Ok(result) => result,
+        Err(error) => Err(format!("后台线程失败：{error}")),
+    }
+}
+
+/// POST /api/mcp/test —— 真连一次 server，报工具数（探针即「能不能用」）
+async fn mcp_test_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let cwd = resolve_git_cwd(state, payload.get("cwd").and_then(Value::as_str));
+    let connection = match payload.get("connection") {
+        Some(value) => crate::mcp::Connection::from_json(value),
+        None => {
+            let id = payload.get("serverId").or_else(|| payload.get("id")).and_then(Value::as_str).unwrap_or("");
+            let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("global");
+            if id.is_empty() {
+                return fail(400, "需要 connection 或 serverId".to_string());
+            }
+            stored_mcp_connection(state, scope, cwd.as_deref(), id)
+        }
+    };
+    let connection = match connection {
+        Ok(connection) => connection,
+        Err(error) => {
+            return ok(json!({ "success": false, "message": error, "toolsCount": 0, "authRequired": false }))
+        }
+    };
+    let wanted = connection.clone();
+    let outcome = blocking(move || {
+        let mut session = crate::mcp::Session::connect(&wanted)?;
+        let tools = session.list_tools()?;
+        Ok((session.server_info.clone(), tools))
+    })
+    .await;
+    match outcome {
+        Ok((server, tools)) => ok(json!({
+            "success": true,
+            "message": if server.is_empty() { format!("已连接，{} 个工具", tools.len()) } else { format!("已连接 {server}，{} 个工具", tools.len()) },
+            "toolsCount": tools.len(),
+            "tools": tools,
+            "authRequired": false,
+            "transport": connection.transport,
+        })),
+        Err(error) => ok(json!({ "success": false, "message": error, "toolsCount": 0, "authRequired": false })),
+    }
+}
+
+/// GET /api/mcp/resources?id=&scope=&cwd= —— resources/list + resources/templates/list
+async fn mcp_resources_route(state: &AppState, query: &str) -> ApiResponse {
+    let cwd = resolve_git_cwd(state, query_value(query, "cwd").as_deref());
+    let Some(id) = query_value(query, "id").filter(|value| !value.trim().is_empty()) else {
+        return fail(400, "id 是必需的".to_string());
+    };
+    let scope = query_value(query, "scope").unwrap_or_else(|| "global".to_string());
+    let connection = match stored_mcp_connection(state, &scope, cwd.as_deref(), &id) {
+        Ok(connection) => connection,
+        Err(error) => return fail(400, error),
+    };
+    let outcome = blocking(move || {
+        let mut session = crate::mcp::Session::connect(&connection)?;
+        session.list_resources()
+    })
+    .await;
+    match outcome {
+        Ok(value) => ok(json!({ "id": id, "resources": value["resources"], "resourceTemplates": value["resourceTemplates"] })),
+        Err(error) => fail(502, error),
+    }
+}
+
+/// POST /api/mcp/resources/read {id, scope, cwd, uri}
+async fn mcp_resource_read_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let cwd = resolve_git_cwd(state, payload.get("cwd").and_then(Value::as_str));
+    let uri = payload.get("uri").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if uri.is_empty() {
+        return fail(400, "uri 是必需的".to_string());
+    }
+    let Some(id) = payload.get("id").and_then(Value::as_str).filter(|value| !value.trim().is_empty()) else {
+        return fail(400, "id 是必需的".to_string());
+    };
+    let scope = payload.get("scope").and_then(Value::as_str).unwrap_or("global").to_string();
+    let connection = match stored_mcp_connection(state, &scope, cwd.as_deref(), id) {
+        Ok(connection) => connection,
+        Err(error) => return fail(400, error),
+    };
+    let outcome = blocking(move || {
+        let mut session = crate::mcp::Session::connect(&connection)?;
+        session.read_resource(&uri)
+    })
+    .await;
+    match outcome {
+        Ok(value) => ok(value),
+        Err(error) => fail(502, error),
+    }
+}
+
+/// POST /api/auth/api-key/:provider —— 写凭据走内核的 set_api_key。
+///
+/// 为什么不由壳直接写文件：内核的 auth store 有自己的格式与锁（config.rs::upsert_credential），
+/// 壳再实现一份就是第二次「读了另一份配置」的老坑（当年 %APPDATA% 那次）。
+/// 代价：需要一条活着的内核进程；没有就明确 503，不假装写好了。
+async fn api_key_route(state: &AppState, method: &str, provider: &str, payload: &Value) -> ApiResponse {
+    let provider = percent_decode(provider);
+    if method == "DELETE" {
+        return ApiResponse {
+            status: 501,
+            body: json!({
+                "error": "内核没有「只删 key」的命令：delete_provider_config 会删掉整个 provider 配置，壳不自作主张",
+                "code": "unimplemented",
+            }),
+        };
+    }
+    if method != "POST" && method != "PUT" {
+        return fail(405, format!("未接的方法：{method} /api/auth/api-key/:provider"));
+    }
+    let api_key = payload.get("apiKey").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if api_key.is_empty() {
+        return fail(400, "apiKey 不能为空".to_string());
+    }
+    let Some(id) = state.ids().into_iter().next() else {
+        return fail(503, "没有活着的内核进程：凭据由内核写（开一个会话后再试）".to_string());
+    };
+    let Some(rpc) = state.rpc(&id) else {
+        return fail(503, "内核句柄不可用".to_string());
+    };
+    if !rpc.supports_command("set_api_key") {
+        return fail(400, "内核自报不支持 set_api_key".to_string());
+    }
+    let command = json!({ "type": "set_api_key", "provider": provider, "apiKey": api_key });
+    match rpc.call(command).await {
+        Ok(_) => ok(json!({ "success": true, "provider": provider })),
+        Err(error) => fail(502, format!("内核写凭据失败：{error}")),
+    }
 }
 
 /// mcp.json 里写入 / 覆盖一个 server（保留其它键）

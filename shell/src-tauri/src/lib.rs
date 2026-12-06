@@ -8,6 +8,7 @@ mod agentdir;
 mod api;
 mod clock;
 mod commands;
+mod mcp;
 mod state;
 
 use std::sync::Arc;
