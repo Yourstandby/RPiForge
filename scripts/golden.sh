@@ -1,5 +1,5 @@
 #!/bin/sh
-# 金图门禁：抓图 → 与基线比对，顺带自检「门禁本身还灵不灵」。
+# 金图门禁（Web 侧）：抓 WebView2 里的 PiForge 页面 → 与基线比对，顺带自检门禁还灵不灵。
 #
 #   sh scripts/golden.sh capture       抓当前构筑的截图到 build/golden/actual
 #   sh scripts/golden.sh update        抓图并刷新基线（提交前必须人眼看过差异图）
@@ -7,10 +7,10 @@
 #   sh scripts/golden.sh selfcheck     只跑自检：浅色 vs 深色必须判红
 #   sh scripts/golden.sh show <b64>    把 .png.b64 解成临时 PNG 打开
 #   sh scripts/golden.sh info <b64>    看某张图的尺寸
-#   sh scripts/golden.sh compare-native [light|dark]  原生一帧 vs Web 基线 + 最差区块
 #
-# 门禁的意义：视觉一致性从「我觉得像」变成「SSIM 0.973 ≥ 0.97」。
-# 没有基线时 check 会失败并提示跑 update —— 绝不默认放行。
+# 2026-12：原生 egui 壳已下线（决策见 docs/decisions/0006-drop-native-shell.md），
+# 原来的 compare-native / parity 两条子命令随之删除——它们拿原生窗口截图与 Web 基线比，
+# 没有原生窗口就没有被比的一方。现在门禁只锁「Web 产物本身不许漂」。
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -45,8 +45,7 @@ selfcheck() {
   echo "金图自检通过：浅色 vs 深色按预期判红"
 }
 
-action="$1"
-[ -z "$action" ] && action=check
+action="${1:-check}"
 
 case "$action" in
   capture) capture ;;
@@ -69,39 +68,19 @@ case "$action" in
       --actual "$actual" \
       --report "$report"
     ;;
-  # 原生对照：抓原生一帧 → 与 Web 基线比 → 打出最差区块
-  # 这是「复刻进度」的唯一数字来源：ssim 越高越像，hotspots 告诉你下一步改哪。
-  compare-native)
-    mode="$2"
-    [ -z "$mode" ] && mode=light
-    mf=shell/ui/goldens/selfcheck.json
-    [ "$mode" = "dark" ] && mf=shell/ui/goldens/selfcheck-dark.json
-    cargo run -q -p rpiforge-ui -- --shot build/golden/native/shell-$mode --theme "$mode"
-    rm -rf build/golden/cross
-    mkdir -p build/golden/cross/golden build/golden/cross/actual
-    cp "shell/ui/goldens/web/shell-$mode.png.b64" build/golden/cross/golden/
-    cp "build/golden/native/shell-$mode.png.b64" build/golden/cross/actual/
-    cargo run -q -p rpiforge-golden -- compare --strict --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --report build/golden/cross/report || true
-    cargo run -q -p rpiforge-golden -- hotspots --manifest "$mf" --golden build/golden/cross/golden --actual build/golden/cross/actual --cols 16 --rows 12 --top 10
-    ;;  info)
-    if [ -z "$2" ]; then echo "用法：scripts/golden.sh info <png|png.b64>"; exit 2; fi
+  info)
+    if [ -z "${2:-}" ]; then echo "用法：scripts/golden.sh info <png|png.b64>"; exit 2; fi
     cargo run -q -p rpiforge-golden -- info "$2"
     ;;
   show)
-    # 把 .b64 解成临时 PNG 打开：仓库里的 .png 会被终端安全软件加密成垃圾，
-    # 唯一能长期存活的图片形态是 base64 文本。
-    if [ -z "$2" ]; then echo "用法：scripts/golden.sh show <png.b64>"; exit 2; fi
-    tmpdir="$TEMP"
-    [ -z "$tmpdir" ] && tmpdir=/tmp
+    if [ -z "${2:-}" ]; then echo "用法：scripts/golden.sh show <png.b64>"; exit 2; fi
+    tmpdir="${TEMP:-/tmp}"
     out="$tmpdir/rpiforge-golden-show.png"
     node -e 'const fs=require("fs");fs.writeFileSync(process.argv[2],Buffer.from(fs.readFileSync(process.argv[1],"utf8"),"base64"))' "$2" "$out"
     echo "$out"
-    opener="$BROWSER"
-    [ -z "$opener" ] && opener=xdg-open
-    "$opener" "$out" >/dev/null 2>&1 || true
     ;;
   *)
-    sed -n '2,9p' "$0"
+    sed -n '2,12p' "$0"
     exit 2
     ;;
 esac

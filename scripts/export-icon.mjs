@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 /**
+ * 2026-12 注意：原生 egui 壳已下线（docs/decisions/0006-drop-native-shell.md），
+ * 本脚本里「→ 原生位图资产（shell/crates/ui/assets/icon.png.b64）」那部分输出已无消费者。
+ * 现在仍然使用的是「→ Web 的 logo.svg」与 Tauri 的 icons/ 那一套。
+ */
+/**
  * RPiForge 品牌图标 → 原生位图资产 + Web 的 logo.svg。
  *
  * 源：RPiForge.ico/RPiForge.ico（实际是 1376×1696 的无 alpha PNG，扩展名不准）。
