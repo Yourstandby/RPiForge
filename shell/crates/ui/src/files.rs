@@ -112,6 +112,37 @@ pub struct Actions {
     pub mv: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// 内容搜索（git grep）
     pub grep: Option<String>,
+    /// 命中行的行号：浮层打开后滚到这一行
+    pub preview_line: Option<usize>,
+}
+
+/// 一条内容命中：文件 + 行号 + 行内片段
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrepHit {
+    pub path: String,
+    pub line: usize,
+    pub text: String,
+}
+
+/// 把 git grep 的 "path:line:text" 按文件分组（顺序按文件首次出现的先后，
+/// 行号保持 grep 的输出顺序）。分组是为了让面板能「先看文件、再看命中行」。
+pub fn group_hits(hits: &[String]) -> Vec<(String, Vec<GrepHit>)> {
+    let mut groups: Vec<(String, Vec<GrepHit>)> = Vec::new();
+    for hit in hits {
+        let mut parts = hit.splitn(3, ':');
+        let path = parts.next().unwrap_or_default().trim().to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let line = parts.next().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+        let text = parts.next().unwrap_or_default().trim().to_string();
+        let entry = GrepHit { path: path.clone(), line, text };
+        match groups.iter_mut().find(|(name, _)| name == &path) {
+            Some((_, list)) => list.push(entry),
+            None => groups.push((path, vec![entry])),
+        }
+    }
+    groups
 }
 
 /// 内联编辑的状态：做什么、输入框内容、作用对象
@@ -388,8 +419,9 @@ pub fn draw_tab(
         .filter(|path| needle.is_empty() || path.to_lowercase().contains(&needle))
         .cloned()
         .collect();
-    // 内容模式：直接列 git grep 的命中（path:line:text），点一行就在浮层里看那个文件
+    // 内容模式：git grep 的命中**按文件分组**，点某一行用浮层 viewer 定位到那一行
     if content_mode {
+        let groups = group_hits(grep);
         text(
             painter,
             rect.left() + 12.0,
@@ -397,31 +429,41 @@ pub fn draw_tab(
             10.5,
             faint,
             &if query.trim().is_empty() {
-                "输入关键词，在文件内容里搜".to_string()
+                "输入关键词，在文件内容里搜（git grep，尊重 .gitignore）".to_string()
             } else {
-                crate::itext!("{} 处命中", grep.len())
+                crate::itext!("{} 个文件 · {} 处命中", groups.len(), grep.len())
             },
         );
         let mut y = box_rect.bottom() + 26.0;
-        for hit in grep.iter() {
+        for (path, hits) in groups.iter() {
             if y + 15.0 > rect.bottom() - 6.0 {
                 break;
             }
-            let mut parts = hit.splitn(3, ':');
-            let path = parts.next().unwrap_or_default();
-            let line = parts.next().unwrap_or_default();
-            let body = parts.next().unwrap_or_default().trim();
-            let row = Rect::from_min_size(pos2(rect.left() + 6.0, y - 1.0), vec2(rect.width() - 12.0, 16.0));
-            let resp = ui.interact(row, egui::Id::new(("rpiforge-grep", hit.as_str())), egui::Sense::click());
-            if resp.hovered() {
-                painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_hover));
+            // 文件头：路径 + 命中数
+            text(painter, rect.left() + 12.0, y, 10.5, ink, &crate::git::shorten(path, 30));
+            text(painter, rect.right() - 34.0, y, 10.0, faint, &format!("{}", hits.len()));
+            y += 15.0;
+            for hit in hits.iter() {
+                if y + 15.0 > rect.bottom() - 6.0 {
+                    break;
+                }
+                let row = Rect::from_min_size(pos2(rect.left() + 6.0, y - 1.0), vec2(rect.width() - 12.0, 15.0));
+                let resp = ui.interact(
+                    row,
+                    egui::Id::new(("rpiforge-grep", hit.path.as_str(), hit.line, hit.text.as_str())),
+                    egui::Sense::click(),
+                );
+                if resp.hovered() {
+                    painter.rect_filled(row, theme::corner(4.0), theme::color(p.bg_hover));
+                }
+                text(painter, row.left() + 14.0, y, 10.0, theme::color(p.accent), &format!("{}", hit.line));
+                text(painter, row.left() + 52.0, y, 10.5, muted, &crate::git::shorten(&hit.text, 30));
+                if resp.clicked() {
+                    actions.preview = Some(cwd.join(&hit.path));
+                    actions.preview_line = Some(hit.line);
+                }
+                y += 15.0;
             }
-            text(painter, row.left() + 4.0, y, 10.5, theme::color(p.accent), &format!("{}:{}", crate::git::shorten(path, 20), line));
-            text(painter, row.left() + 150.0, y, 10.5, muted, &crate::git::shorten(body, 34));
-            if resp.clicked() {
-                actions.preview = Some(cwd.join(path));
-            }
-            y += 16.0;
         }
         return actions;
     }
@@ -547,6 +589,25 @@ mod tests {
         assert!(names.contains(&"src"), "目录本身还在");
         assert!(!names.contains(&"main.rs"), "折叠后子文件不生成");
         assert!(names.contains(&"a.md"), "别的目录不受影响");
+    }
+
+    #[test]
+    fn 命中按文件分组且行号保留() {
+        let hits = vec![
+            "src/a.rs:12:let x = 1;".to_string(),
+            "src/b.rs:3:use a;".to_string(),
+            "src/a.rs:40:let y = 2;".to_string(),
+        ];
+        let groups = group_hits(&hits);
+        assert_eq!(groups.len(), 2, "两个文件");
+        assert_eq!(groups[0].0, "src/a.rs");
+        assert_eq!(groups[0].1.len(), 2, "同一文件的两处命中归一组");
+        assert_eq!(groups[0].1[1].line, 40);
+        assert_eq!(groups[1].0, "src/b.rs");
+        assert_eq!(groups[1].1[0].text, "use a;");
+        let groups = group_hits(&["a.rs:7:x: y: z".to_string()]);
+        assert_eq!(groups[0].1[0].line, 7);
+        assert_eq!(groups[0].1[0].text, "x: y: z");
     }
 
     #[test]

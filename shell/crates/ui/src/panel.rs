@@ -796,6 +796,7 @@ mod tests {
     fn 只收_desktop_open_url_的链接且去重() {
         use crate::state::{Message, Role, ToolCall};
         let messages = vec![Message {
+                thinking: String::new(),
             role: Role::Assistant,
             text: String::new(),
             calls: vec![

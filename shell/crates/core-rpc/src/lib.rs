@@ -12,7 +12,10 @@ pub mod protocol;
 
 pub use args::{build_args, check_resume, LaunchOptions};
 pub use client::{RpcError, RpcSession};
-pub use protocol::{describe_error, parse_frame, read_text_delta, Frame, Ready, Response, MAX_FRAME_BYTES, PI_BASELINE};
+pub use protocol::{
+    describe_error, parse_frame, read_text_delta, read_thinking_delta, Frame, Ready, Response, MAX_FRAME_BYTES,
+    PI_BASELINE,
+};
 
 #[cfg(test)]
 mod tests {
@@ -96,5 +99,10 @@ mod tests {
         assert_eq!(read_text_delta(&flat), Some("b"));
         let thinking = serde_json::json!({"type":"message_update","eventType":"thinking_delta","delta":"c"});
         assert_eq!(read_text_delta(&thinking), None);
+        // 思考增量走自己那条通道：以前它在 read_text_delta 里被丢掉，界面就永远没有思考过程
+        assert_eq!(crate::read_thinking_delta(&thinking), Some("c"));
+        let nested = serde_json::json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"d"}});
+        assert_eq!(crate::read_thinking_delta(&nested), Some("d"));
+        assert_eq!(crate::read_thinking_delta(&flat), None, "文本增量不算思考");
     }
 }

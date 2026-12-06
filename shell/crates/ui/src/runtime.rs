@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use rpiforge_core_rpc::{read_text_delta, LaunchOptions, RpcSession};
+use rpiforge_core_rpc::{read_text_delta, read_thinking_delta, LaunchOptions, RpcSession};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -696,6 +696,14 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
         }
     }
 
+    // 思考增量：收下来存进 streaming_thinking（渲不渲染由设置开关决定）
+    if let Some(delta) = read_thinking_delta(value) {
+        let mut thinking = guard.streaming_thinking.to_string();
+        thinking.push_str(&delta);
+        guard.streaming_thinking = thinking.into();
+        guard.revision += 1;
+    }
+
     if let Some(delta) = read_text_delta(value) {
         let mut text = guard.streaming.to_string();
         text.push_str(&delta);
@@ -707,7 +715,15 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     // 工具调用块单独成行——这样转录里能看出「模型调了哪个工具」。
     if kind == "message_end" {
         if let Some((role, text, calls, tool_call_id)) = extract_message(value) {
+            // 思考过程：message_end 里的 thinking 块优先，没有就用流式累计的
+            let blocks_thinking = extract_thinking(value);
+            let thinking = if blocks_thinking.trim().is_empty() {
+                guard.streaming_thinking.to_string()
+            } else {
+                blocks_thinking
+            };
             guard.streaming = Arc::from("");
+            guard.streaming_thinking = Arc::from("");
             // 结果消息：按 toolCallId 挂到对应调用上，不再单独成条（否则同一件事出现两次）
             if let Some(id) = tool_call_id {
                 let messages = Arc::make_mut(&mut guard.messages);
@@ -718,7 +734,7 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
                 // 配不上就别装作配上了：老会话没有 toolCallId，或那次调用被截断掉了
                 guard.control.notify(crate::itext!("工具结果没配上调用（{id}）：单独记一条"));
             }
-            Arc::make_mut(&mut guard.messages).push(Message { role, text, calls });
+            Arc::make_mut(&mut guard.messages).push(Message { role, text, thinking, calls });
             guard.revision += 1;
             return;
         }
@@ -733,8 +749,15 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
     let finished = kind == "turn_end" || kind == "agent_end" || kind == "agent_settled";
     if finished && !guard.streaming.trim().is_empty() {
         let text = guard.streaming.to_string();
+        let thinking = guard.streaming_thinking.to_string();
         guard.streaming = Arc::from("");
-        Arc::make_mut(&mut guard.messages).push(Message { role: Role::Assistant, text, calls: Vec::new() });
+        guard.streaming_thinking = Arc::from("");
+        Arc::make_mut(&mut guard.messages).push(Message {
+            role: Role::Assistant,
+            text,
+            thinking,
+            calls: Vec::new(),
+        });
         guard.revision += 1;
     }
 }
@@ -744,11 +767,48 @@ fn apply_event(state: &Mutex<crate::state::UiState>, value: &Value) {
 ///   {"type":"message_end","message":{"role":"assistant","content":[
 ///       {"type":"text","text":"smoke-done"},
 ///       {"type":"toolCall","name":"read","arguments":{...}}]}}
+/// 从 message_end 里取出思考块（content 里 type=thinking 的项）。
+/// 内核的 assistantMessageEvent 有 ThinkingDelta，落盘后就是这个形状。
+pub(crate) fn extract_thinking(value: &Value) -> String {
+    let Some(message) = value.get("message") else {
+        return String::new();
+    };
+    let Some(Value::Array(blocks)) = message.get("content") else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for block in blocks {
+        if block.get("type").and_then(|t| t.as_str()) == Some("thinking") {
+            if let Some(text) = block.get("thinking").and_then(|t| t.as_str()) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(text);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::extract_message;
     use crate::state::Role;
     use serde_json::json;
+
+    #[test]
+    fn 思考块被单独取出来() {
+        let frame = serde_json::json!({
+            "type": "message_end",
+            "message": { "role": "assistant", "content": [
+                {"type": "thinking", "thinking": "先看看有没有旧实现"},
+                {"type": "text", "text": "我来改"}
+            ]}
+        });
+        assert_eq!(super::extract_thinking(&frame), "先看看有没有旧实现");
+        let (_, text, _, _) = super::extract_message(&frame).expect("正文还在");
+        assert_eq!(text, "我来改", "思考不该混进正文");
+    }
 
     #[test]
     fn 工具调用被结构化提取而不是拼进正文() {

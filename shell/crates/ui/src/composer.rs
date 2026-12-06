@@ -41,6 +41,10 @@ pub struct ComposerOutcome {
     pub queue: Option<String>,
     /// 点了「排队 N 条」：把内核队列里的都取消
     pub cancel_queue: bool,
+    /// 取消队列里的某一条（entryId）
+    pub cancel_entry: Option<String>,
+    /// 编辑队列里的某一条：(entryId, 新文本)
+    pub queue_replace: Option<(String, String)>,
     /// 计划已就绪：点了「执行计划」（切换工具集并发确认）
     pub execute_plan: bool,
     pub focused: bool,
@@ -133,6 +137,8 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     let _ = soft_line;
     // 11px 小字：试过按墨迹探针 +1.5 对齐 web，SSIM 反而 -0.0005，保持原值（AA 差异大于位置差）
     let mut cancel_queue = false;
+    let mut cancel_entry: Option<String> = None;
+    let mut queue_replace: Option<(String, String)> = None;
     let mut execute_plan = false;
     text(
         painter,
@@ -173,8 +179,60 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
             painter.rect_filled(rect, theme::corner(5.0), theme::color(p.bg_hover));
         }
         text(painter, rect.left() + 6.0, 533.0 + dy, 10.5, faint, &label);
-        if ui.interact(rect, egui::Id::new("rpiforge-queue-cancel"), egui::Sense::click()).clicked() {
-            cancel_queue = true;
+        let open_key = egui::Id::new("rpiforge-queue-open");
+        let mut open: bool = ui.ctx().data(|d| d.get_temp(open_key)).unwrap_or(false);
+        if ui.interact(rect, egui::Id::new("rpiforge-queue-toggle"), egui::Sense::click()).clicked() {
+            open = !open;
+            ui.ctx().data_mut(|d| d.insert_temp(open_key, open));
+        }
+        // 逐条队列面板：编辑 = 取消旧的 + 放下这条的正文到输入框（回车重新入队）
+        if open {
+            let rows = snap.control.queue.iter().take(6).collect::<Vec<_>>();
+            let panel_h = rows.len() as f32 * 20.0 + 24.0;
+            let panel = Rect::from_min_size(pos2(430.0, 524.0 + dy - panel_h), vec2(330.0, panel_h));
+            crate::shell::soft_shadow(painter, panel, 12.0, 6.0, 18.0, 2);
+            painter.rect_filled(panel, theme::corner(10.0), theme::color(p.bg_elevated));
+            painter.rect_stroke(
+                panel,
+                theme::corner(10.0),
+                egui::Stroke::new(1.0, Color32::from_black_alpha(24)),
+                egui::StrokeKind::Inside,
+            );
+            let mut row_y = panel.top() + 4.0;
+            for item in rows.iter() {
+                let edit_btn = Rect::from_min_size(pos2(panel.right() - 88.0, row_y), vec2(38.0, 16.0));
+                let cancel_btn = Rect::from_min_size(pos2(panel.right() - 46.0, row_y), vec2(38.0, 16.0));
+                text(painter, panel.left() + 8.0, row_y + 2.0, 10.5, ink, &crate::git::shorten(&item.text, 40));
+                for (btn, label, id) in [
+                    (edit_btn, crate::i18n::t("编辑"), ("rpiforge-queue-edit", item.entry_id.as_str())),
+                    (cancel_btn, crate::i18n::t("取消"), ("rpiforge-queue-drop", item.entry_id.as_str())),
+                ] {
+                    let hover = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .map(|pos| btn.contains(pos))
+                        .unwrap_or(false);
+                    painter.rect_filled(btn, theme::corner(5.0), theme::color(if hover { p.bg_hover } else { p.bg_subtle }));
+                    text(painter, btn.left() + 8.0, btn.top() + 1.0, 10.0, theme::color(p.ink_muted), label);
+                    if ui.interact(btn, egui::Id::new(id), egui::Sense::click()).clicked() {
+                        if id.0 == "rpiforge-queue-edit" {
+                            draft.clear();
+                            draft.push_str(&item.text);
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new("rpiforge-queue-editing"), Some(item.entry_id.clone()));
+                                d.insert_temp(open_key, false);
+                            });
+                        } else {
+                            cancel_entry = Some(item.entry_id.clone());
+                        }
+                    }
+                }
+                row_y += 20.0;
+            }
+            let all = Rect::from_min_size(pos2(panel.left() + 8.0, panel.bottom() - 20.0), vec2(64.0, 16.0));
+            text(painter, all.left(), all.top() + 1.0, 10.0, faint, crate::i18n::t("全部取消"));
+            if ui.interact(all, egui::Id::new("rpiforge-queue-cancel"), egui::Sense::click()).clicked() {
+                cancel_queue = true;
+            }
         }
     }
 
@@ -198,6 +256,8 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
                     return ComposerOutcome {
                         send: None,
                         queue: None,
+                        cancel_entry: None,
+                        queue_replace: None,
                         cancel_queue: false,
                         execute_plan: false,
                         focused,
@@ -209,7 +269,23 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
     }
     // Enter 的动作（发送 / 排队）按设置里的偏好决定，修饰键取反：
     // Web 的 settings.enter.label 同语义——「默认发送」或「默认排队」。
+    // 「编辑」过的这条：回车一律重新入队（取消旧的 + queue_message 新的）
+    let editing_id: Option<String> = ui.ctx().data(|d| d.get_temp(egui::Id::new("rpiforge-queue-editing")));
     match enter_action(enter, shift, alt, draft, ready, focused, queue_default) {
+        Some(Action::Send) if editing_id.is_some() => {
+            let id = editing_id.clone().unwrap_or_default();
+            let body = draft.trim_end().to_string();
+            draft.clear();
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-queue-editing"), Option::<String>::None));
+            queue_replace = Some((id, body));
+        }
+        Some(Action::Queue) if editing_id.is_some() => {
+            let id = editing_id.clone().unwrap_or_default();
+            let body = draft.trim_end().to_string();
+            draft.clear();
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("rpiforge-queue-editing"), Option::<String>::None));
+            queue_replace = Some((id, body));
+        }
         Some(Action::Send) => {
             let body = draft.trim_end().to_string();
             draft.clear();
@@ -329,7 +405,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, t: &Theme, snap: &Snapsh
         draft.push(' ');
     }
 
-    ComposerOutcome { send, queue, cancel_queue, execute_plan, focused, abort }
+    ComposerOutcome { send, queue, cancel_queue, cancel_entry, queue_replace, execute_plan, focused, abort }
 }
 
 /// 补全浮层是不是正开着（开着的时候 Enter 归补全，不归发送）

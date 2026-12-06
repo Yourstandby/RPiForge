@@ -22,7 +22,7 @@
 | 会话重命名 | 壳侧 `titles.json` 覆盖标题 | 内核看不到新标题（它的会话文件不动）；换机器不同步 |
 | 工具调用展示 | 按 `toolCallId` 把结果配回调用 | 内核没给 id 的老会话退化成两条独立消息 |
 | 右栏 Git 面板 | status + numstat + diff，点行看 diff | 不做暂存/提交/切分支（那是 git 客户端的活） |
-| 搜索面板 | 仓库文件过滤（`git ls-files`） | 不做全文内容搜索（要建索引） |
+| 搜索面板 | **已接**：文件名过滤（`git ls-files`）+「内容」模式走 `git grep -n`（尊重 `.gitignore`，跳过 `node_modules`/`target`/`release`）；命中**按文件分组**、每行带行号，点一行用浮层 viewer 定位到那一行 | 没建索引：每次改关键词重跑一次 grep（后台 `Job::Grep`，同一查询 TTL 内不重跑）；每文件最多 3 条命中（`-m 3`）；不做正则/大小写/整词选项 |
 | fleet 标签 | **壳侧实现**：派任务 → 独立 worktree + 独立 rpi 子进程；**并发上限 3**（多余进队列，有空位自动补）；worker 终态时**先把改动提交到分支 `<id>`**，再清 worktree（成果不会丢）；**在跑可停止、排队可取消或提前** | 停止是 abort + stop 命令，不是强杀进程（内核拒绝时会退化成等待自然结束） |
 | 右栏 fabric 的跨项目派发 | **已接**：在 fabric 里点登记项目切换派发目标，舰队面板派发时用它 | 目标只影响新派发，已在跑的 worker 不迁移 |
 | agents 标签 | **壳侧实现**：worker 详情视图（worktree 路径 + 最近 4 行输出 + 失败原因） | 只有「本轮派生的 worker」，不是会话内派生树 |
@@ -39,7 +39,8 @@
 | 设置 · Aux 辅助模型 | **已接（仅标题）**：OpenAI 兼容 `/chat/completions` 给会话起标题，后台线程发，结果写 `titles.json`；开着就一轮跑完自动起一次（每会话一次），也可手点 | 生图 / 决策两条通道本机没有 |
 | 设置 · Plugins | **已接**：`list_package_commands` 的每一行可点，走内核 `invoke_package_command`（它渲染成 prompt 再跑一轮） | 包的安装 / 启停归内核，壳不装不卸 |
 | 设置 · Extensions | **已接**：内核扩展目录的真实内容 + `extension_ui_request` 的 notify 折成通知 | 其它 method 只在状态行记名字；扩展加载归内核 |
-| 消息队列 | **已接**：Composer 的 Alt+Enter 走内核 `queue_message`（deliverAs=nextTurn），不打断当前这一轮 | 队列只能等本轮结束；停止仍走 abort |
+| 消息队列 | **已接**：Composer 的 Alt+Enter 走内核 `queue_message`（deliverAs=nextTurn），不打断当前这一轮；「排队 N 条」点开是逐条面板，每条可「取消」（`cancel_queued(entryId)`）或「编辑」（取消旧条目 + 把正文放回输入框，回车以**新内容重新入队**） | 队列只能等本轮结束；停止仍走 abort；编辑是先取消再入队，内核那边会看到条目 id 变了 |
+| 思考过程 | **已接**：内核有 `thinking_delta`（core-rpc 之前把它丢掉了），现在收进 `Message.thinking` 并在正文上方淡色渲染；General 里「思考过程：显示/隐藏」写 `ui.json` 的 `showThinking` | 隐藏只是不渲染，事件照收照存（不是不接收）；message_end 里的 thinking 块优先，没有才用流式累计；老会话的落盘文件里没有 thinking 就是空的 |
 | 计划模式 | `set_active_tools` 只读子集 | 内核没有「计划模式」概念，它只是工具集切换；不会真的先出计划再执行 |
 
 ## 判据（以后新增缺口时先问这三个问题）

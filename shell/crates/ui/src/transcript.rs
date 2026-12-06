@@ -185,22 +185,27 @@ pub fn draw(
     let faint = theme::color(t.palette.ink_faint);
     // 换行宽度跟着画布走：右栏被拖宽时正文要跟着变窄，不能顶出去
     let wrap = (canvas.width() - 2.0 * 28.0).clamp(320.0, TEXT_WRAP);
+    // 思考开关也进缓存键：切开关必然要重排
+    let show_thinking = snap.control.show_thinking;
     let key = (
         snap.revision,
         snap.message_count(),
         wrap as i32,
-        expand_sum(&view.expanded_calls),
+        expand_sum(&view.expanded_calls) ^ if show_thinking { 1u64 << 62 } else { 0 },
     );
     if !opts.cache || view.key != Some(key) {
         view.blocks.clear();
         let mut y = 0.0;
         for (index, message) in snap.messages.iter().enumerate() {
+            // 关掉渲染时传空串：事件照收照存，只是不画
+            let thinking = if show_thinking { message.thinking.as_str() } else { "" };
             let block = layout_block(
                 painter,
                 t,
                 y,
                 message.role.label(),
                 &message.text,
+                thinking,
                 &message.calls,
                 index,
                 &view.expanded_calls,
@@ -468,6 +473,7 @@ fn layout_block(
     y: f32,
     label: &str,
     body: &str,
+    thinking: &str,
     calls: &[crate::state::ToolCall],
     block_index: usize,
     expanded: &[(usize, usize)],
@@ -475,6 +481,17 @@ fn layout_block(
 ) -> Block {
     let mut pieces = Vec::new();
     let mut cursor = LABEL_SIZE + 6.0;
+    // 思考过程排在最前，整体压成淡色：看得见层次，也不抢正文
+    if !thinking.trim().is_empty() {
+        let faint = theme::color(t.palette.ink_faint);
+        let text = crate::itext!("思考：{thinking}");
+        let (mut items, h) = layout_markdown(painter, t, &text, cursor, wrap);
+        for item in items.iter_mut() {
+            item.color = faint;
+        }
+        pieces.push(Piece::Rich { y: cursor, h, items });
+        cursor += h + 8.0;
+    }
     for segment in split_fences(body) {
         match segment {
             Segment::Text(text) => {

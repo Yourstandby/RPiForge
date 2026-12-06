@@ -40,6 +40,9 @@ impl Role {
 pub struct Message {
     pub role: Role,
     pub text: String,
+    /// 这条助手消息的思考过程（内核 thinking_delta / message_end 里的 thinking 块）。
+    /// 收下来就存着，渲不渲染由设置里的开关决定（关 = 不画，不是不接收）。
+    pub thinking: String,
     /// 这条消息里的工具调用（结构化存着，渲染时可以展开看完整参数）
     pub calls: Vec<ToolCall>,
 }
@@ -194,6 +197,21 @@ pub fn load_ui_scene(session_dir: &std::path::Path) -> bool {
 
 pub fn save_ui_scene(session_dir: &std::path::Path, private: bool) {
     merge_ui_pref(session_dir, "scene", serde_json::json!(if private { "private" } else { "normal" }));
+}
+
+/// 思考过程渲染开关（General）。默认开。
+pub fn load_ui_show_thinking(session_dir: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(session_dir.join("ui.json")) else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    value.get("showThinking").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+pub fn save_ui_show_thinking(session_dir: &std::path::Path, show: bool) {
+    merge_ui_pref(session_dir, "showThinking", serde_json::json!(show));
 }
 
 /// Auto 路由配置（快档 / 强档 / 开关）。与缩放、场景共用 ui.json。
@@ -366,6 +384,8 @@ pub struct Control {
     pub enter_queue: bool,
     /// 界面语言：system / zh / en（设置里切，写 ui.json）
     pub lang: String,
+    /// 是否渲染思考过程（General 开关；关掉只是不画，事件照收照存）
+    pub show_thinking: bool,
     /// 内核队列里还排着的消息（get_queue 的 status=queued），壳只显示与取消
     pub queue: Arc<Vec<QueueItem>>,
     /// 计划模式：已经让内核出过一轮计划、还没执行（「执行计划」按钮据此显示）
@@ -397,6 +417,7 @@ impl Default for Control {
             models: Arc::new(Vec::new()),
             collab: false,
             collab_supported: false,
+            show_thinking: true,
             pending: None,
             error: None,
             all_tools: Arc::new(Vec::new()),
@@ -463,6 +484,8 @@ pub struct UiState {
     pub messages: Arc<Vec<Message>>,
     /// 正在流式输出的助手文本（还没落进 messages）。同样用 Arc<str>，改一次拷一次
     pub streaming: Arc<str>,
+    /// 正在流式输出的思考过程（thinking_delta）
+    pub streaming_thinking: Arc<str>,
     /// 消息/流式内容每变一次 +1，渲染侧用它判断缓存是否失效
     pub revision: u64,
     pub events: usize,
@@ -480,6 +503,7 @@ impl UiState {
             engine: Engine::Connecting,
             messages: Arc::new(Vec::new()),
             streaming: Arc::from(""),
+            streaming_thinking: Arc::from(""),
             revision: 0,
             events: 0,
             last_event: String::new(),
@@ -536,6 +560,7 @@ mod tests {
     fn 工具结果按_id_配回对应调用() {
         let mut messages = vec![
             Message {
+                thinking: String::new(),
                 role: Role::Assistant,
                 text: String::new(),
                 calls: vec![
@@ -543,7 +568,7 @@ mod tests {
                     ToolCall::new("call_b", "bash", "{\"c\":2}"),
                 ],
             },
-            Message { role: Role::User, text: "继续".into(), calls: Vec::new() },
+            Message { role: Role::User, text: "继续".into(), thinking: String::new(), calls: Vec::new() },
         ];
         // 结果顺序故意与调用顺序相反：按 id 配对才不会串
         assert!(attach_tool_result(&mut messages, "call_b", "tool error: boom"));
@@ -579,8 +604,9 @@ mod tests {
         let mut state = UiState::new(std::path::PathBuf::from("/tmp"));
         state.engine = Engine::Ready { model: "m1".into() };
         state.messages = Arc::new(vec![
-            Message { role: Role::User, text: "看看文件".into(), calls: Vec::new() },
+            Message { role: Role::User, text: "看看文件".into(), thinking: String::new(), calls: Vec::new() },
             Message {
+                thinking: String::new(),
                 role: Role::Assistant,
                 text: "我读了".into(),
                 calls: vec![ToolCall {
@@ -604,7 +630,7 @@ mod tests {
         let shared = UiState::shared(std::path::PathBuf::from("/tmp"));
         {
             let mut guard = shared.lock().unwrap();
-            guard.messages = Arc::new(vec![Message { role: Role::User, text: "旧".into(), calls: Vec::new() }]);
+            guard.messages = Arc::new(vec![Message { role: Role::User, text: "旧".into(), thinking: String::new(), calls: Vec::new() }]);
 
             guard.streaming = Arc::from("写一半");
             guard.events = 9;

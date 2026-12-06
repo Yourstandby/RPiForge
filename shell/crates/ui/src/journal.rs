@@ -59,7 +59,7 @@ pub fn replay_messages(events_path: &Path) -> Vec<Message> {
                         continue;
                     }
                 }
-                out.push(Message { role, text: body, calls });
+                out.push(Message { role, text: body, thinking: String::new(), calls });
             }
         }
     }

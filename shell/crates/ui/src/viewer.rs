@@ -27,10 +27,17 @@ pub fn id() -> egui::Id {
 }
 
 pub fn open(ui: &egui::Ui, path: PathBuf) {
+    open_at(ui, path, 0);
+}
+
+/// 打开并滚到某一行（1 起算；0 = 从头看）。内容由后台线程取回后再按 scroll 定位，
+/// 所以这里只记「要落在哪」，不在绘制线程读盘。
+pub fn open_at(ui: &egui::Ui, path: PathBuf, line: usize) {
+    let scroll = if line > 1 { (line - 1) as f32 * LINE_H } else { 0.0 };
     ui.ctx().data_mut(|d| {
         d.insert_temp(
             id(),
-            Some(Viewer { path, pos: pos2(300.0, 110.0), scroll: 0.0 }),
+            Some(Viewer { path, pos: pos2(300.0, 110.0), scroll }),
         )
     });
 }

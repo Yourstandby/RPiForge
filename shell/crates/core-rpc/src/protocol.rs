@@ -138,6 +138,22 @@ pub fn read_text_delta(event: &Value) -> Option<&str> {
     None
 }
 
+/// 思考增量（内核 assistantMessageEvent.type = thinking_delta）。
+/// 之前这条增量被丢掉，界面上就等于「没有思考过程」——不是内核没给。
+pub fn read_thinking_delta(event: &Value) -> Option<&str> {
+    if let Some(inner) = event.get("assistantMessageEvent") {
+        if inner.get("type").and_then(Value::as_str) == Some("thinking_delta") {
+            if let Some(delta) = inner.get("delta").and_then(Value::as_str) {
+                return Some(delta);
+            }
+        }
+    }
+    if event.get("eventType").and_then(Value::as_str) == Some("thinking_delta") {
+        return event.get("delta").and_then(Value::as_str);
+    }
+    None
+}
+
 /// 把上游 error 字段压成一句人能看懂的原因。
 pub fn describe_error(error: &Value) -> String {
     match error {

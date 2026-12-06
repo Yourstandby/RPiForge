@@ -1,35 +1,25 @@
 {
-  "$comment": "2026-12 交接：终端已改持久 shell（无 PTY，边界见 0004）。剩下这些按顺序做，每项都要三道门。",
+  "$comment": "2026-12 交接第二轮：终端持久 shell / 全文搜索 / 思考过程 / 队列单条编辑 已接。剩下按顺序做。",
   "tasks": [
     {
-      "name": "search-fulltext",
-      "brief": "搜索面板：git grep 命中按文件分组、点行用 viewer 的行号定位到那一行（现在命中了但只是平铺列表 + 浮层预览）。",
-      "verify": ["搜已知字符串出分组结果", "点行落在对应行", "大仓库不卡 UI（后台 Job::Grep 已就位）"]
-    },
-    {
-      "name": "thinking-and-images",
-      "brief": "内核确实有 thinking_delta（core/pi-rust crates/rpi-ai/src/frames.rs），core-rpc 的 read_text_delta 把它丢掉了：加 read_thinking_delta + Message.thinking + General 开关（关=不渲染但照收）。markdown 图片语法 → 读盘或 URL → 纹理，失败有占位。",
-      "verify": ["开关关掉后像素不出现思考块", "图片读盘能显示"]
-    },
-    {
-      "name": "queue-edit",
-      "brief": "队列单条编辑 = cancel_queued + queue_message 重新入队；每条给「编辑/取消」，验收 get_queue 回读是新内容。",
-      "verify": ["编辑后 get_queue 回读新内容"]
+      "name": "markdown-images",
+      "brief": "markdown 图片渲染：![]() 语法 → 读盘或 URL → egui 纹理，设置可关，失败有占位。思考过程已接（见 0004），图片还没做桩，所以界面上现在会把图片语法当普通文本画出来——这是缺口，别当成已接。",
+      "verify": ["读本地 png 能显示", "坏路径出占位", "关掉开关不加载纹理"]
     },
     {
       "name": "auto-route-upgrade",
-      "brief": "Auto 路由：规则可读可关 + 状态行给理由（已有）；升级点是用 auxmodel 的本地小模型走 HTTP 判定，规则表与模型判定两条通道都写清楚。",
-      "verify": ["未配 aux 时退回规则", "配了时状态行写明是模型判定"]
+      "brief": "Auto 路由：现在是长度 + 10 个复杂词两条规则（可读可单测，状态行给理由）。升级点是把 auxmodel 的本地小模型走 HTTP 判定作为第三条通道，规则表仍可读可关。",
+      "verify": ["未配 aux 时退回规则", "配了时状态行写明判定来源"]
     },
     {
       "name": "golden-scenes",
-      "brief": "金图逐屏：--shot 已支持 --settings/--tabs，manifest.json 里补场景到 ≥8 个（设置各分区 + 右栏各标签 + 帮助卡 + 命令面板），Web 侧 capture.mjs 同步截。",
-      "verify": ["sh scripts/golden.sh check 覆盖 ≥8 场景且全绿", "连跑三次稳定后再刷新基线"]
+      "brief": "金图逐屏：--shot 已支持 --settings/--tabs，manifest.json 补到 ≥8 个场景（设置各分区 + 右栏各标签 + 帮助卡 + 命令面板），Web 侧 capture.mjs 同步截。",
+      "verify": ["golden check 覆盖 ≥8 场景且全绿", "连跑三次稳定后再刷新基线"]
     },
     {
       "name": "packaging",
-      "brief": "安装包：zip/NSIS + 图标 + 版本号 + 更新检查（GitHub Releases，手动下载）。验收：解压到别的目录能启动，resolve_kernel 认得「与壳同目录」的内核。",
-      "verify": ["解压到新目录能启动", "resolve_kernel 找到同目录 rpi.exe"]
+      "brief": "安装包：zip 已有（scripts/package.sh 两条自检）；缺图标/版本号/更新检查（GitHub Releases，手动下载，不做静默）、NSIS 或 msi。",
+      "verify": ["解压到新目录能启动", "--where-kernel 解析到包内 rpi.exe"]
     },
     {
       "name": "mcp-legacy-sse",

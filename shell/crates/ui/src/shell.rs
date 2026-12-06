@@ -228,6 +228,8 @@ pub fn draw(
     let mut composer_abort = false;
     let mut queue: Option<String> = None;
     let mut cancel_queue = false;
+    let mut cancel_entry: Option<String> = None;
+    let mut queue_replace: Option<(String, String)> = None;
     let mut execute_plan = false;
     let mut switch: Option<String> = None;
     let mut delete: Option<std::path::PathBuf> = None;
@@ -829,6 +831,8 @@ pub fn draw(
             send = outcome.send;
             queue = outcome.queue;
             cancel_queue = outcome.cancel_queue;
+            cancel_entry = outcome.cancel_entry;
+            queue_replace = outcome.queue_replace;
             execute_plan = outcome.execute_plan;
             composer_abort = outcome.abort;
 
@@ -962,8 +966,11 @@ pub fn draw(
                         .data(|d| d.get_temp(crate::bg::request_id()))
                         .unwrap_or_default();
                     if let Some(path) = actions.preview {
-                        // 点文件 → 浮层打开（对齐 Web 的 FloatingFileViewer），列表不被替换
-                        crate::viewer::open(ui, path.clone());
+                        // 点文件 / 点内容搜索的命中行 → 浮层打开（对齐 Web 的 FloatingFileViewer）
+                        match actions.preview_line {
+                            Some(line) => crate::viewer::open_at(ui, path.clone(), line),
+                            None => crate::viewer::open(ui, path.clone()),
+                        }
                         requests.push(crate::bg::Job::Preview(path));
                     }
                     if actions.back {
@@ -1204,6 +1211,8 @@ pub fn draw(
         toggle_help,
         queue,
         cancel_queue,
+        cancel_entry,
+        queue_replace,
         execute_plan,
         tab: tab_click,
         tab_close,
@@ -1237,6 +1246,10 @@ pub struct ShellOutcome {
     pub queue: Option<String>,
     /// 点了「排队 N 条 · 点此取消」
     pub cancel_queue: bool,
+    /// 取消队列里的某一条（entryId）
+    pub cancel_entry: Option<String>,
+    /// 编辑队列里的某一条：(entryId, 新文本) → 取消旧的 + 重新入队
+    pub queue_replace: Option<(String, String)>,
     /// 点了「执行计划」（计划模式：切回全量工具并发确认）
     pub execute_plan: bool,
     /// 点了某个标签（切到那个会话）

@@ -293,7 +293,7 @@ pub fn history(file: &Path) -> Vec<Message> {
                     continue;
                 }
             }
-            out.push(Message { role, text: body, calls });
+            out.push(Message { role, text: body, thinking: String::new(), calls });
         }
     }
     out

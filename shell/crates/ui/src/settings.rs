@@ -446,6 +446,24 @@ fn section_general(
             }
         }
     }
+    // 思考过程：只是渲染开关——关掉事件照收照存，不画而已（不假装内核没给）
+    let show_thinking = snap.control.show_thinking;
+    if v
+        .segmented("思考过程", "show-thinking", &[("显示", show_thinking), ("隐藏", !show_thinking)], "")
+        .is_some()
+    {
+        crate::state::save_ui_show_thinking(session_dir, !show_thinking);
+        if let Some(shared) = shared {
+            if let Ok(mut guard) = shared.lock() {
+                guard.control.show_thinking = !show_thinking;
+                guard
+                    .control
+                    .notify(if show_thinking { "思考过程：已隐藏（事件仍照收）" } else { "思考过程：已显示" });
+            }
+        }
+    }
+    v.gap(crate::i18n::t("思考过程来自内核的 thinking_delta；隐藏只是不渲染，事件仍照收照存。"));
+
     // 权限档：只读 / 可写 / 询问，走 configure_file_io 告知内核
     let tiers = [Tier::ReadOnly, Tier::Write, Tier::Ask];
     let options: Vec<(&str, bool)> = tiers

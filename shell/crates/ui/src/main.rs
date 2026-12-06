@@ -460,6 +460,7 @@ impl App {
             guard.control.auto = state::load_ui_auto(&self.session_dir);
             guard.control.aux = state::load_ui_aux(&self.session_dir);
             guard.control.enter_queue = state::load_ui_enter_queue(&self.session_dir);
+            guard.control.show_thinking = state::load_ui_show_thinking(&self.session_dir);
             guard.control.lang = state::load_ui_lang(&self.session_dir);
             if let Some(row) = resume
                 .as_ref()
@@ -947,7 +948,7 @@ impl eframe::App for App {
             if let Some(shared) = &self.shared {
                 if let Ok(mut guard) = shared.lock() {
                     let messages = std::sync::Arc::make_mut(&mut guard.messages);
-                    messages.push(state::Message { role: state::Role::User, text: text.clone(), calls: Vec::new() });
+                    messages.push(state::Message { role: state::Role::User, text: text.clone(), thinking: String::new(), calls: Vec::new() });
                     guard.revision += 1;
                     guard.prompt_error = None;
                 }
@@ -1002,6 +1003,18 @@ impl eframe::App for App {
             }
         }
         // Alt+Enter：排队（内核 queue_message），不打断当前这一轮
+        if let Some(id) = outcome.cancel_entry.clone() {
+            if let Some(handle) = &self.handle {
+                handle.cancel_queued(Some(id));
+            }
+        }
+        // 编辑队列中的一条 = 取消旧的 + 用新正文重新入队（内核 get_queue 回读会是新内容）
+        if let Some((id, text)) = outcome.queue_replace.clone() {
+            if let Some(handle) = &self.handle {
+                handle.cancel_queued(Some(id));
+                handle.queue_prompt(text);
+            }
+        }
         if let Some(text) = outcome.queue {
             if let Some(handle) = &self.handle {
                 handle.queue_prompt(text);
@@ -1501,6 +1514,7 @@ fn main() -> eframe::Result {
         guard.control.auto = state::load_ui_auto(&session_dir);
         guard.control.aux = state::load_ui_aux(&session_dir);
         guard.control.enter_queue = state::load_ui_enter_queue(&session_dir);
+        guard.control.show_thinking = state::load_ui_show_thinking(&session_dir);
     }
     // 界面语言：system 走环境变量，其余按 ui.json
     match state::load_ui_lang(&session_dir).as_str() {
@@ -1526,6 +1540,7 @@ fn main() -> eframe::Result {
                 messages.push(state::Message {
                     role: if i % 2 == 0 { state::Role::User } else { state::Role::Assistant },
                     text,
+                    thinking: String::new(),
                     calls: Vec::new(),
                 });
             }

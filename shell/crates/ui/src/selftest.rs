@@ -29,6 +29,7 @@ pub fn run() -> Result<(), String> {
             guard.messages = Arc::new(vec![state::Message {
                 role: state::Role::Assistant,
                 text: "SELFTEXT\n```rust\nfn main() { println!(\"hi\"); }\n```".to_string(),
+                thinking: "先看一眼工具链".to_string(),
                 calls: vec![
                     state::ToolCall::new("call_1", "read", "{\"path\":\"a.txt\"}")
                 ],
