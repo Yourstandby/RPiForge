@@ -209,6 +209,15 @@ pub async fn handle(
     if route == "/api/desktop-settings" {
         return desktop_settings_route(app, method, &payload);
     }
+    if route == "/api/file-index" {
+        return file_index_route(state, query);
+    }
+    if route == "/api/bg-tasks" {
+        return bg_tasks_route(state, query);
+    }
+    if route == "/api/search/sessions" && method == "POST" {
+        return session_search_route(state, &payload);
+    }
     if route == "/api/__wired" {
         return ok(json!({ "routes": wired_routes() }));
     }
@@ -702,6 +711,57 @@ mod tests {
     }
 
     #[test]
+    fn 补全先给根目录再按名字命中() {
+        let files = vec![
+            "README.md".to_string(),
+            "shell/ui/src/Composer.tsx".to_string(),
+            "shell/ui/src/components/Composer.tsx".to_string(),
+            "tools/golden/Composer.txt".to_string(),
+        ];
+        let root = super::file_matches(&files, "", 10);
+        assert!(root.iter().any(|(path, is_dir)| path == "README.md" && !*is_dir), "根目录里的文件：{:?}", root);
+        assert!(root.iter().any(|(path, is_dir)| path == "shell" && *is_dir), "根目录里的目录：{:?}", root);
+        // 文件名命中优先（两个 Composer.tsx 都在前面），再补路径命中
+        let hits = super::file_matches(&files, "composer", 10);
+        assert_eq!(hits.len(), 3, "{:?}", hits);
+        assert!(hits[0].0.ends_with("Composer.tsx"));
+        assert!(super::file_matches(&files, "composer", 1).len() == 1, "cap 生效");
+        assert!(super::file_matches(&files, "没有这个", 10).is_empty());
+    }
+
+    #[test]
+    fn 日志只取尾部若干行() {
+        let text = "1\n2\n3\n4\n5\n";
+        assert_eq!(super::tail_lines(text, 2), "4\n5");
+        assert_eq!(super::tail_lines(text, 99), "1\n2\n3\n4\n5", "行数不够就整份");
+    }
+
+    #[test]
+    fn 事件正文按形状优先级取() {
+        // 真实形状 1：message.content[] 的文本块
+        let line = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"窗口按钮画好了"}]}}"#;
+        assert_eq!(super::event_role_and_text(line), ("assistant".to_string(), "窗口按钮画好了".to_string()));
+        // 真实形状 2：message_end 之前的增量
+        let line = r#"{"type":"message_update","delta":"半句"}"#;
+        assert_eq!(super::event_role_and_text(line).1, "半句");
+        // 真实形状 3：壳自己的 journal 事件（payload.text）
+        let line = r#"{"seq":1,"source":"shell","payload":{"type":"prompt","text":"帮我接上搜索"}}"#;
+        assert_eq!(super::event_role_and_text(line).1, "帮我接上搜索");
+        // 解不开就退回整行，不返回空串装作「没命中」
+        let line = "不是 JSON 的一行";
+        assert_eq!(super::event_role_and_text(line).1, "不是 JSON 的一行");
+    }
+
+    #[test]
+    fn 任务_id_不接受穿越() {
+        assert!(super::valid_task_id("3"));
+        assert!(super::valid_task_id("bg_9-a"));
+        assert!(!super::valid_task_id("../etc/passwd"));
+        assert!(!super::valid_task_id("a/b"));
+        assert!(!super::valid_task_id(""));
+    }
+
+    #[test]
     fn percent_decode_roundtrip() {
         assert_eq!(percent_decode("D%3A/Pi/RPi%20Forge"), "D:/Pi/RPi Forge");
         assert_eq!(percent_decode("plain"), "plain");
@@ -1027,6 +1087,315 @@ fn git_commit_route(state: &AppState, payload: &Value) -> ApiResponse {
     ok(json!({ "hash": hash, "output": output }))
 }
 
+
+
+/// git ls-files 的结果缓存：@ 补全每敲一个字符就问一次，仓库大的时候 100ms 级。
+/// 5 秒 TTL 足够（新文件要马上出现在补全里是少见需求，切 cwd 会换 key 重取）。
+static FILE_INDEX_CACHE: std::sync::Mutex<Option<(String, std::time::Instant, Vec<String>)>> =
+    std::sync::Mutex::new(None);
+
+/// 仓库文件清单：git ls-files（已跟踪 + 未跟踪但没被 ignore）。
+/// 不是 git 仓库时只列一层目录项 —— 不递归遍历，node_modules 会把它拖死。
+fn list_repo_files(cwd: &std::path::Path) -> Vec<String> {
+    let key = cwd.display().to_string();
+    if let Ok(cache) = FILE_INDEX_CACHE.lock() {
+        if let Some((cached_key, at, list)) = cache.as_ref() {
+            if *cached_key == key && at.elapsed() < std::time::Duration::from_secs(5) {
+                return list.clone();
+            }
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(text) = run_git(cwd, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
+        files.extend(text.split('\0').filter(|entry| !entry.trim().is_empty()).map(str::to_string));
+    }
+    if files.is_empty() {
+        if let Ok(entries) = std::fs::read_dir(cwd) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    files.push(name.to_string());
+                }
+            }
+        }
+    }
+    files.sort();
+    if let Ok(mut cache) = FILE_INDEX_CACHE.lock() {
+        *cache = Some((key, std::time::Instant::now(), files.clone()));
+    }
+    files
+}
+
+/// 补全候选：空查询给根目录一栏（目录优先），否则先按文件名命中、再按路径命中。
+/// 上限 cap 条 —— 补全列表是给人挑的，不是给搜索用。
+pub(crate) fn file_matches(files: &[String], query: &str, cap: usize) -> Vec<(String, bool)> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<(String, bool)> = Vec::new();
+    if q.is_empty() {
+        let mut seen: Vec<String> = Vec::new();
+        for path in files {
+            match path.split_once('/') {
+                Some((dir, _)) => {
+                    if !seen.iter().any(|name| name == dir) {
+                        seen.push(dir.to_string());
+                        out.push((dir.to_string(), true));
+                    }
+                }
+                None => out.push((path.clone(), false)),
+            }
+            if out.len() >= cap {
+                break;
+            }
+        }
+        return out;
+    }
+    let mut name_hits: Vec<&String> = files
+        .iter()
+        .filter(|path| {
+            path.rsplit('/')
+                .next()
+                .map(|name| name.to_lowercase().contains(&q))
+                .unwrap_or(false)
+        })
+        .collect();
+    name_hits.sort();
+    for path in name_hits.into_iter().take(cap) {
+        out.push((path.clone(), false));
+    }
+    if out.len() < cap {
+        for path in files.iter().filter(|path| path.to_lowercase().contains(&q)) {
+            if out.len() >= cap {
+                break;
+            }
+            if !out.iter().any(|(existing, _)| existing == path) {
+                out.push((path.clone(), false));
+            }
+        }
+    }
+    out
+}
+
+/// 取文件尾部 N 行（日志可能很大：超过 2MB 就只读最后 2MB）
+pub(crate) fn tail_lines(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(lines);
+    all[start..].join("\n")
+}
+
+
+/// 从一条 events.jsonl 里抠出「能给人看的那段文字」与角色。
+/// 事件形状不统一（message / delta / payload.text / session_entry_committed …），
+/// 这里按优先级取：message.content[] 的文本块 → delta → text → payload.* → 整行兜底。
+pub(crate) fn event_role_and_text(line: &str) -> (String, String) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return (String::new(), line.chars().take(400).collect());
+    };
+    let role = value
+        .get("message")
+        .and_then(|message| message.get("role"))
+        .or_else(|| value.get("role"))
+        .and_then(|role| role.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut text = String::new();
+    if let Some(blocks) = value
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(|content| content.as_array())
+    {
+        for block in blocks {
+            let kind = block.get("type").and_then(|kind| kind.as_str()).unwrap_or("");
+            if kind == "text" || kind == "thinking" {
+                if let Some(piece) = block.get("text").or_else(|| block.get("thinking")).and_then(|v| v.as_str()) {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(piece);
+                }
+            }
+        }
+    }
+    if text.is_empty() {
+        for key in ["delta", "text", "body"] {
+            if let Some(piece) = value.get(key).and_then(|v| v.as_str()) {
+                text.push_str(piece);
+                break;
+            }
+        }
+    }
+    if text.is_empty() {
+        if let Some(payload) = value.get("payload") {
+            for key in ["text", "delta", "message", "prompt"] {
+                if let Some(piece) = payload.get(key).and_then(|v| v.as_str()) {
+                    text.push_str(piece);
+                    break;
+                }
+            }
+        }
+    }
+    if text.is_empty() {
+        text = line.chars().take(400).collect();
+    }
+    (role, text)
+}
+
+/// 任务 id 白名单（防目录穿越）：和数据契约里的 ID_RE 一致
+pub(crate) fn valid_task_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// GET /api/file-index?cwd=&q= —— @ 引用的补全数据源（形状：{matches:[{path,isDir}]}）
+fn file_index_route(state: &AppState, query: &str) -> ApiResponse {
+    let Some(cwd) = resolve_git_cwd(state, query_value(query, "cwd").as_deref()) else {
+        return fail(500, "拿不到工作目录".to_string());
+    };
+    let q = query_value(query, "q").unwrap_or_default();
+    let files = list_repo_files(&cwd);
+    let matches: Vec<Value> = file_matches(&files, &q, 50)
+        .into_iter()
+        .map(|(path, is_dir)| json!({ "path": path, "isDir": is_dir }))
+        .collect();
+    ok(json!({ "matches": matches, "total": files.len(), "q": q }))
+}
+
+/// GET /api/bg-tasks?cwd=[&id=&tail=60] —— bg_task 的只读视图。
+///
+/// 数据就在工作目录的 .pi-tasks/ 下（<id>.meta.json + <id>.log），任务生命周期由
+/// 扩展自己的 runner 管，壳只「3 秒看一眼磁盘」，不引第二条 RPC。
+fn bg_tasks_route(state: &AppState, query: &str) -> ApiResponse {
+    let Some(cwd) = resolve_git_cwd(state, query_value(query, "cwd").as_deref()) else {
+        return fail(500, "拿不到工作目录".to_string());
+    };
+    let dir = cwd.join(".pi-tasks");
+    if let Some(id) = query_value(query, "id").filter(|value| !value.is_empty()) {
+        if !valid_task_id(&id) {
+            return fail(400, format!("非法的任务 id：{id}"));
+        }
+        let rel = format!(".pi-tasks/{id}.log");
+        let path = cwd.join(&rel);
+        let tail_wanted = query_value(query, "tail")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(60)
+            .clamp(1, 400);
+        let text = std::fs::read(&path)
+            .map(|bytes| {
+                let slice = if bytes.len() > 2 * 1024 * 1024 { &bytes[bytes.len() - 2 * 1024 * 1024..] } else { &bytes[..] };
+                String::from_utf8_lossy(slice).to_string()
+            })
+            .unwrap_or_default();
+        let total_lines = text.lines().count();
+        let tail = tail_lines(&text, tail_wanted);
+        return ok(json!({
+            "tail": {
+                "id": id,
+                "logRel": rel,
+                "text": tail,
+                "truncated": total_lines > tail_wanted,
+            }
+        }));
+    }
+
+    let mut tasks: Vec<(i64, Value)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_suffix(".meta.json") else { continue };
+            if !valid_task_id(id) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+            let Ok(meta) = serde_json::from_str::<Value>(&text) else { continue };
+            let started_at = entry
+                .metadata()
+                .ok()
+                .and_then(|stat| stat.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|elapsed| elapsed.as_millis() as i64);
+            let log_rel = format!(".pi-tasks/{id}.log");
+            let value = json!({
+                "id": id,
+                "label": meta.get("label").and_then(Value::as_str).unwrap_or(id),
+                "cmd": meta.get("cmd").and_then(Value::as_str).unwrap_or(""),
+                "mode": meta.get("mode").and_then(Value::as_str).unwrap_or("ro"),
+                "state": meta.get("state").and_then(Value::as_str).unwrap_or("queued"),
+                "exit": meta.get("exit"),
+                "ms": meta.get("ms"),
+                "attempts": meta.get("attempts").and_then(Value::as_u64).unwrap_or(1),
+                "timeoutS": meta.get("timeoutS"),
+                "logPath": dir.join(format!("{id}.log")).display().to_string(),
+                "logRel": log_rel,
+                "branch": meta.get("branch"),
+                "note": meta.get("note").or_else(|| meta.get("error")),
+                "startedAt": started_at,
+            });
+            tasks.push((started_at.unwrap_or(0), value));
+        }
+    }
+    // 新的在前；上限 100 条（和数据契约一致）
+    tasks.sort_by(|a, b| b.0.cmp(&a.0));
+    let list: Vec<Value> = tasks.into_iter().take(100).map(|(_, value)| value).collect();
+    ok(json!({ "tasks": list, "dir": dir.display().to_string() }))
+}
+
+/// POST /api/search/sessions {pattern, maxResults} —— 在壳自己的会话日志里搜正文。
+///
+/// 扫的是 <store>/<session-id>/events.jsonl：这个文件是壳每次拼进内核的转录原文，
+/// 比去问内核的 get_history 更直接（也不需要那条约会）。返回列偏移供前端高亮。
+fn session_search_route(state: &AppState, payload: &Value) -> ApiResponse {
+    let pattern = payload.get("pattern").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if pattern.is_empty() {
+        return fail(400, "pattern 不能为空".to_string());
+    }
+    let max = payload
+        .get("maxResults")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .clamp(1, 200) as usize;
+    let needle = pattern.to_lowercase();
+    let mut matches: Vec<Value> = Vec::new();
+    let mut scanned = 0usize;
+    let root = state.store().root().to_path_buf();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            if matches.len() >= max {
+                break;
+            }
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let session_id = entry.file_name().to_string_lossy().to_string();
+            let events = entry.path().join("events.jsonl");
+            let Ok(text) = std::fs::read_to_string(&events) else { continue };
+            scanned += 1;
+            let cwd = std::fs::read_to_string(entry.path().join("meta.json"))
+                .ok()
+                .and_then(|meta| serde_json::from_str::<Value>(&meta).ok())
+                .and_then(|meta| meta.get("cwd").and_then(Value::as_str).map(str::to_string));
+            for line in text.lines() {
+                if matches.len() >= max {
+                    break;
+                }
+                if !line.to_lowercase().contains(&needle) {
+                    continue;
+                }
+                // 事件行是 JSON：能解就取 role 与正文，解不开退回整行（不假装解析成功）
+                let (role, body) = event_role_and_text(line);
+                let body_lower = body.to_lowercase();
+                let body_column = body_lower.find(&needle).unwrap_or(0);
+                matches.push(json!({
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "role": role,
+                    "text": body,
+                    "column": body_column,
+                    "path": null,
+                    "timestamp": null,
+                }));
+            }
+        }
+    }
+    let truncated = matches.len() >= max;
+    ok(json!({ "matches": matches, "sessionsScanned": scanned, "truncated": truncated }))
+}
 
 /// POST /api/files/apply —— 把一段代码写进项目文件（PiForge 的「应用改动」）。
 ///
