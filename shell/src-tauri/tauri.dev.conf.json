@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "frontendDist": "../ui/dist",
+    "devUrl": "http://127.0.0.1:5273",
+    "beforeDevCommand": "npm --prefix ../ui run dev -- --port 5273 --strictPort"
+  }
+}

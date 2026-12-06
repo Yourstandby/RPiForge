@@ -85,3 +85,31 @@ RPI_CODING_AGENT_DIR="$PWD/build/ui-agent" \
 实测（tauri-cli 2.13）：`beforeDevCommand` 的工作目录是 `D:\Pi\RPiForge\core`（不是
 `shell/` 或仓库根），`npm --prefix ../ui` 于是解析成 `core/ui/package.json` 直接 ENOENT，
 `tauri dev` 起不来。改成让调用方自己先起 vite（上面第 3 步），`devUrl` 只做指向。
+
+## Web 壳（Tauri）怎么跑：不要依赖 dev server
+
+以前 `shell/src-tauri/tauri.conf.json` 里有 `build.devUrl = http://127.0.0.1:5273`：
+**任何 debug 构建都会去连那个端口**，Vite 没起就只剩一张
+「127.0.0.1 拒绝连接 / ERR_CONNECTION_REFUSED」的错误页——这不是崩溃，是配置选错了加载路径。
+
+现在的约定：
+
+| 场景 | 怎么跑 | 页面从哪来 |
+| --- | --- | --- |
+| 只想看/验收（默认） | `cd shell/src-tauri && CARGO_TARGET_DIR="$PWD/target" cargo run` | 内嵌 `shell/ui/dist`（`frontendDist`），**不需要任何 server** |
+| 改前端要 HMR | `cd shell/src-tauri && cargo tauri dev --config tauri.dev.conf.json` | `http://127.0.0.1:5273`（`beforeDevCommand` 自己起 Vite） |
+
+改了前端源码后要重编壳才会更新内嵌产物：`npm --prefix shell/ui run build` → `cargo build`（几十秒）。
+
+排错：给 WebView2 开调试口再启动，可以直接读页面里的真实文本，不用靠截图猜——
+
+```bash
+WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" \
+  ./shell/src-tauri/target/debug/rpiforge-shell.exe &
+curl -s http://127.0.0.1:9222/json | head -c 200      # 看 url / title
+# 再用 CDP Runtime.evaluate 取 document.body.innerText
+```
+
+判据：`url` 应为 `http://tauri.localhost/`（内嵌产物）。若出现 `http://127.0.0.1:5273`，
+说明这次构建还在按 devUrl 走——检查 `tauri.conf.json` 里是不是又被加回了 `devUrl`。
+

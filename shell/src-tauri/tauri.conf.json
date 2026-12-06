@@ -4,8 +4,7 @@
   "version": "0.1.0",
   "identifier": "cn.yourstandby.rpiforge",
   "build": {
-    "frontendDist": "../ui/dist",
-    "devUrl": "http://127.0.0.1:5273"
+    "frontendDist": "../ui/dist"
   },
   "app": {
     "windows": [
