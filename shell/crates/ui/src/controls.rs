@@ -551,6 +551,11 @@ pub fn apply(
             ("压缩上下文".to_string(), "compact".to_string()),
             ("切换浅/深色".to_string(), "theme".to_string()),
             ("导出当前会话（Markdown）".to_string(), "export".to_string()),
+            ("取消排队".to_string(), "cancel_queue".to_string()),
+            ("执行计划".to_string(), "execute_plan".to_string()),
+            ("切换界面语言（系统 / 中文 / English）".to_string(), "lang".to_string()),
+            ("打开设置".to_string(), "settings".to_string()),
+            ("快捷键帮助".to_string(), "help".to_string()),
         ];
         for row in bg_view.sessions.iter().take(8) {
             entries.push((crate::itext!("切到会话：{}", row.title), format!("session:{}", row.id)));

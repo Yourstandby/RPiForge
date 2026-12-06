@@ -1072,6 +1072,50 @@ impl eframe::App for App {
                         let path = self.session_dir.join("exports").join(format!("session-{stamp}.md"));
                         self.background.request(bg::Job::Export { path, text: self.snap.to_markdown() });
                     }
+                    "cancel_queue" => {
+                        if let Some(handle) = &self.handle {
+                            handle.cancel_queued(None);
+                        }
+                        if let Some(shared) = &self.shared {
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.control.notify(crate::i18n::t("已取消排队"));
+                            }
+                        }
+                    }
+                    "execute_plan" => {
+                        if let Some(handle) = &self.handle {
+                            handle.set_plan_mode(false);
+                            handle.prompt(crate::i18n::t("执行上面的计划"));
+                        }
+                        if let Some(shared) = &self.shared {
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.control.plan_pending = false;
+                            }
+                        }
+                    }
+                    "lang" => {
+                        // 循环切换：系统 → 中文 → English → 系统
+                        let current = self.snap.control.lang.clone();
+                        let (next, lang) = match current.as_str() {
+                            "zh" => ("en", i18n::Lang::En),
+                            "en" => ("system", i18n::system_lang()),
+                            _ => ("zh", i18n::Lang::Zh),
+                        };
+                        i18n::set(lang);
+                        state::save_ui_lang(&self.session_dir, next);
+                        if let Some(shared) = &self.shared {
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.control.lang = next.to_string();
+                                guard.control.notify(crate::i18n::fill(
+                                    crate::i18n::t("界面语言：{code}"),
+                                    &[("code", next.to_string())],
+                                ));
+                            }
+                        }
+                        self.view = transcript::View::default();
+                    }
+                    "settings" => settings::open(ui, "general"),
+                    "help" => settings::open(ui, "help"),
                     "theme" => {
                         self.mode = match self.mode {
                             rpiforge_theme::Mode::Light => rpiforge_theme::Mode::Dark,
