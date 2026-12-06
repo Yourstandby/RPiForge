@@ -150,6 +150,16 @@ html:not([data-electron-platform]) .app-titlebar-inner {
   padding-right: 1.25rem;
 }
 
+/* Tauri（decorations: false）：窗口按钮由页面画在右上角，总宽 3×46px。
+   不给这段留位置，右侧状态菜单会被按钮压住。 */
+html[data-shell="tauri"] .app-titlebar-inner {
+  padding-right: 138px;
+}
+
+html[data-shell="tauri"] .window-controls button {
+  -webkit-app-region: no-drag;
+}
+
 /* Image lightbox toolbar: the Electron window draws its own drag strip for the
    overlay controls (36px, buttons at the right edge on Windows, traffic lights
    on the left for macOS). Without this the toolbar sits underneath them. */

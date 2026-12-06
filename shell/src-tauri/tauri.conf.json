@@ -13,7 +13,9 @@
         "width": 1320,
         "height": 880,
         "minWidth": 960,
-        "minHeight": 640
+        "minHeight": 640,
+        "decorations": false,
+        "resizable": true
       }
     ],
     "security": {

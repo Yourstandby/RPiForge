@@ -11,6 +11,7 @@
  * on macOS, and the browser dev preview needs neither.
  */
 import { SystemStatusMenu } from "./SystemStatusMenu";
+import { WindowControls } from "./WindowControls";
 
 export function TitleBar() {
   // 标题栏用**不透明**背景：`bg-white/70 + backdrop-blur-md` 会为整条 36px 高的
@@ -18,7 +19,12 @@ export function TitleBar() {
   // 在 168–272 MB 之间抖，去掉这层后稳定在 ~150 MB 区间；视觉上白底与主区
   // `#FCFCFA` 几乎无差别。
   return (
-    <header className="app-titlebar relative z-40 flex h-9 shrink-0 items-center border-b border-black/[0.06] bg-[#FCFCFA]">
+    <header
+      className="app-titlebar relative z-40 flex h-9 shrink-0 items-center border-b border-black/[0.06] bg-[#FCFCFA]"
+      // Tauri 窗口是 decorations:false（无边框），整条标题栏就是拖动区；
+      // Electron 那边靠 CSS 的 -webkit-app-region，两边都保留。
+      data-tauri-drag-region
+    >
       <div className="app-titlebar-inner flex min-w-0 items-center gap-2">
         {/* Brand mark. Served as SVG: some managed Windows setups mangle .png at
             rest, and the SVG twin embeds the same raster. */}
@@ -38,6 +44,8 @@ export function TitleBar() {
         <div className="ml-auto flex shrink-0 items-center">
           <SystemStatusMenu />
         </div>
+        {/* 右上角窗口按钮：只有真跑在 Tauri 里才画（见 WindowControls 顶部注释） */}
+        <WindowControls />
       </div>
     </header>
   );

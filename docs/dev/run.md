@@ -51,3 +51,25 @@ curl -s http://127.0.0.1:9222/json | head -c 200     # 看 url / title
 sh scripts/verify-all.sh          # 内核零改动 → Rust 单测 → 前端构建 → 金图（Web）→ 真内核探针
 sh scripts/verify-all.sh --fast   # 跳过抓图与真内核控制面探针
 ```
+
+## 窗口边框：Tauri 是 `decorations: false`（页面自己画标题栏）
+
+PiForge 的页面本身有一条 36px 标题栏（`components/TitleBar.tsx`，Electron 版靠
+`titleBarStyle: "hidden"` + overlay 按钮）。Tauri 这边如果保留系统边框，就会出现
+**系统标题栏「RPiForge」压着页面标题栏「PiForge」两层品牌**——就是那个「重复」。
+
+现在的做法：
+
+| 部分 | 谁负责 |
+| --- | --- |
+| 窗口边框 | 无（`tauri.conf.json` → `app.windows[0].decorations: false`） |
+| 拖动 | 页面标题栏的 `data-tauri-drag-region` |
+| 最小化 / 最大化 / 关闭 | `components/WindowControls.tsx`（右上角，3×46px，桌面版才有） |
+| 标题栏右侧留白 | `globals.css` → `html[data-shell="tauri"] .app-titlebar-inner { padding-right: 138px }` |
+
+判据（排障时按这个查）：页面里 `document.documentElement.dataset.shell === "tauri"`、
+`[data-window-control]` 有 3 个、`is_decorated` 为 `false`。
+
+注意：金图基线是在无头 Edge 里抓的（没有 `__TAURI_INTERNALS__`），所以
+`WindowControls` 不渲染、`data-shell` 属性也不设 —— 加窗口按钮**不会让基线漂**。
+
