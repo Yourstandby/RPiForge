@@ -60,9 +60,23 @@ export function WindowControls() {
 
   if (!ready) return null;
 
+  // 失败不能静默：权限没配（Tauri 会回 "window.minimize not allowed"）时按钮会「点了没反应」，
+  // 那正是最难查的一类 bug。这里把错误写进 rpiforge-debug.log 并在控制台留痕。
   const press = (action: (win: Win) => Promise<void>) => async () => {
     const win = await currentWindow();
-    if (win) await action(win);
+    if (!win) return;
+    try {
+      await action(win);
+    } catch (error) {
+      const message = "窗口操作失败：" + String(error);
+      console.error(message);
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("debug_log", { message });
+      } catch {
+        /* 连日志都写不进去就算了，控制台那条已经够了 */
+      }
+    }
   };
 
   const button = "pointer-events-auto flex h-9 w-[46px] items-center justify-center text-ink-muted transition-colors";

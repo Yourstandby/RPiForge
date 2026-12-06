@@ -67,8 +67,21 @@ PiForge 的页面本身有一条 36px 标题栏（`components/TitleBar.tsx`，El
 | 最小化 / 最大化 / 关闭 | `components/WindowControls.tsx`（右上角，3×46px，桌面版才有） |
 | 标题栏右侧留白 | `globals.css` → `html[data-shell="tauri"] .app-titlebar-inner { padding-right: 138px }` |
 
+**权限**（踩过：按钮画出来了但点了没反应）：
+
+```
+Tauri 2 的 core:default 只带 core:window:default —— 那是读类命令（is_maximized / title …）。
+minimize / toggle_maximize / close / start_dragging 这些「写操作」必须逐条 allow，
+否则 invoke 直接回 "window.minimize not allowed"，前端不接住就是「点了没反应」。
+```
+
+`capabilities/default.json` 里现在显式列了：allow-minimize / allow-unminimize /
+allow-toggle-maximize / allow-maximize / allow-unmaximize / allow-close /
+allow-start-dragging / allow-set-focus。**改窗口行为前先看这个文件。**
+
 判据（排障时按这个查）：页面里 `document.documentElement.dataset.shell === "tauri"`、
-`[data-window-control]` 有 3 个、`is_decorated` 为 `false`。
+`[data-window-control]` 有 3 个、`is_decorated` 为 `false`，且
+`plugin:window|minimize` 这类 invoke 回 OK 而不是 "not allowed"。
 
 注意：金图基线是在无头 Edge 里抓的，而抓图用的 `scripts/golden/mock-bridge.js`
 **会**注入 `__TAURI_INTERNALS__` 替身（否则 `@tauri-apps/api` 一 import 就炸），

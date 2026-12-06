@@ -1,7 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "桌面壳只需要核心 IPC 与事件通道，不需要文件系统/网络插件权限（那些归内核）。",
+  "description": "桌面壳的权限白名单：核心 IPC/事件 + 窗口按钮（最小化/最大化/关闭）与拖动。窗口是 decorations:false，按钮由页面画（components/WindowControls.tsx），所以必须显式授权——core:default 里的 core:window:default 只给读类命令，minimize/close 这类写操作一律要单独 allow。",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-minimize",
+    "core:window:allow-unminimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-focus"
+  ]
 }
