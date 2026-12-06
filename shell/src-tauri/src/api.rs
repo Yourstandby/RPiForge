@@ -74,12 +74,14 @@ pub async fn handle(
     if method == "POST" && route == "/api/agent/new" {
         return agent_new(app, state, &payload).await;
     }
+    // 注意：这是 4 段路由。以前它被塞进下面 3 段的 if let 里（判 route.ends_with("/events")），
+    // 那个分支永远匹配不到 —— /api/agent/:id/events 的 trust 探针一直落到末尾 501。
+    if let ["api", "agent", _id, "events"] = segments.as_slice() {
+        // 事件流由 EventSource 垫片走 Tauri 事件通道，这里只回应 trust 探针。
+        return ok(json!({ "ok": true, "needsTrust": false }));
+    }
     if let ["api", "agent", id] = segments.as_slice() {
         let id = (*id).to_string();
-        if route.ends_with("/events") {
-            // 事件流由 EventSource 垫片走 Tauri 事件通道，这里只回应 trust 探针。
-            return ok(json!({ "ok": true, "needsTrust": false }));
-        }
         match method {
             "GET" => return agent_state(state, &id).await,
             "POST" => return agent_command(state, &id, &payload).await,

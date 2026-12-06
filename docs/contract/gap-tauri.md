@@ -1,0 +1,86 @@
+# Tauri 壳 × 内核：已接 / 空答复 / 未接（2026-12 实测）
+
+这份是**量出来的**，不是估的：数字来自 `shell/ui/src` 的 `/api/...` 字面量、
+`shell/src-tauri/src/api.rs` 的 match 臂、以及内核
+`core/pi-rust/crates/rpi-cli/src/rpc/protocol.rs::SUPPORTED_COMMANDS`。
+
+## 链路
+
+```
+shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  api.rs::handle
+                                                                        │
+                                                    所需会话的 core-rpc RpcSession
+                                                                        │ JSONL 帧
+                                                                  rpi --mode rpc
+```
+
+内核命令不是硬编码白名单：`POST /api/agent/:id` 只校验
+`rpc.supports_command(kind)`（ready 帧自报的 52 条），通过就原样转发。
+所以**壳侧通道对 52 条命令全通**，缺的永远是「界面/脚本有没有去用」。
+
+## 数字
+
+| 轴 | 数字 |
+| --- | --- |
+| 前端用到的 `/api/` 路由前缀 | 76 |
+| `api.rs` 里出现的路由前缀 | 41 |
+| **前端在调、后端完全没有入口** | **33 个前缀** |
+| 空答复（形状合法、无数据源） | 5 组 |
+| 明确 501 | 扩展的写操作、`/api/files` 的 raw/上传 |
+| 内核命令 | 52 条，壳通道全通 |
+| **其中被壳真正驱动的** | **10 条** |
+
+## 前端在调、后端完全没有入口（501）
+
+`/api/agent/`（子路由）· `/api/auth/api-key` · `/api/auth/login` · `/api/auth/logout` ·
+`/api/bg-tasks` · `/api/config/events` · `/api/core` · `/api/event` · `/api/fabric` ·
+`/api/file-index` · `/api/files/apply.`（带点路径）· `/api/fleet` · `/api/git/commit` ·
+`/api/git/diff` · `/api/herdr` · `/api/mcp/auth` · `/api/mcp/resources` · `/api/mcp/test` ·
+`/api/mcp/toggle` · `/api/memory/` · `/api/models-config/test` · `/api/oauth/usage` ·
+`/api/orchestrator` · `/api/processes/events` · `/api/projects/create` · `/api/search` ·
+`/api/search/sessions` · `/api/skills/install` · `/api/skills/search` · `/api/subagents` ·
+`/api/terminal/events` · `/api/tool-outputs` · `/api/trust` · `/api/v1/auth`
+
+按能力归类（这是真正的缺口清单）：
+
+| 类 | 缺的路由 | 需要什么 |
+| --- | --- | --- |
+| Git | `/api/git/status`（空答复）· `/api/git/diff` · `/api/git/commit` | 壳侧跑 `git`（工作目录已知），diff 用 `git diff`，commit 要写操作确认 |
+| 搜索 | `/api/search` · `/api/search/sessions` · `/api/file-index` | 文件枚举 + 内容搜索（`git grep` 或自遍历，尊重 .gitignore），后台线程 |
+| 后台任务 / 进程 | `/api/bg-tasks` · `/api/processes/events` · `/api/terminal/events` | 受管子进程表 + 事件流（PTY/终端是独立子系统） |
+| MCP | `/api/mcp` 只读通了，`/api/mcp/{auth,resources,test,toggle}` 全缺 | MCP 宿主（stdio + HTTP + 老式 SSE）与工具桥 |
+| 技能 | `/api/skills` 只读，`install/search` 缺 | 目录写操作 + 市场检索 |
+| 多会话协作 | `/api/fleet` · `/api/fabric` · `/api/subagents` · `/api/orchestrator` | worker 生命周期（worktree + 独立内核进程）+ 结果合并 |
+| 认证 | `/api/auth/{api-key,login,logout}` · 各 `/api/oauth/*` · `/api/v1/auth` | 凭据写入内核 agent 目录；oauth 流程要浏览器回跳 |
+| 杂项 | `/api/herdr` · `/api/memory/` · `/api/tool-outputs` · `/api/trust` · `/api/core` · `/api/event` · `/api/config/events` | 逐条确认是 PiForge 的服务端功能还是本地功能 |
+
+## 空答复（面板显示空状态，不是 501）
+
+`/api/watchdog` · `/api/model-pricing` · `/api/fx` · `/api/usage/upstream` ·
+`/api/{fleet,fabric,subagents}/events`
+
+理由：这些是首屏就会调的面板数据；给 501 会满屏红条，把真缺口淹没。做功能时逐条换成真实实现。
+
+## 内核命令：52 条里只驱动了 10 条
+
+**被驱动**：`get_state` `prompt` `compact` `abort` `stop` `navigate` `oauth` `set_model`
+`set_thinking_level` `ping`
+
+**没有任何调用者**（42 条），按「要不要补」分三堆：
+
+| 堆 | 命令 | 判断 |
+| --- | --- | --- |
+| 值得先补（界面已能感知） | `get_queue` `queue_message` `cancel_queued` `clear_queue` `resume_pending` `stop_run` `get_available_models` `get_available_thinking_levels` `get_stats` | 队列 / 停止 / 模型与档位的**回读**都能直接用，路由层已有一半 |
+| 审批与工具面 | `configure_file_io` `file_io_response` `configure_external_tools` `external_tool_response` `get_available_tools` `set_active_tools` `ui_dialog_response` | 现在文件 IO 与外部工具走壳自己的路径；要用内核的审批队列就得接这七条 |
+| 进阶（内核更强的地方） | `get_messages` `get_message_summaries` `get_message_window` `get_history` `get_session_branch` `append_entry` `navigate` `get_tool_program_*`(4) `get_durable_*`(4) `durable_mutate` `get_resource_state` `execute_command` `get_commands` `list_package_commands` `invoke_package_command` `get_auth_status` `get_provider_models` `test_provider_config` `set_api_key` `set_provider_config` `update_provider_config` `delete_provider_config` | 分页转录 / 分支 / 工具程序树 / 持久化 / provider 包管理——前端目前用 `/api/models*` 这些 HTTP 路由绕开了内核命令 |
+
+## 这次顺手修掉的一个真 bug
+
+`/api/agent/:id/events` 的 trust 探针写在 3 段路由的 `if let` 里（判 `route.ends_with("/events")`），
+4 段的 URL 永远匹配不到 → 一直落到末尾 501。已拆成独立的 4 段分支（`api.rs`）。
+
+## 排障
+
+- `GET /api/__wired`：当前已接路由清单
+- debug 构建每行 `api <METHOD> <route>`，未接的还会打 `UNIMPLEMENTED`
+- 看界面到底渲染了什么：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` + CDP 读 `document.body.innerText`（见 `docs/dev/run.md`）
