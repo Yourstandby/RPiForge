@@ -70,6 +70,11 @@ PiForge 的页面本身有一条 36px 标题栏（`components/TitleBar.tsx`，El
 判据（排障时按这个查）：页面里 `document.documentElement.dataset.shell === "tauri"`、
 `[data-window-control]` 有 3 个、`is_decorated` 为 `false`。
 
-注意：金图基线是在无头 Edge 里抓的（没有 `__TAURI_INTERNALS__`），所以
-`WindowControls` 不渲染、`data-shell` 属性也不设 —— 加窗口按钮**不会让基线漂**。
+注意：金图基线是在无头 Edge 里抓的，而抓图用的 `scripts/golden/mock-bridge.js`
+**会**注入 `__TAURI_INTERNALS__` 替身（否则 `@tauri-apps/api` 一 import 就炸），
+所以三个窗口按钮在基线里是**真的画出来的**，`html[data-shell="tauri"]` 的 138px 留白也生效。
+
+这条踩过一次：加按钮后 ssim 从 1.0000 掉到 0.9997（最大差 145，脏像素 0.01%），
+一开始以为「无头环境不渲染」。连跑三次同值 → 是稳定差异而不是竞态，
+于是按规矩刷新基线，复核回到 1.0000。**下次再改标题栏，先连跑三次再判断。**
 
