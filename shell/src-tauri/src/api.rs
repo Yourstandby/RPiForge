@@ -737,6 +737,14 @@ mod tests {
     }
 
     #[test]
+    fn 抠不出正文时退回整行() {
+        // 这条事件没有 text/delta，只有一个路径：退回整行（前端据此仍能定位到关键词）
+        let line = r#"{"type":"tool_result","payload":{"path":"D:/Pi/RPiForge/build/smoke-work/smoke.txt"}}"#;
+        let (_, body) = super::event_role_and_text(line);
+        assert!(body.contains("smoke.txt"), "退回整行才找得到关键词：{body}");
+    }
+
+    #[test]
     fn 事件正文按形状优先级取() {
         // 真实形状 1：message.content[] 的文本块
         let line = r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"窗口按钮画好了"}]}}"#;
@@ -1378,9 +1386,14 @@ fn session_search_route(state: &AppState, payload: &Value) -> ApiResponse {
                     continue;
                 }
                 // 事件行是 JSON：能解就取 role 与正文，解不开退回整行（不假装解析成功）
-                let (role, body) = event_role_and_text(line);
-                let body_lower = body.to_lowercase();
-                let body_column = body_lower.find(&needle).unwrap_or(0);
+                let (role, mut body) = event_role_and_text(line);
+                // 命中的是整行、但抠出来的正文里没有关键词（例如路径类事件）：
+                // 这时退回整行，别拿着不相关的正文报 column 0 骗前端高亮。
+                let mut body_column = body.to_lowercase().find(&needle).unwrap_or(usize::MAX);
+                if body_column == usize::MAX {
+                    body = line.chars().take(400).collect();
+                    body_column = body.to_lowercase().find(&needle).unwrap_or(0);
+                }
                 matches.push(json!({
                     "sessionId": session_id,
                     "cwd": cwd,
