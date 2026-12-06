@@ -1330,6 +1330,69 @@ fn run_git(cwd: &std::path::Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+
+/// 启动预热：把第一次会慢的东西提前跑掉。
+///
+/// 实测冷启动时 @ 引用补全的第一次 git ls-files 要 400ms 级，Diff 面板第一次 git status
+/// 要 600ms 级 —— 预热后这些降到毫秒级（见 docs/dev/perf-tauri.md）。
+pub(crate) fn prewarm(cwd: &std::path::Path) {
+    let _ = list_repo_files(cwd);
+    let _ = git_repo_root(cwd);
+    let _ = run_git(cwd, &["status", "--porcelain=v1", "-z", "--branch"]);
+}
+
+/// git status 的缓存。
+///
+/// 为什么必须有：这台机器上起一次 git 进程就是 100–200ms（rev-parse 都要 400ms 级），
+/// 而 /api/git/status 要跑 3 次 git → 实测 p50 584ms，是全表唯一超过 100ms 的接口。
+///
+/// 缓存键不是纯时间，而是「仓库版本指纹」：.git/index 与 .git/HEAD 的 mtime。
+/// 纯 TTL 会在「刚 git add 完」时给旧值；指纹只在这两个文件变了才失效，
+/// 再加 1.5s TTL 兜住 checkout / commit 之后的各种边角。
+static GIT_STATUS_CACHE: std::sync::Mutex<Option<GitCacheEntry>> = std::sync::Mutex::new(None);
+/// repoRoot 基本不变：单独缓存 60s，省掉一次 git rev-parse
+static GIT_ROOT_CACHE: std::sync::Mutex<Option<(String, std::time::Instant, Option<String>)>> =
+    std::sync::Mutex::new(None);
+
+struct GitCacheEntry {
+    fingerprint: (String, u128, u128),
+    at: std::time::Instant,
+    body: Value,
+}
+
+/// 仓库指纹：工作目录 + .git/index 的 mtime + .git/HEAD 的 mtime
+fn git_fingerprint(cwd: &std::path::Path) -> (String, u128, u128) {
+    let stamp = |path: std::path::PathBuf| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_millis())
+            .unwrap_or(0)
+    };
+    let git = cwd.join(".git");
+    (cwd.display().to_string(), stamp(git.join("index")), stamp(git.join("HEAD")))
+}
+
+fn git_repo_root(cwd: &std::path::Path) -> Option<String> {
+    let key = cwd.display().to_string();
+    if let Ok(cache) = GIT_ROOT_CACHE.lock() {
+        if let Some((cached_key, at, value)) = cache.as_ref() {
+            if *cached_key == key && at.elapsed() < std::time::Duration::from_secs(60) {
+                return value.clone();
+            }
+        }
+    }
+    let value = run_git(cwd, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .map(|text| text.trim().replace('\\', "/"))
+        .filter(|text| !text.is_empty());
+    if let Ok(mut cache) = GIT_ROOT_CACHE.lock() {
+        *cache = Some((key, std::time::Instant::now(), value.clone()));
+    }
+    value
+}
+
 /// GET /api/git/status?cwd=：Diff 面板的数据源。
 ///
 /// 形状按前端 StatusBody（files / repoRoot / branch / notGitRepo）——之前这里返回的是
@@ -1339,7 +1402,21 @@ fn git_status_route(state: &AppState, query: &str) -> ApiResponse {
         return fail(500, "拿不到工作目录".to_string());
     };
     let cwd_text = cwd.display().to_string();
-    let Ok(status) = run_git(&cwd, &["status", "--porcelain=v1", "-z"]) else {
+    let fingerprint = git_fingerprint(&cwd);
+    // cache=no 强制穿透（面板手动刷新、排障用）
+    let bypass = query_value(query, "cache").map(|value| value == "no").unwrap_or(false);
+    if !bypass {
+        if let Ok(cache) = GIT_STATUS_CACHE.lock() {
+            if let Some(entry) = cache.as_ref() {
+                if entry.fingerprint == fingerprint
+                    && entry.at.elapsed() < std::time::Duration::from_millis(1500)
+                {
+                    return ok(entry.body.clone());
+                }
+            }
+        }
+    }
+    let Ok(status) = run_git(&cwd, &["status", "--porcelain=v1", "-z", "--branch"]) else {
         return ok(json!({
             "files": [],
             "repoRoot": null,
@@ -1348,6 +1425,14 @@ fn git_status_route(state: &AppState, query: &str) -> ApiResponse {
             "cwd": cwd_text,
         }));
     };
+    // --branch 的头一行形如 "## main...origin/main"：一次 spawn 同时拿到分支，
+    // 省掉的 rev-parse 在这台机器上值 100ms+。
+    let branch = status
+        .split('\0')
+        .next()
+        .and_then(|line| line.strip_prefix("## "))
+        .map(|line| line.split("...").next().unwrap_or(line).trim().to_string())
+        .filter(|text| !text.is_empty() && text != "HEAD (no branch)");
     let files: Vec<Value> = parse_porcelain(&status)
         .into_iter()
         .map(|file| {
@@ -1359,21 +1444,17 @@ fn git_status_route(state: &AppState, query: &str) -> ApiResponse {
             })
         })
         .collect();
-    let branch = run_git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .ok()
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty());
-    let repo_root = run_git(&cwd, &["rev-parse", "--show-toplevel"])
-        .ok()
-        .map(|text| text.trim().replace('\\', "/"))
-        .filter(|text| !text.is_empty());
-    ok(json!({
+    let body = json!({
         "files": files,
-        "repoRoot": repo_root,
+        "repoRoot": git_repo_root(&cwd),
         "branch": branch,
         "notGitRepo": false,
         "cwd": cwd_text,
-    }))
+    });
+    if let Ok(mut cache) = GIT_STATUS_CACHE.lock() {
+        *cache = Some(GitCacheEntry { fingerprint, at: std::time::Instant::now(), body: body.clone() });
+    }
+    ok(body)
 }
 
 /// GET /api/git/diff?cwd=&path=：单个文件的统一 diff。
@@ -1455,16 +1536,25 @@ fn git_commit_route(state: &AppState, payload: &Value) -> ApiResponse {
 
 /// git ls-files 的结果缓存：@ 补全每敲一个字符就问一次，仓库大的时候 100ms 级。
 /// 5 秒 TTL 足够（新文件要马上出现在补全里是少见需求，切 cwd 会换 key 重取）。
-static FILE_INDEX_CACHE: std::sync::Mutex<Option<(String, std::time::Instant, Vec<String>)>> =
+static FILE_INDEX_CACHE: std::sync::Mutex<Option<(String, u128, std::time::Instant, Vec<String>)>> =
     std::sync::Mutex::new(None);
 
 /// 仓库文件清单：git ls-files（已跟踪 + 未跟踪但没被 ignore）。
 /// 不是 git 仓库时只列一层目录项 —— 不递归遍历，node_modules 会把它拖死。
 fn list_repo_files(cwd: &std::path::Path) -> Vec<String> {
     let key = cwd.display().to_string();
+    // 缓存键 = 工作目录 + .git/index 的 mtime：git add / commit / checkout 会改它，
+    // 单纯改文件不会（那种情况有文件内容变化，但补全列表本身没变）。
+    // 30s TTL 是兜底：`git status` 之类不改 index 的操作不该让一次 500ms 的
+    // ls-files 反复重跑（实测冷启动 503ms）。新文件出现在补全里最多晚 30s，
+    // 也可以带 cache=no 立刻重取。
+    let fingerprint = git_fingerprint(cwd).1;
     if let Ok(cache) = FILE_INDEX_CACHE.lock() {
-        if let Some((cached_key, at, list)) = cache.as_ref() {
-            if *cached_key == key && at.elapsed() < std::time::Duration::from_secs(5) {
+        if let Some((cached_key, cached_fingerprint, at, list)) = cache.as_ref() {
+            if *cached_key == key
+                && *cached_fingerprint == fingerprint
+                && at.elapsed() < std::time::Duration::from_secs(30)
+            {
                 return list.clone();
             }
         }
@@ -1484,7 +1574,7 @@ fn list_repo_files(cwd: &std::path::Path) -> Vec<String> {
     }
     files.sort();
     if let Ok(mut cache) = FILE_INDEX_CACHE.lock() {
-        *cache = Some((key, std::time::Instant::now(), files.clone()));
+        *cache = Some((key, fingerprint, std::time::Instant::now(), files.clone()));
     }
     files
 }
@@ -1728,7 +1818,15 @@ fn session_search_route(state: &AppState, payload: &Value) -> ApiResponse {
             }
             let session_id = entry.file_name().to_string_lossy().to_string();
             let events = entry.path().join("events.jsonl");
-            let Ok(text) = std::fs::read_to_string(&events) else { continue };
+            // 只读尾部 4MB：会话日志可以几百 MB，全量读进来只为搜索会把这条路由拖到百毫秒级
+            let Ok(bytes) = std::fs::read(&events) else { continue };
+            let slice = if bytes.len() > 4 * 1024 * 1024 { &bytes[bytes.len() - 4 * 1024 * 1024..] } else { &bytes[..] };
+            let text = String::from_utf8_lossy(slice).to_string();
+            let text = match text.find('\n') {
+                // 从中间切开的第一行可能是半截 JSON：丢掉，免得解出垃圾命中
+                Some(index) if bytes.len() > 4 * 1024 * 1024 => text[index + 1..].to_string(),
+                _ => text,
+            };
             scanned += 1;
             let cwd = std::fs::read_to_string(entry.path().join("meta.json"))
                 .ok()

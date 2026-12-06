@@ -34,6 +34,14 @@ pub fn run() {
                 format!("perf backend_ready {:.1}ms", boot.elapsed().as_secs_f64() * 1000.0),
             );
 
+            // 后台预热：@ 补全与 Diff 面板要跑的 git 命令先跑一遍，用户点开时不用等进程启动。
+            {
+                let warm = app.state::<state::AppState>().default_cwd();
+                if let Some(cwd) = warm {
+                    std::thread::spawn(move || api::prewarm(std::path::Path::new(&cwd)));
+                }
+            }
+
             // 自动化验证用：设了 RPI_FORGE_AUTO_SETTINGS=1，就在启动 3 秒后把设置面板叫出来。
             // WebView2 不暴露 DOM ref，坐标点击不可靠——只能让应用自己开门。
             if std::env::var_os("RPI_FORGE_AUTO_SETTINGS").is_some() {
