@@ -289,15 +289,97 @@ pub fn draw(
             text(painter, left, y, 10.5, faint, "壳不内嵌 webview：这里只是链接与系统浏览器");
         }
         5 => {
-            // 终端：壳自己的终端（不是内核的 bash 工具）
-            text(painter, left, y, 10.5, faint, "在项目目录里跑一行命令（壳侧，不走内核）");
-            y += 18.0;
+            // 终端：壳侧**持久** shell —— 同一个子进程，cd 与环境变量跨命令保持。
+            // 边界：没有 PTY（本机拉不到 portable-pty），全屏交互程序与 SIGINT 都做不到，
+            // 「中断」= 杀掉进程重建；文案与 docs/decisions/0004-ui-scope.md 一致，不装作有 PTY。
+            let project_cwd = ui
+                .ctx()
+                .data(|d| d.get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd")))
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let shell = crate::terminal::ensure(ui.ctx(), &project_cwd);
+            let term = shell.snapshot();
+            let mut y = rect.top() + 10.0;
+            let running = term.busy.is_some();
+            // 右上角：在跑给「中断」，空闲给「清空」
+            let button = Rect::from_min_size(egui::pos2(rect.right() - 60.0, rect.top() + 8.0), egui::vec2(52.0, 17.0));
+            let hover = ui.input(|i| i.pointer.hover_pos()).map(|pos| button.contains(pos)).unwrap_or(false);
+            painter.rect_filled(button, theme::corner(5.0), theme::color(if hover { p.bg_hover } else { p.bg_subtle }));
+            text(
+                painter,
+                button.left() + 12.0,
+                button.top() + 2.0,
+                10.0,
+                if running { theme::color(p.danger) } else { muted },
+                if running { crate::i18n::t("中断") } else { crate::i18n::t("清空") },
+            );
+            if ui
+                .interact(button, egui::Id::new("rpiforge-term-action"), egui::Sense::click())
+                .clicked()
+            {
+                if running {
+                    shell.interrupt();
+                } else {
+                    shell.clear();
+                }
+            }
+            text(
+                painter,
+                left,
+                y,
+                10.5,
+                faint,
+                &crate::itext!("持久 shell（壳侧，无 PTY）· {}", crate::git::shorten(&term.cwd, 32)),
+            );
+            y += 15.0;
+            if let Some(error) = term.error.as_deref() {
+                text(painter, left, y, 10.0, theme::color(p.danger), &crate::git::shorten(error, 54));
+                y += 14.0;
+            }
+            if let Some(command) = term.busy.as_deref() {
+                text(
+                    painter,
+                    left,
+                    y,
+                    10.0,
+                    theme::color(p.accent),
+                    &crate::itext!("运行中：{}", crate::git::shorten(command, 40)),
+                );
+                y += 14.0;
+            }
+            // 输出区：自己管行级滚动（面板的像素滚动对终端没意义，这里忽略它）
+            let bottom = rect.bottom() - 34.0;
+            let line_h = 13.0;
+            let rows = (((bottom - y) / line_h).floor()).max(1.0) as usize;
+            let total = term.lines.len();
+            let max_offset = total.saturating_sub(rows);
+            let scroll_key = egui::Id::new("rpiforge-term-lines");
+            let mut offset: usize = ui.ctx().data(|d| d.get_temp(scroll_key)).unwrap_or(0);
+            if ui.input(|i| i.pointer.hover_pos()).map(|pos| rect.contains(pos)).unwrap_or(false) {
+                let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                if wheel.abs() > 0.1 {
+                    let step = (wheel / 24.0).round() as i32;
+                    offset = (offset as i32 + step).clamp(0, max_offset as i32) as usize;
+                    ui.ctx().data_mut(|d| d.insert_temp(scroll_key, offset));
+                }
+            }
+            offset = offset.min(max_offset);
+            if total == 0 {
+                text(painter, left, y, 10.5, faint, "输入命令，回车执行（cd / pwd / echo 在同一会话里生效）");
+            }
+            let start = total.saturating_sub(rows + offset);
+            let end = total.saturating_sub(offset);
+            for line in term.lines[start..end].iter() {
+                let color = if line.starts_with('›') { ink } else { muted };
+                text(painter, left, y, 10.5, color, &crate::git::shorten(line, 54));
+                y += line_h;
+            }
+            // 输入框固定在底部：输出再长也不把它顶出去
             let input_key = egui::Id::new("rpiforge-terminal-input");
             let mut command: String = ui.ctx().data(|d| d.get_temp(input_key)).unwrap_or_default();
-            let box_rect = Rect::from_min_size(egui::pos2(left, y), egui::vec2(rect.width() - 24.0, 24.0));
+            let box_rect = Rect::from_min_size(egui::pos2(left, rect.bottom() - 26.0), egui::vec2(rect.width() - 24.0, 22.0));
             painter.rect_filled(box_rect, theme::corner(6.0), theme::color(p.bg_subtle));
             let resp = ui.put(
-                Rect::from_min_size(egui::pos2(box_rect.left() + 6.0, box_rect.top() + 3.0), egui::vec2(box_rect.width() - 12.0, 18.0)),
+                Rect::from_min_size(egui::pos2(box_rect.left() + 6.0, box_rect.top() + 2.0), egui::vec2(box_rect.width() - 12.0, 18.0)),
                 egui::TextEdit::singleline(&mut command)
                     .frame(egui::Frame::NONE)
                     .font(egui::FontId::new(11.5, egui::FontFamily::Monospace))
@@ -308,34 +390,41 @@ pub fn draw(
                 text(painter, box_rect.left() + 6.0, box_rect.top() + 4.0, 10.5, faint, "输入命令，回车执行…");
             }
             ui.ctx().data_mut(|d| d.insert_temp(input_key, command.clone()));
-            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !command.trim().is_empty() {
-                ui.ctx().data_mut(|d| {
-                    let mut requests: Vec<crate::bg::Job> = d.get_temp(crate::bg::request_id()).unwrap_or_default();
-                    // 用真实项目目录（不是进程 cwd）
-                    let cwd = d
-                        .get_temp::<std::path::PathBuf>(egui::Id::new("rpiforge-cwd"))
-                        .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    requests.push(crate::bg::Job::Terminal { cwd, command: command.clone() });
-                    d.insert_temp(crate::bg::request_id(), requests);
-                    d.insert_temp(input_key, String::new());
+            if resp.has_focus() {
+                let history_key = egui::Id::new("rpiforge-term-history-index");
+                let mut index: usize = ui
+                    .ctx()
+                    .data(|d| d.get_temp(history_key))
+                    .unwrap_or(term.history.len());
+                let (up, down, enter) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::Enter),
+                    )
                 });
-            }
-            y = box_rect.bottom() + 8.0;
-            let info: PanelInfo = ui.ctx().data(|d| d.get_temp(info_id())).unwrap_or_default();
-            let _ = &info;
-            text(painter, left, y, 10.5, faint, "输出");
-            y += 16.0;
-            for line in snap.control.notices.iter().take(0) {
-                let _ = line;
-            }
-            let output = ui
-                .ctx()
-                .data(|d| d.get_temp::<crate::bg::BgView>(crate::bg::view_id()))
-                .map(|view| view.terminal)
-                .unwrap_or_default();
-            for line in output.lines().take(24) {
-                text(painter, left, y, 10.5, muted, &crate::git::shorten(line, 56));
-                y += 14.0;
+                if up && index > 0 {
+                    index -= 1;
+                    command = term.history.get(index).cloned().unwrap_or_default();
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(history_key, index);
+                        d.insert_temp(input_key, command.clone());
+                    });
+                } else if down {
+                    index = (index + 1).min(term.history.len());
+                    command = term.history.get(index).cloned().unwrap_or_default();
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(history_key, index);
+                        d.insert_temp(input_key, command.clone());
+                    });
+                } else if enter && !command.trim().is_empty() {
+                    shell.run(&command);
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(input_key, String::new());
+                        d.insert_temp(history_key, term.history.len() + 1);
+                        d.insert_temp(scroll_key, 0usize);
+                    });
+                }
             }
         }
         9 => {

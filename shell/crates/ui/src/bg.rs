@@ -49,8 +49,6 @@ pub enum Job {
     StageHunk { cwd: PathBuf, patch: String, reverse: bool },
     /// 导出会话（Markdown）：写到 path
     Export { path: PathBuf, text: String },
-    /// 壳侧终端：在 cwd 里跑一行命令（不是内核的 bash 工具）
-    Terminal { cwd: PathBuf, command: String },
     /// 用系统默认程序打开链接
     OpenUrl(String),
     /// worktree 列表（orchestrator 面板）
@@ -91,8 +89,6 @@ pub struct BgView {
     /// 内容搜索结果（"路径:行号:内容"）与它对应的查询串
     pub grep: Arc<Vec<String>>,
     pub grep_query: Option<String>,
-    pub terminal: String,
-    pub terminal_command: String,
     pub worktrees: Arc<Vec<(String, String)>>,
     pub journal: String,
     /// 最近一次写操作的结果（4 秒内有效）
@@ -111,8 +107,6 @@ impl Data {
             branches: self.branches.clone(),
             grep: self.grep.clone(),
             grep_query: self.grep_query.clone(),
-            terminal: self.terminal.clone(),
-            terminal_command: self.terminal_command.clone(),
             worktrees: self.worktrees.clone(),
             journal: self.journal.clone(),
             last_action: self
@@ -152,10 +146,6 @@ pub struct Data {
     pub grep: Arc<Vec<String>>,
     pub grep_query: Option<String>,
     pub grep_at: Option<Instant>,
-    /// 壳侧终端的输出（最后一次命令的 stdout+stderr）
-    pub terminal: String,
-    pub terminal_command: String,
-    pub terminal_at: Option<Instant>,
     /// git worktree 列表：(路径, 分支)
     pub worktrees: Arc<Vec<(String, String)>>,
     pub worktrees_at: Option<Instant>,
@@ -224,9 +214,6 @@ impl Background {
                 grep: guard.grep.clone(),
                 grep_query: guard.grep_query.clone(),
                 grep_at: guard.grep_at,
-                terminal: guard.terminal.clone(),
-                terminal_command: guard.terminal_command.clone(),
-                terminal_at: guard.terminal_at,
                 worktrees: guard.worktrees.clone(),
                 worktrees_at: guard.worktrees_at,
                 journal: guard.journal.clone(),
@@ -259,7 +246,6 @@ impl Background {
                 Job::Branches(_) => !fresh(guard.branches_at, GIT_TTL),
                 Job::StageHunk { .. } => true,
                 Job::Export { .. } => true,
-                Job::Terminal { .. } => true,
                 Job::OpenUrl(_) => true,
                 Job::Worktrees(_) => !fresh(guard.worktrees_at, FILES_TTL),
                 Job::Grep { query, .. } => {
@@ -297,7 +283,6 @@ fn kind(job: &Job) -> u8 {
         Job::Grep { .. } => 10,
         Job::StageHunk { .. } => 11,
         Job::Export { .. } => 12,
-        Job::Terminal { .. } => 13,
         Job::OpenUrl(_) => 14,
         Job::Worktrees(_) => 15,
     }
@@ -447,40 +432,6 @@ fn run(shared: &Arc<Mutex<Data>>, job: Job) {
                 guard.grep = Arc::new(hits);
                 guard.grep_query = Some(query);
                 guard.grep_at = Some(Instant::now());
-                guard.jobs += 1;
-            }
-        }
-        Job::Terminal { cwd, command } => {
-            let output = if cfg!(windows) {
-                std::process::Command::new("cmd")
-                    .args(["/C", &command])
-                    .current_dir(&cwd)
-                    .output()
-            } else {
-                std::process::Command::new("sh")
-                    .args(["-c", &command])
-                    .current_dir(&cwd)
-                    .output()
-            };
-            let text = match output {
-                Ok(output) => {
-                    let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-                    text.push_str(&String::from_utf8_lossy(&output.stderr));
-                    if !output.status.success() {
-                        text.push_str(&format!("\n[退出码 {}]", output.status.code().unwrap_or(-1)));
-                    }
-                    if text.trim().is_empty() {
-                        "（没有输出）".to_string()
-                    } else {
-                        text
-                    }
-                }
-                Err(error) => format!("起不了命令：{error}"),
-            };
-            if let Ok(mut guard) = shared.lock() {
-                guard.terminal = text.chars().take(20000).collect();
-                guard.terminal_command = command;
-                guard.terminal_at = Some(Instant::now());
                 guard.jobs += 1;
             }
         }

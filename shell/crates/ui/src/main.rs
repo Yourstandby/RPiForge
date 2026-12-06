@@ -39,6 +39,7 @@ mod settings;
 mod shot;
 mod state;
 mod svg;
+mod terminal;
 mod theme;
 mod viewer;
 mod transcript;
