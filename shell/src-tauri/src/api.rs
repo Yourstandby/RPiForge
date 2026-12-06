@@ -88,6 +88,125 @@ pub async fn handle(
             _ => {}
         }
     }
+    // ---- 内核命令的显式路由：队列 / 停止 / 统计 / 模型档位 ----
+    //
+    // POST /api/agent/:id 本来就能透传任何内核命令，但那要求调用方自己知道协议。
+    // 这四条把「界面需要的语义」固定下来（GET 队列、DELETE 取消、POST 停止、GET 统计），
+    // 前端不必再拼内核帧。
+    if let ["api", "agent", id, action] = segments.as_slice() {
+        let id = (*id).to_string();
+        let Some(rpc) = state.rpc(&id) else {
+            return fail(404, format!("没有这条会话：{id}"));
+        };
+        let unsupported = |command: &str| {
+            fail(
+                400,
+                format!("内核自报不支持 {command}（支持：{}）", rpc.handshake().supported_commands.join(", ")),
+            )
+        };
+        return match *action {
+            "queue" => match method {
+                "GET" => {
+                    if !rpc.supports_command("get_queue") {
+                        return unsupported("get_queue");
+                    }
+                    match rpc.call(json!({ "type": "get_queue" })).await {
+                        Ok(value) => ok(queue_view(&value)),
+                        Err(error) => fail(502, error.to_string()),
+                    }
+                }
+                "POST" | "PUT" => {
+                    if !rpc.supports_command("queue_message") {
+                        return unsupported("queue_message");
+                    }
+                    let text = payload
+                        .get("text")
+                        .or_else(|| payload.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if text.is_empty() {
+                        return fail(400, "text 不能为空".to_string());
+                    }
+                    let command = json!({
+                        "type": "queue_message",
+                        "message": text,
+                        "deliverAs": "nextTurn",
+                    });
+                    match rpc.call(command).await {
+                        Ok(value) => ok(json!({ "queued": text, "result": value })),
+                        Err(error) => fail(502, error.to_string()),
+                    }
+                }
+                "DELETE" => match query_value(query, "id").filter(|value| !value.is_empty()) {
+                    Some(entry_id) => {
+                        if !rpc.supports_command("cancel_queued") {
+                            return unsupported("cancel_queued");
+                        }
+                        let command = json!({ "type": "cancel_queued", "entryId": entry_id });
+                        match rpc.call(command).await {
+                            Ok(_) => ok(json!({ "cancelled": entry_id })),
+                            Err(error) => fail(502, error.to_string()),
+                        }
+                    }
+                    None => {
+                        if !rpc.supports_command("clear_queue") {
+                            return unsupported("clear_queue");
+                        }
+                        match rpc.call(json!({ "type": "clear_queue" })).await {
+                            Ok(_) => ok(json!({ "cleared": true })),
+                            Err(error) => fail(502, error.to_string()),
+                        }
+                    }
+                },
+                _ => fail(405, format!("未接的方法：{method} /api/agent/:id/queue")),
+            },
+            "stop" => {
+                // 两档语义要分开：中断这一轮 vs 停掉整条 run（内核两个命令）
+                let mode = payload.get("mode").and_then(Value::as_str).unwrap_or("run");
+                let command = stop_command(mode);
+                if !rpc.supports_command(command) {
+                    return unsupported(command);
+                }
+                match rpc.call(json!({ "type": command })).await {
+                    Ok(value) => ok(json!({ "stopped": command, "result": value })),
+                    Err(error) => fail(502, error.to_string()),
+                }
+            }
+            "stats" => {
+                if !rpc.supports_command("get_stats") {
+                    return unsupported("get_stats");
+                }
+                match rpc.call(json!({ "type": "get_stats" })).await {
+                    Ok(value) => ok(value),
+                    Err(error) => fail(502, error.to_string()),
+                }
+            }
+            "models" => {
+                if !rpc.supports_command("get_available_models") {
+                    return unsupported("get_available_models");
+                }
+                match rpc.call(json!({ "type": "get_available_models" })).await {
+                    Ok(value) => ok(value),
+                    Err(error) => fail(502, error.to_string()),
+                }
+            }
+            "thinking-levels" => {
+                if !rpc.supports_command("get_available_thinking_levels") {
+                    return unsupported("get_available_thinking_levels");
+                }
+                match rpc.call(json!({ "type": "get_available_thinking_levels" })).await {
+                    Ok(value) => ok(value),
+                    Err(error) => fail(502, error.to_string()),
+                }
+            }
+            // 下面这条老路由（人工介入）走同一通道：它的语义就是「转发一条内核命令」
+            "intervene" => agent_command(state, &id, &payload).await,
+            _ => fail(404, format!("没有这条 agent 子路由：{action}")),
+        };
+    }
+
     if let ["api", "agent", id, "intervene"] = segments.as_slice() {
         return agent_command(state, id, &payload).await;
     }
@@ -745,6 +864,36 @@ mod tests {
     }
 
     #[test]
+    fn 队列视图三种形状都认得() {
+        let flat = serde_json::json!({ "entries": [
+            { "entryId": "a1", "status": "queued", "text": "第一条" },
+            { "entryId": "a2", "status": "delivering", "text": "正在发" }
+        ]});
+        let view = super::queue_view(&flat);
+        assert_eq!(view["count"], 1, "只留 status=queued：{view}");
+        assert_eq!(view["items"][0]["id"], "a1");
+        assert_eq!(view["items"][0]["text"], "第一条");
+        // 直接数组 + message 字段
+        let array = serde_json::json!([{ "id": "b1", "message": "第二条" }]);
+        let view = super::queue_view(&array);
+        assert_eq!(view["count"], 1);
+        assert_eq!(view["items"][0]["text"], "第二条");
+        // 认不出来的形状：整条塞进 text，别装作空队列
+        let weird = serde_json::json!({ "entryId": "c1", "payload": { "x": 1 } });
+        let view = super::queue_view(&weird);
+        assert_eq!(view["count"], 1);
+        assert!(view["items"][0]["text"].as_str().unwrap().contains("payload"), "{view}");
+        assert_eq!(super::queue_view(&serde_json::json!(null))["count"], 0);
+    }
+
+    #[test]
+    fn 停止有中断一轮与停整条两档() {
+        assert_eq!(super::stop_command("turn"), "abort");
+        assert_eq!(super::stop_command("run"), "stop_run");
+        assert_eq!(super::stop_command(""), "stop_run", "默认停整条 run");
+    }
+
+    #[test]
     fn 项目名与分页的边界() {
         assert!(super::valid_project_name("my-project"));
         assert!(!super::valid_project_name(".."), "不能是 ..");
@@ -926,6 +1075,54 @@ fn settings_route(app: &AppHandle, method: &str, payload: &Value) -> ApiResponse
 ///
 /// 直接问 git（`status --porcelain=v1 -z` + `diff --numstat`），不自己实现仓库扫描：
 /// git 已经在做增量索引了，绕过它只会更慢更错。
+
+/// 停止的两种语义：turn = 中断当前这一轮，run = 停整条 run。
+pub(crate) fn stop_command(mode: &str) -> &'static str {
+    if mode == "turn" {
+        "abort"
+    } else {
+        "stop_run"
+    }
+}
+
+/// 内核 get_queue 的答复 → 界面用的队列视图。
+/// 内核可能给 {entries:[...]}、{queue:[...]} 或直接一个数组，三种都认；每条取
+/// entryId/id 与 text/message，取不到就把整条塞进 text（宁可显示原始内容，也不装作空队列）。
+pub(crate) fn queue_view(value: &Value) -> Value {
+    let raw = value
+        .get("entries")
+        .or_else(|| value.get("queue"))
+        .or_else(|| value.get("items"))
+        .unwrap_or(value);
+    let list: Vec<&Value> = match raw {
+        Value::Array(items) => items.iter().collect(),
+        Value::Null => Vec::new(),
+        other => vec![other],
+    };
+    let items: Vec<Value> = list
+        .into_iter()
+        .filter(|item| item.get("status").and_then(Value::as_str).map(|s| s == "queued").unwrap_or(true))
+        .map(|item| {
+            let id = item
+                .get("entryId")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let text = item
+                .get("text")
+                .or_else(|| item.get("message"))
+                .or_else(|| item.get("prompt"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| item.get("content").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| item.to_string());
+            json!({ "id": id, "text": text })
+        })
+        .collect();
+    json!({ "items": items, "count": items.len(), "raw": value })
+}
+
 /// 一条 git 状态：路径 + 两位状态码（porcelain v1 的 X/Y）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GitFile {

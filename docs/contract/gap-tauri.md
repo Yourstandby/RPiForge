@@ -28,7 +28,7 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 | 空答复（形状合法、无数据源） | 5 组 |
 | 明确 501 | 扩展的写操作、`/api/files` 的 raw/上传 |
 | 内核命令 | 52 条，壳通道全通 |
-| **其中被壳真正驱动的** | **10 条** |
+| **其中被壳真正驱动的** | **19 条**（2026-12 加了队列/停止/统计/模型档位的显式路由） |
 
 ## 前端在调、后端完全没有入口（501）
 
@@ -63,10 +63,24 @@ shell/ui  fetch("/api/…")   →  bridge.ts  →  invoke("api_request")  →  a
 
 ## 内核命令：52 条里只驱动了 10 条
 
-**被驱动**：`get_state` `prompt` `compact` `abort` `stop` `navigate` `oauth` `set_model`
-`set_thinking_level` `ping`
+**被驱动**（19 条）：`get_state` `get_history` `get_stats` `get_queue` `queue_message`
+`cancel_queued` `clear_queue` `navigate` `prompt` `compact` `abort` `stop_run`
+`get_available_models` `get_available_thinking_levels` `oauth` `set_model`
+`set_thinking_level` `ping` `stop`
 
-**没有任何调用者**（42 条），按「要不要补」分三堆：
+显式路由（前端不必自己拼内核帧）：
+
+| 路由 | 内核命令 |
+| --- | --- |
+| `GET /api/agent/:id/queue` | `get_queue`（只留 status=queued，形状三种都认，认不出就把整条塞进 text） |
+| `POST /api/agent/:id/queue` | `queue_message`（deliverAs=nextTurn） |
+| `DELETE /api/agent/:id/queue[?id=]` | 带 id → `cancel_queued`；不带 → `clear_queue` |
+| `POST /api/agent/:id/stop` | `{mode:"turn"}` → `abort`；否则 `stop_run` |
+| `GET /api/agent/:id/stats` | `get_stats` |
+| `GET /api/agent/:id/models` | `get_available_models` |
+| `GET /api/agent/:id/thinking-levels` | `get_available_thinking_levels` |
+
+**没有任何调用者**（33 条），按「要不要补」分三堆：
 
 | 堆 | 命令 | 判断 |
 | --- | --- | --- |
